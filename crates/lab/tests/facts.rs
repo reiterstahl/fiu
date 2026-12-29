@@ -2,21 +2,21 @@
 #![cfg(windows)]
 
 use fiu_lab::disk::{FileSystem, VirtualDisk};
-use fiu_lab::file::{copy_new, delete_read_only, identity, rename_new};
+use fiu_lab::file::{copy_new, delete_after_clearing, delete_read_only, identity, rename_new};
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::GENERIC_READ;
-use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_READ};
+use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES};
 
 const WHY: &str = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored";
 
 /// Reads and renames through one handle, while nobody else can write or delete.
 fn open_guarded(path: &Path) -> File {
     File::options()
-        .access_mode(GENERIC_READ | DELETE)
+        .access_mode(GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ)
         .open(path)
         .unwrap()
@@ -84,12 +84,15 @@ fn what_copyfile2_keeps() {
         }
 
         // A read-only temporary must still be possible to clean up.
-        let deleted = delete_read_only(&open_guarded(&to));
+        let file = open_guarded(&to);
+        let deleted = delete_read_only(&file);
         println!("{file_system:?}: deleting a read-only file in one step: {deleted:?}");
-        if file_system == FileSystem::Ntfs {
-            deleted.unwrap();
-            assert!(!to.exists());
+        if deleted.is_err() {
+            assert_eq!(file_system, FileSystem::ExFat);
+            delete_after_clearing(&file).unwrap();
         }
+        drop(file);
+        assert!(!to.exists());
     }
 }
 

@@ -1,11 +1,15 @@
 //! Virtual disks that can be filled, unplugged and given another letter without touching a real one.
 //!
-//! Every disk is a file inside a folder this module has just created. `diskpart` is only told to act
-//! on that file, and letters are changed through the volume's own name, so there is no command here
-//! that could land on another disk.
+//! Every disk is a file inside a folder this module has just created. `diskpart` formats it, always
+//! in the same run that creates it, and letters are changed through the volume's own name, so there is
+//! no command here that could land on another disk.
+//!
+//! The disk stays attached only while its handle is open: if a test dies, Windows unplugs it.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -16,6 +20,12 @@ use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
 use windows_sys::Win32::Storage::FileSystem::{
     DeleteVolumeMountPointW, GetLogicalDrives, GetVolumeInformationW,
     GetVolumeNameForVolumeMountPointW, GetVolumePathNamesForVolumeNameW, SetVolumeMountPointW,
+};
+use windows_sys::Win32::Storage::Vhd::{
+    ATTACH_VIRTUAL_DISK_FLAG_NONE, AttachVirtualDisk, DETACH_VIRTUAL_DISK_FLAG_NONE,
+    DetachVirtualDisk, OPEN_VIRTUAL_DISK_FLAG_NONE, OpenVirtualDisk, VIRTUAL_DISK_ACCESS_ATTACH_RW,
+    VIRTUAL_DISK_ACCESS_DETACH, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_STORAGE_TYPE,
+    VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
 
 /// Creating disks needs this variable set to 1, besides an elevated console.
@@ -38,7 +48,8 @@ pub struct VirtualDisk {
     image: PathBuf,
     /// `\\?\Volume{…}\`: the same whatever the letter is.
     volume: String,
-    plugged: bool,
+    /// Open while the disk is plugged in.
+    attached: Option<OwnedHandle>,
 }
 
 impl VirtualDisk {
@@ -51,13 +62,8 @@ impl VirtualDisk {
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = env::temp_dir().join(format!("fiu-lab-{}-{number}", std::process::id()));
         fs::create_dir(&folder)?;
-        let mut disk = Self {
-            image: folder.join("disk.vhdx"),
-            folder,
-            volume: String::new(),
-            // From here on, dropping the disk cleans up whatever got created.
-            plugged: true,
-        };
+        let mut disk =
+            Self { image: folder.join("disk.vhdx"), folder, volume: String::new(), attached: None };
         let letter = free_letter()?;
         let format = match file_system {
             FileSystem::Ntfs => "ntfs",
@@ -75,6 +81,10 @@ impl VirtualDisk {
             ),
         )?;
         disk.volume = wait_for("the new volume", || volume_at(letter).ok())?;
+        // `diskpart` leaves it attached for good. From here on it is tied to our handle.
+        detach(&open(&disk.image)?)?;
+        disk.wait_until_gone()?;
+        disk.attach()?;
         Ok(disk)
     }
 
@@ -93,23 +103,14 @@ impl VirtualDisk {
     /// Takes the disk away, even if there are files open on it.
     pub fn unplug(&mut self) -> io::Result<()> {
         let _turn = turn();
-        self.detach()?;
-        wait_for("the volume to go away", || (!is_present(&self.volume)).then_some(()))
+        let handle = self.attached.take().ok_or_else(|| io::Error::other("already unplugged"))?;
+        detach(&handle)?;
+        self.wait_until_gone()
     }
 
     pub fn plug(&mut self) -> io::Result<()> {
         let _turn = turn();
-        diskpart(
-            &self.folder,
-            &format!("select vdisk file=\"{}\"\nattach vdisk\n", self.image.display()),
-        )?;
-        self.plugged = true;
-        wait_for("the volume to come back", || is_present(&self.volume).then_some(()))?;
-        // If somebody else has its old letter, Windows may leave it without one.
-        if letter_of(&self.volume)?.is_none() {
-            mount(&self.volume, free_letter()?)?;
-        }
-        Ok(())
+        self.attach()
     }
 
     pub fn set_letter(&self, letter: char) -> io::Result<()> {
@@ -140,26 +141,80 @@ impl VirtualDisk {
         Ok(written)
     }
 
-    fn detach(&mut self) -> io::Result<()> {
-        diskpart(
-            &self.folder,
-            &format!("select vdisk file=\"{}\"\ndetach vdisk\n", self.image.display()),
-        )?;
-        self.plugged = false;
+    fn attach(&mut self) -> io::Result<()> {
+        let handle = open(&self.image)?;
+        // SAFETY: the handle is open; every pointer is optional and declined.
+        win32(unsafe {
+            AttachVirtualDisk(
+                handle.as_raw_handle(),
+                ptr::null_mut(),
+                ATTACH_VIRTUAL_DISK_FLAG_NONE,
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        })?;
+        self.attached = Some(handle);
+        wait_for("the volume to arrive", || is_present(&self.volume).then_some(()))?;
+        // If somebody else has its old letter, Windows may leave it without one.
+        if letter_of(&self.volume)?.is_none() {
+            mount(&self.volume, free_letter()?)?;
+        }
         Ok(())
+    }
+
+    fn wait_until_gone(&self) -> io::Result<()> {
+        wait_for("the volume to go away", || (!is_present(&self.volume)).then_some(()))
     }
 }
 
 impl Drop for VirtualDisk {
     fn drop(&mut self) {
         let _turn = turn();
-        if self.plugged && self.image.exists() {
-            let _ = self.detach();
+        // Still attached by `diskpart` if creating it failed halfway.
+        if let Some(handle) = self.attached.take().or_else(|| open(&self.image).ok()) {
+            let _ = detach(&handle);
         }
-        if let Err(e) = fs::remove_dir_all(&self.folder) {
+        // Windows lets go of the image a moment later.
+        if let Err(e) = wait_for("the image", || fs::remove_dir_all(&self.folder).ok()) {
             eprintln!("could not clean up {}: {e}", self.folder.display());
         }
     }
+}
+
+fn open(image: &Path) -> io::Result<OwnedHandle> {
+    let kind = VIRTUAL_STORAGE_TYPE {
+        DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX,
+        VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    };
+    let path: Vec<u16> = image.as_os_str().encode_wide().chain([0]).collect();
+    let mut handle = ptr::null_mut();
+    // SAFETY: `kind` and the null-terminated `path` outlive the call, and `handle` is only read if it
+    // succeeds.
+    win32(unsafe {
+        OpenVirtualDisk(
+            &kind,
+            path.as_ptr(),
+            VIRTUAL_DISK_ACCESS_ATTACH_RW
+                | VIRTUAL_DISK_ACCESS_DETACH
+                | VIRTUAL_DISK_ACCESS_GET_INFO,
+            OPEN_VIRTUAL_DISK_FLAG_NONE,
+            ptr::null(),
+            &mut handle,
+        )
+    })?;
+    // SAFETY: the call succeeded, so this is an open handle that nobody else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+fn detach(disk: &OwnedHandle) -> io::Result<()> {
+    // SAFETY: the handle is open.
+    win32(unsafe { DetachVirtualDisk(disk.as_raw_handle(), DETACH_VIRTUAL_DISK_FLAG_NONE, 0) })
+}
+
+/// For the functions that return the error instead of saving it.
+fn win32(code: u32) -> io::Result<()> {
+    if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
 }
 
 fn turn() -> std::sync::MutexGuard<'static, ()> {

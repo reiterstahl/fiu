@@ -10,8 +10,9 @@ use std::ptr;
 use windows_sys::Win32::Storage::FileSystem::{
     COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_EXTENDED_PARAMETERS, CopyFile2,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_INFO_EX, FILE_ID_INFO, FILE_RENAME_INFO, FileDispositionInfoEx, FileIdInfo,
-    FileRenameInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_ID_INFO, FILE_RENAME_INFO,
+    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
+    GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -74,6 +75,25 @@ pub fn delete_read_only(file: &File) -> io::Result<()> {
         SetFileInformationByHandle(
             file.as_raw_handle(),
             FileDispositionInfoEx,
+            ptr::from_ref(&info).cast(),
+            size_of_val(&info) as u32,
+        )
+    })
+}
+
+/// The same in two steps, for file systems that reject the direct way. The handle also needs
+/// `FILE_WRITE_ATTRIBUTES`.
+#[expect(clippy::permissions_set_readonly_false, reason = "the warning is about Unix")]
+pub fn delete_after_clearing(file: &File) -> io::Result<()> {
+    let mut permissions = file.metadata()?.permissions();
+    permissions.set_readonly(false);
+    file.set_permissions(permissions)?;
+    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    // SAFETY: the pointer and the size describe `info`, which outlives the call.
+    check(unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
             ptr::from_ref(&info).cast(),
             size_of_val(&info) as u32,
         )
