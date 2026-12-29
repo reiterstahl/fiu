@@ -832,10 +832,11 @@ impl<'a> Record<'a> {
 
     fn file(&self, report: Report) {
         match report.outcome {
-            Outcome::Published { bytes, compared } => {
+            Outcome::Published { bytes, compared, stripped } => {
                 let mut summary = self.lock();
                 summary.published += 1;
                 summary.compared += u64::from(compared);
+                summary.stripped += u64::from(stripped);
                 summary.bytes += bytes;
             }
             Outcome::Confirmed { bytes } => {

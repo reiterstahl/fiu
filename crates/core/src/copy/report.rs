@@ -28,6 +28,8 @@ pub enum Outcome {
     Published {
         bytes: u64,
         compared: bool,
+        /// It had other streams, and the drive where it arrived cannot keep them.
+        stripped: bool,
     },
     /// An earlier run of this same copy had left it done, and it is still fine.
     Confirmed {
@@ -164,6 +166,8 @@ pub struct Summary {
     pub untried: u64,
     /// How many of the errors are links, which are left where they are.
     pub links: u64,
+    /// Files that arrived without their other streams, because the drive cannot keep them.
+    pub stripped: u64,
     /// Originals deleted after a move to another drive.
     pub removed: u64,
     /// It was a move inside one drive: nothing was copied.

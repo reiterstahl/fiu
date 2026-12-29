@@ -283,6 +283,19 @@ impl Builder<'_> {
         }
     }
 
+    /// Several in a row, and one of them is chosen.
+    fn choices(&mut self, mut x: f32, y: f32, all: &[(Button, &'static str, bool)]) {
+        for &(button, name, chosen) in all {
+            let font = if chosen { Font::SmallStrong } else { Font::Small };
+            let width = self.width(name, Font::SmallStrong) + 1.0 + 2.0 * PAD;
+            let kind = if chosen { Kind::Chosen } else { Kind::Flat };
+            let at = Rect::new(x, y, width, BAR);
+            self.view.controls.push(Control { button, at, kind, name });
+            self.text(name, Rect::new(x, y + 7.0, width, 18.0), font, Tone::Ink, Align::Center);
+            x += width;
+        }
+    }
+
     /// Three pixels that say how far one thing is.
     fn progress(&mut self, y: f32, copied: f32, finished: f32, alive: bool) {
         let at = |part: f32| Rect::new(MARGIN, y, (RIGHT - MARGIN) * part.clamp(0.0, 1.0), 3.0);
@@ -562,6 +575,8 @@ fn done(app: &App, b: &mut Builder) {
             let stopped = done.ending == Ending::Stopped;
             (if stopped { words::stopped() } else { words::with_problems() }, below.into(), "")
         }
+        // It would not be true that it is whole. What is missing is said below.
+        Ending::Whole if app.stripped > 0 => (words::done_unchecked(), String::new(), ""),
         Ending::Whole => (words::done(), words::each_checked().into(), ""),
         Ending::Unchecked => (words::done_unchecked(), words::not_checked().into(), ""),
         Ending::Skipped(count) => (words::done_unchecked(), words::skipped(count), ""),
@@ -571,6 +586,8 @@ fn done(app: &App, b: &mut Builder) {
         }
         Ending::WithTrouble => (words::with_problems(), words::what_arrived_stays().into(), ""),
     };
+    let is_over = !matches!(done.ending, Ending::Stopped | Ending::Postponed);
+    let below = if is_over && app.stripped > 0 { words::stripped(app.stripped) } else { below };
     b.header(&below, right, right_below, Some((&done.route.from, &done.route.to)));
     let files = last.published_files + last.confirmed_files;
     let troubles = app.troubles();
@@ -718,19 +735,9 @@ fn looks(app: &App, b: &mut Builder) {
     // The list of pending copies may be taller than the rest.
     let top = b.view.height;
     b.line(words::theme(), top + 16.0, FROM, Font::Small, Tone::Soft);
-    let mut x = FROM;
-    for shade in Shade::ALL {
-        let name = shade.name();
-        let chosen = app.looks.shade == shade;
-        let font = if chosen { Font::SmallStrong } else { Font::Small };
-        let width = b.width(name, Font::SmallStrong) + 1.0 + 2.0 * PAD;
-        let at = Rect::new(x, top + 9.0, width, BAR);
-        let kind = if chosen { Kind::Chosen } else { Kind::Flat };
-        b.view.controls.push(Control { button: Button::Shade(shade), at, kind, name });
-        let words = Rect::new(x, top + 16.0, width, 18.0);
-        b.text(name, words, font, Tone::Ink, Align::Center);
-        x += width;
-    }
+    let shades =
+        Shade::ALL.map(|shade| (Button::Shade(shade), shade.name(), app.looks.shade == shade));
+    b.choices(FROM, top + 9.0, &shades);
     b.line(words::color(), top + 56.0, FROM, Font::Small, Tone::Soft);
     let mut x = FROM;
     for accent in 0..ACCENTS.len() {
@@ -742,8 +749,12 @@ fn looks(app: &App, b: &mut Builder) {
     }
     let at = Rect::new(x + PAD, top + 56.0, 110.0, 18.0);
     b.text(accent_name(app.looks.accent), at, Font::Small, Tone::Ink, Align::Left);
-    b.buttons(top + 49.0, Side::Right, &[(Button::LooksReady, None, words::ready(), true)]);
-    b.view.height = top + 90.0;
+    b.line(words::edge(), top + 96.0, FROM, Font::Small, Tone::Soft);
+    let edges = [(true, words::thin_edge()), (false, words::no_edge())]
+        .map(|(edge, name)| (Button::Edge(edge), name, app.looks.bare != edge));
+    b.choices(FROM, top + 89.0, &edges);
+    b.buttons(top + 89.0, Side::Right, &[(Button::LooksReady, None, words::ready(), true)]);
+    b.view.height = top + 130.0;
 }
 
 /// The files: the ones in course, the ones that failed and the last ones to arrive.

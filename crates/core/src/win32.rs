@@ -283,6 +283,13 @@ pub fn keeps_streams(file: &File) -> bool {
     result != 0 && flags & FILE_NAMED_STREAMS != 0
 }
 
+/// Whether a file has other streams that would be lost with it. The mark that browsers leave on what
+/// they download does not count.
+pub fn has_more(file: &File) -> io::Result<bool> {
+    let is_mark = |name: &OsString| name.eq_ignore_ascii_case(":Zone.Identifier:$DATA");
+    Ok(streams(file)?.iter().any(|(name, _)| !is_mark(name)))
+}
+
 /// Whether it has more than its main stream.
 fn has_streams(file: &File) -> bool {
     // Room for the main one and a little more. If there are others and they do not fit, it fails.

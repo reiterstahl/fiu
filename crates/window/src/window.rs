@@ -298,7 +298,11 @@ impl Window {
             curve: total.map(|total| (&self.app.pace, total)),
             touch: self.touch,
             scale: self.scale,
-            corner: if self.is_round { 8.0 * self.scale } else { 0.0 },
+            edge: (!self.app.looks.bare).then_some(if self.is_round {
+                8.0 * self.scale
+            } else {
+                0.0
+            }),
         };
         paint(&mut canvas, &scene);
         for text in &self.view.texts {

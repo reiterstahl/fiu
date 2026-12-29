@@ -270,6 +270,12 @@ fn tell(summary: &Summary, time: Duration) -> u8 {
     if summary.removed > 0 {
         println!("{} originals were deleted.", summary.removed);
     }
+    if summary.stripped > 0 {
+        eprintln!(
+            "{} arrived without additional data that they had: that drive cannot keep it.",
+            summary.stripped
+        );
+    }
     if summary.confirmed > 0 {
         println!("{} were already there from before, and they are fine.", summary.confirmed);
     }

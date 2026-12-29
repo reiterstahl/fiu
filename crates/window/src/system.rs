@@ -42,6 +42,7 @@ const LIBRARY: PCWSTR =
 const FOLDER: PCWSTR = w!("LastFolder");
 const SHADE: PCWSTR = w!("Theme");
 const ACCENT: PCWSTR = w!("Accent");
+const EDGE: PCWSTR = w!("Edge");
 
 fn number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let (mut value, mut length) = (0_u32, 4_u32);
@@ -103,10 +104,12 @@ pub fn save_copies_for_explorer(yes: bool) {
 }
 
 pub fn looks() -> Looks {
-    Looks::saved(number(KEY, SHADE).unwrap_or(0), number(KEY, ACCENT).unwrap_or(0))
+    let saved = |name| number(KEY, name).unwrap_or(0);
+    Looks::saved(saved(SHADE), saved(ACCENT), number(KEY, EDGE) != Some(0))
 }
 
 pub fn save_looks(looks: Looks) {
+    save_yes(EDGE, !looks.bare);
     for (name, value) in [(SHADE, looks.shade as u32), (ACCENT, looks.accent as u32)] {
         save(name, REG_DWORD, (&raw const value).cast(), 4);
     }

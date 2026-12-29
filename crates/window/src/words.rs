@@ -61,6 +61,9 @@ phrases! {
     theme: "Tema", "Theme";
     color: "Color", "Color";
     ready: "Listo", "Done";
+    edge: "Borde", "Edge";
+    thin_edge: "Fino", "Thin";
+    no_edge: "Sin borde", "None";
     as_windows: "Como Windows", "Like Windows";
     light: "Claro", "Light";
     dark: "Oscuro", "Dark";
@@ -244,6 +247,20 @@ pub fn skipped(count: u64) -> String {
         (true, _) => format!("{} archivos quedaron como estaban, como pediste", self::count(count)),
         (false, 1) => "1 file was left as it was, as you asked".into(),
         (false, _) => format!("{} files were left as they were, as you asked", self::count(count)),
+    }
+}
+
+/// Files that had something else inside, besides their content.
+pub fn stripped(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "Ese disco no guarda los datos adicionales de 1 archivo".into(),
+        (true, _) => {
+            format!("Ese disco no guarda los datos adicionales de {} archivos", self::count(count))
+        }
+        (false, 1) => "That drive cannot keep the additional data of 1 file".into(),
+        (false, _) => {
+            format!("That drive cannot keep the additional data of {} files", self::count(count))
+        }
     }
 }
 

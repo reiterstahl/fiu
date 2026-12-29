@@ -129,7 +129,7 @@ También el 29/12/2026, sobre la segunda maqueta:
 - **Reintentar** uno o todos. Mientras copia, queda anotado para el final.
 - **Posponer** suelta los discos y la memoria, y deja la copia en pendientes. Si había otra en cola, empieza. **Detener** borra lo que quedó por la mitad.
 - **Se cierra sola** a los 4 segundos de terminar, solo si todo salió bien y no queda nada pendiente. Con un problema, una pregunta o alguien usándola, se queda. Se apaga en el menú.
-- **Un borde fino** alrededor, dibujado por Fiu porque el de Windows 11 no se ve en todas las computadoras, para que no se pierda sobre un fondo del mismo color.
+- **Un borde fino** alrededor, para que no se pierda sobre un fondo del mismo color. Es semitransparente y se puede quitar. Lo dibuja Fiu, porque el de Windows 11 no se ve en todas las computadoras.
 - **Colores:** claro, oscuro, como Windows u OLED con negro sólido, y ocho colores de acento. En cada tema se oscurecen o aclaran lo justo para que se vean.
 
 Falta: usarla unos días en una PC de verdad.
@@ -189,7 +189,7 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 - Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se borra al retomar esa copia, y no estorba si no se retoma.
 - Al posponer, el espacio de lo que ya llegó sigue ocupado en el destino, en un temporal `.fiu-….tmp`. Se borra al quitar la copia de pendientes, si el disco está conectado.
 - En la red, Windows no permite pedirle al servidor que asegure los nombres de una carpeta. El contenido de cada archivo sí se manda y se vuelve a leer, pero no se puede saber si el servidor contestó desde su memoria.
-- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian y se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Al mover, Fiu conserva el original y lo explica. Al copiar, todavía no avisa.
+- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian y se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Al mover, Fiu conserva el original y lo explica. Al copiar, dice al final cuántos archivos los tenían, y la ventana no se cierra sola. Si la copia se cortó y se retomó, solo cuenta los de la última parte.
 - Al mover entre discos, los permisos propios de cada archivo no viajan: toma los de la carpeta de destino. Los atributos extendidos, que casi nadie usa, no se revisan.
 - Al mover dentro de un disco exFAT, un corte de luz en el instante exacto del cambio de nombre tiene el mismo riesgo que al reemplazar.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
@@ -227,10 +227,10 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 
 | Qué | Cómo está |
 |---|---|
-| Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Falta avisarlo al copiar |
+| Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
 | Que lo guardado sobreviva a un apagón | Falta: cortar de golpe un Windows virtual entero, no solo el proceso |
-| Pruebas largas de cancelar y retomar | Falta: horas seguidas, con cortes al azar |
+| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 556 copias y movidas con al menos 479 cortes por la mitad, sin perder nada ✔ 29/12/2026. Falta dejarla horas seguidas |
 | Comparación con FastCopy, TeraCopy y Robocopy | Falta, y tiene que poder repetirla cualquiera |
 
 ## Pruebas y costos

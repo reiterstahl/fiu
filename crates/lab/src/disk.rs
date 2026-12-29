@@ -14,8 +14,8 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use std::{env, ptr, thread};
 use windows_sys::Win32::Foundation::{ERROR_DIR_NOT_EMPTY, ERROR_MORE_DATA};
@@ -38,7 +38,8 @@ pub const PERMISSION: &str = "FIU_LAB";
 /// Windows takes a moment to notice that a disk came or went.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// One disk operation at a time: they share the pool of free letters.
+/// One disk operation at a time: they share the pool of free letters. It is for the threads of this
+/// process, and for other processes there is a file.
 static TURN: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,9 +266,19 @@ fn win32(code: u32) -> io::Result<()> {
     if code == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
 }
 
-fn turn() -> std::sync::MutexGuard<'static, ()> {
+/// Lets go of the file first, and it does so even if the process dies.
+struct Turn {
+    _among_processes: Option<File>,
+    _among_threads: MutexGuard<'static, ()>,
+}
+
+fn turn() -> Turn {
     // The lock guards no data, so a panic in another test leaves nothing to distrust.
-    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    let threads = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Without it the tests still work, as long as nobody runs two at the same time.
+    let file = File::create(env::temp_dir().join("fiu-lab.lock")).ok();
+    let file = file.filter(|file| file.lock().is_ok());
+    Turn { _among_processes: file, _among_threads: threads }
 }
 
 /// Runs a script. `diskpart` stops at the first command that fails.

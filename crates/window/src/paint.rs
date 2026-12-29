@@ -140,8 +140,8 @@ pub struct Scene<'a> {
     pub curve: Option<(&'a Pace, u64)>,
     pub touch: Touch,
     pub scale: f32,
-    /// How round Windows cuts the corners of the window.
-    pub corner: f32,
+    /// How round Windows cuts the corners of the window, if there is a line around it.
+    pub edge: Option<f32>,
 }
 
 pub fn paint(canvas: &mut Canvas, scene: &Scene) {
@@ -182,9 +182,11 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
     for sign in &view.signs {
         self::sign(canvas, scene, sign);
     }
-    // Windows 11 knows how to draw it, but it does not show on every computer.
-    let whole = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
-    canvas.shape(&Shape::ring(whole, scale.round(), scene.corner), theme.edge, 1.0);
+    if let Some(corner) = scene.edge {
+        // Windows 11 knows how to draw it, but it does not show on every computer.
+        let whole = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+        canvas.shape(&Shape::ring(whole, scale.floor().max(1.0), corner), theme.edge, 0.6);
+    }
 }
 
 fn sign(canvas: &mut Canvas, scene: &Scene, sign: &Sign) {
