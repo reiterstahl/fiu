@@ -1,7 +1,7 @@
 //! What the window is doing and what each click means. It never talks to Windows about windows: it
 //! returns what it needs, and so it can be tested without a screen.
 
-use crate::pace::Pace;
+use crate::pace::{Pace, Reached};
 use crate::runner::{End, Job, Phase, Question, Route, Running, Sight, Wish};
 use crate::words;
 use fiu_core::copy::{Decision, Problem, Snapshot, Summary};
@@ -209,7 +209,13 @@ impl App {
             self.pace.rest();
         } else {
             let (work, _) = work(&sight.now, sight.verifies);
-            self.pace.look(at, work, sight.now.copied_bytes + settled(&sight.now));
+            let now = Reached {
+                copied: sight.now.copied_bytes,
+                compared: sight.now.compared_bytes,
+                work,
+                place: sight.now.copied_bytes + settled(&sight.now),
+            };
+            self.pace.look(at, now);
         }
         if self.numbers_at.is_none_or(|last| at.duration_since(last) >= READABLE) {
             self.numbers = sight.now.clone();
@@ -370,7 +376,7 @@ pub fn settled(now: &Snapshot) -> u64 {
 }
 
 /// The work that is done, and all there is to do. Copying a file is half of the work if it is also
-/// going to be checked, so that nobody sees a speed that is not real.
+/// going to be checked, so that the percentage and the time left count both.
 pub fn work(now: &Snapshot, verifies: bool) -> (u64, u64) {
     let done =
         if verifies { (now.copied_bytes + now.compared_bytes) / 2 } else { now.copied_bytes };

@@ -3,6 +3,7 @@
 
 use crate::app::{App, Button, Ending, Panel, parts, settled, work};
 use crate::canvas::Rect;
+use crate::pace::Speed;
 use crate::runner::Phase;
 use crate::words;
 
@@ -185,7 +186,7 @@ impl Builder<'_> {
             self.text(percent, row(RIGHT - 44.0, 44.0), Font::Strong, Tone::Ink, Align::Right);
             right -= 50.0;
         }
-        self.text(bytes, row(right - 170.0, 170.0), Font::Normal, Tone::Soft, Align::Right);
+        self.text(bytes, row(right - 190.0, 190.0), Font::Normal, Tone::Soft, Align::Right);
     }
 
     fn panel(&mut self, title: String, detail: String) {
@@ -256,13 +257,15 @@ fn going(app: &App, b: &mut Builder) {
     let waiting = sight.phase == Phase::Waiting;
 
     let name = numbers.current.file_name().unwrap_or_default().to_string_lossy();
-    let speed = if app.pace.speed() > 0.0 { words::speed(app.pace.speed()) } else { String::new() };
+    let speed = match app.pace.speed() {
+        Speed::Copying(0.0) => String::new(),
+        Speed::Copying(speed) => words::speed(speed),
+        Speed::Checking(speed) => words::checking(speed),
+    };
     let left = if !numbers.all_found {
         words::counting().into()
     } else if done >= all {
         words::finishing().into()
-    } else if numbers.copied_bytes + settled(numbers) >= numbers.found_bytes {
-        words::checking_end().into()
     } else {
         app.pace.seconds_for(all - done).map(words::left).unwrap_or_default()
     };
@@ -297,7 +300,11 @@ fn going(app: &App, b: &mut Builder) {
     b.numbers(
         x,
         words::files(files, numbers.found_files),
-        words::size_of(there, numbers.found_bytes),
+        words::copied(
+            numbers.copied_bytes + numbers.confirmed_bytes,
+            // What stays as it was is not going to be copied.
+            numbers.found_bytes.saturating_sub(numbers.left_bytes),
+        ),
         whole.then_some(readable),
         sight.verifies,
     );
