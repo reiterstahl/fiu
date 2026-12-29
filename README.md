@@ -41,7 +41,7 @@ These are the promises the design is built around. Each one gets checked off whe
 - [ ] **Never half a file.** A file gets its final name only when it is complete. Until then it has a temporary one.
 - [x] **Never overwrites on its own.** If something with that name already exists, it stays as it was and Fiu reports it, even if it appeared during the copy.
 - [x] **The original is not touched** while copying.
-- [ ] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
+- [x] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
 - [ ] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
 - [ ] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
 - [ ] **Moving deletes last.** The original goes only after the copy is checked and safely written.
@@ -49,13 +49,14 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Phase 1: safe local copy.** The command line copies one file at a time. Folders come next.
+**Phase 2 is done: the command line copies files and folders, and checks them on the drive.** Resuming comes next.
 
 ```powershell
 fiu copy D:\Videos\trip.mov E:\Backup\trip.mov
+fiu copy D:\Photos E:\Photos --jobs 4
 ```
 
-It compares the copy with the original before giving it its final name. For now, Windows may answer that second read from memory and not from the drive: reading it from the drive is phase 2.
+Before giving a copy its final name, Fiu sends it to the drive, reads it back from there and compares it with the original. That takes time, above all with thousands of small files. `--verify none` skips it.
 
 ## Technology
 
@@ -96,8 +97,8 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 ## Roadmap
 
 - [x] Foundations and a test bench on real Windows
-- [ ] Safe local copy, from the command line
-- [ ] Verification that reads from the drive, not from memory
+- [x] Safe local copy, from the command line
+- [x] Verification that reads from the drive, not from memory
 - [ ] Resume after an interruption
 - [ ] USB drives and network, and a comparison with other copiers
 - [ ] The window: drag, watch, pause

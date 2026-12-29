@@ -8,6 +8,7 @@ param(
     [string]$Folder = $env:TEMP,
     [string]$Destination = $Folder,
     [int]$Rounds = 3,
+    [int]$Small = 5000,
     [string]$Csv = "measure.csv",
     [string]$Bin = "$PSScriptRoot\..\target\release"
 )
@@ -36,11 +37,11 @@ foreach ($jobs in 1, 8) {
 }
 $loads = @(
     @{ Name = "big"; Files = 1; MiB = 256 }
-    @{ Name = "small"; Files = 5000; MiB = 5000 * 4 / 1024 }
+    @{ Name = "small"; Files = $Small; MiB = $Small * 4 / 1024 }
 )
 $samples = @()
 try {
-    & $aid make $from
+    & $aid make $from $Small
     if ($LASTEXITCODE) { throw "the sample data could not be created" }
     # Round 0 warms up and is not kept.
     foreach ($round in 0..$Rounds) {

@@ -1,6 +1,6 @@
 //! What the measuring script needs and PowerShell does slowly or differently.
 //!
-//! `make <folder>`: the sample data. `plain <from> <to>`: the simplest copy possible, with
+//! `make <folder> <files>`: the sample data. `plain <from> <to>`: the simplest copy possible, with
 //! `std::fs::copy`, one file after another. `same <from> <to>`: whether both have the same content.
 
 use std::path::Path;
@@ -11,10 +11,13 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let paths: Vec<_> = args.iter().skip(1).map(Path::new).collect();
     let result = match (args.first().and_then(|a| a.to_str()), &paths[..]) {
-        (Some("make"), [folder]) => make(folder),
+        (Some("make"), [folder, small]) => match small.to_str().and_then(|n| n.parse().ok()) {
+            Some(small) => make(folder, small),
+            None => Err(io::Error::other("how many small files?")),
+        },
         (Some("plain"), [from, to]) => plain(from, to),
         (Some("same"), [from, to]) => same(from, to),
-        _ => Err(io::Error::other("make <folder>, plain <from> <to> or same <from> <to>")),
+        _ => Err(io::Error::other("make <folder> <files>, plain <from> <to> or same <from> <to>")),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -25,13 +28,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// One file of 256 MiB, and 5000 of 4 KiB in 50 folders. No two blocks are the same.
-fn make(folder: &Path) -> io::Result<()> {
+/// One file of 256 MiB, and `small` of 4 KiB, 100 in each folder. No two blocks are the same.
+fn make(folder: &Path, small: usize) -> io::Result<()> {
     const BIG: usize = 256 << 20;
     let mut data = fiu_lab::random::sample(BIG);
     fs::create_dir_all(folder.join("big"))?;
     fs::write(folder.join("big/file.bin"), &data)?;
-    data.truncate(5000 * 4096);
+    data.truncate(small * 4096);
     for (number, block) in data.as_chunks::<4096>().0.iter().enumerate() {
         let inner = folder.join("small").join((number / 100).to_string());
         fs::create_dir_all(&inner)?;

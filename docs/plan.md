@@ -24,11 +24,11 @@ Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
 | Entrega | Qué queda funcionando |
 |---|---|
 | 1a. Un archivo ✔ | Temporal, copia, comprobación y nombre final sin sobrescribir. Cancelar con Ctrl+C |
-| 1b. Una carpeta | Recorrido con memoria acotada, de 1 a 32 archivos a la vez, resumen y códigos de salida |
-| 1c. Los casos difíciles | Rutas solapadas, enlaces, disco lleno, archivo ocupado, destino que aparece a último momento, byte alterado |
-| 1d. La medición | Comparación con `std::fs::copy` y Robocopy, con todas las muestras en CSV |
+| 1b. Una carpeta ✔ | Recorrido con memoria acotada, de 1 a 32 archivos a la vez, resumen y códigos de salida |
+| 1c. Los casos difíciles ✔ | Rutas solapadas, enlaces, disco lleno, archivo ocupado, destino que aparece a último momento, byte alterado |
+| 1d. La medición ✔ | Comparación con `std::fs::copy` y Robocopy, con todas las muestras en CSV |
 
-**Se cierra cuando** pasa la tabla de pruebas del encargo y hay resultados medidos en Windows.
+**Se cierra cuando** pasa la tabla de pruebas del encargo y hay resultados medidos en Windows. ✔ 29/12/2026. Las [mediciones](resultados/) son de un equipo compartido de GitHub: falta repetirlas en una PC de verdad.
 
 ### 2. Comprobación de verdad
 
@@ -38,7 +38,18 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 - Volver a leer la copia sin pasar por la memoria de Windows.
 - Medir cuánto cuesta y recortarlo: calcular BLAKE3 mientras se copia ahorra una segunda lectura del original.
 
-**Se cierra cuando** Fiu detecta un byte cambiado en el disco virtual aunque la memoria de Windows conserve el correcto.
+**Se cierra cuando** una prueba demuestra que lo comparado salió del disco y no de la memoria de Windows. ✔ 29/12/2026, en NTFS y exFAT.
+
+El criterio original era cambiar un byte del disco virtual a espaldas de Windows, pero Windows no deja tocar la imagen de un disco conectado. En su lugar, la prueba lee el contador de bytes del propio disco: al comparar un archivo de 20 MiB salen 20 MiB del disco, y al leerlo de la forma normal, cero. El original se lee una sola vez.
+
+**Lo que cuesta**, en el equipo compartido de GitHub, cuyo disco va por la red y admite pocas operaciones por segundo:
+
+| Carga | Sin comprobar | Comprobando en memoria (fase 1) | Comprobando en el disco |
+|---|---|---|---|
+| Un archivo de 256 MiB | 0,14 s | 0,33 s | 2,8 s |
+| 5000 archivos de 4 KiB | 5,9 s | 8,4 s | 36,6 s |
+
+La primera columna engaña: esos programas terminan cuando los datos todavía están en la memoria. Se probó asegurar los archivos chicos en grupos de 16 y de 64, y con las formas más livianas que ofrece Windows. En ese disco la mejora fue de un 30 % o menos, así que cada archivo se asegura por separado, que es lo más simple. La decisión se revisa con mediciones en discos reales.
 
 ### 3. Retomar
 
@@ -83,10 +94,10 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 - «Copiar con Fiu» en el Explorador, instalador, versión portable y web.
 - Firma de código, y revisión del repositorio antes de hacerlo público.
 
-## Límites de la fase 1
+## Límites hasta acá
 
-- La segunda lectura puede venir de la memoria de Windows. Por eso el programa dice «compared with the source» y no «verified».
-- Un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.
+- Con `--verify none`, un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.
+- Aun comprobando, queda la memoria interna del propio disco. Fiu le pide que guarde todo antes de releer, pero no puede confirmar que lo haya hecho.
 - Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se reconoce por el nombre, y no estorba para volver a copiar.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
 
@@ -104,10 +115,10 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 
 Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/lab` vuelve a comprobar en cada corrida casi todos. Los marcados con ⚠ son hipótesis por probar.
 
-1. **«Verificado» puede no decir nada del disco.** Si la copia se relee enseguida, Windows puede contestar desde su memoria. Se evita vaciando a disco y releyendo con `FILE_FLAG_NO_BUFFERING`. Queda un límite: la memoria interna del propio disco, que Windows no controla del todo. Hasta la fase 2, los resultados tienen que decir «contenido comparado» y no «verificado en disco».
+1. **«Verificado» puede no decir nada del disco.** Si la copia se relee enseguida, Windows puede contestar desde su memoria. Se evita vaciando a disco y releyendo con `FILE_FLAG_NO_BUFFERING`. Queda un límite: la memoria interna del propio disco, que Windows no controla del todo. ✔ Resuelto en la fase 2.
 2. **Había un hueco entre comprobar y publicar.** ✔ Se cierra abriendo el temporal una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para leerlo y para darle su nombre final. Nadie más pudo escribirlo, borrarlo ni renombrarlo, y si el nombre ya existe, Windows rechaza el cambio y ese archivo queda intacto. Funciona en NTFS y en exFAT.
 3. **Los archivos de solo lectura complican la limpieza.** ✔ `CopyFile2` conserva ese atributo. En NTFS, `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` los borra en un paso; exFAT lo rechaza y hay que quitarles el atributo antes.
-4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: Fiu tendrá que ponerla. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
+4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: la pone Fiu. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
 5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ⚠
 6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits que propone el encargo (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
