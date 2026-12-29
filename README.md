@@ -39,8 +39,8 @@ Speed comes second, and it is measured honestly: from the moment you give the or
 These are the promises the design is built around. Each one gets checked off when a test proves it.
 
 - [ ] **Never half a file.** A file gets its final name only when it is complete. Until then it has a temporary one.
-- [ ] **Never overwrites on its own.** If something with that name already exists, it stays as it was and Fiu reports it, even if it appeared during the copy.
-- [ ] **The original is not touched** while copying.
+- [x] **Never overwrites on its own.** If something with that name already exists, it stays as it was and Fiu reports it, even if it appeared during the copy.
+- [x] **The original is not touched** while copying.
 - [ ] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
 - [ ] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
 - [ ] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
@@ -49,7 +49,13 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Phase 0, foundations, is finished.** There is a test bench and a command line that cannot copy anything yet.
+**Phase 1: safe local copy.** The command line copies one file at a time. Folders come next.
+
+```powershell
+fiu copy D:\Videos\trip.mov E:\Backup\trip.mov
+```
+
+It compares the copy with the original before giving it its final name. For now, Windows may answer that second read from memory and not from the drive: reading it from the drive is phase 2.
 
 ## Technology
 
@@ -63,7 +69,7 @@ These are the promises the design is built around. Each one gets checked off whe
 
 | Folder | Contents |
 |---|---|
-| `crates/core` | The copy engine. For now, only the steps where a test can interrupt it |
+| `crates/core` | The copy engine |
 | `crates/fiu` | The command line |
 | `crates/lab` | The test bench: faults on demand and virtual disks. Never shipped |
 | `arte` | Logo and animation |

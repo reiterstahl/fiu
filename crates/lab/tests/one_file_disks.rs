@@ -2,7 +2,7 @@
 #![cfg(windows)]
 
 use fiu_core::checkpoint::{Step, Unattended};
-use fiu_core::copy::{Outcome, Verify};
+use fiu_core::copy::{Outcome, Rejection, Verify};
 use fiu_lab::disk::{FileSystem, VirtualDisk};
 use fiu_lab::faults::DoAt;
 use fiu_lab::folder::{Folder, copy, sample, temporaries};
@@ -66,4 +66,32 @@ fn a_disk_that_goes_away_never_gets_half_a_file() {
             assert!(!disk.root().unwrap().join("to").exists());
         }
     }
+}
+
+/// Creating links needs an elevated console too.
+#[test]
+#[ignore = "creates links: elevated, -- --ignored"]
+fn links_are_not_followed_as_a_source_nor_replaced_as_a_destination() {
+    let folder = Folder::new();
+    let (from, link) = (folder.join("from"), folder.join("link"));
+    fs::write(&from, "content").unwrap();
+    std::os::windows::fs::symlink_file(&from, &link).unwrap();
+    let report = copy(&link, &folder.join("to"), Verify::Blake3, &Unattended);
+    let Outcome::Rejected { reason, .. } = &report.outcome else { panic!("{report:?}") };
+    assert!(matches!(reason, Rejection::SourceIsLink));
+    assert!(!folder.join("to").exists());
+
+    // The link leads back to the source.
+    let report = copy(&from, &link, Verify::Blake3, &Unattended);
+    let Outcome::Rejected { reason, .. } = &report.outcome else { panic!("{report:?}") };
+    assert!(matches!(reason, Rejection::SameFile));
+
+    // And one that leads nowhere is still somebody's file.
+    let broken = folder.join("broken");
+    std::os::windows::fs::symlink_file(folder.join("nowhere"), &broken).unwrap();
+    let report = copy(&from, &broken, Verify::Blake3, &Unattended);
+    assert!(matches!(report.outcome, Outcome::Conflict { .. }), "{report:?}");
+    assert!(!folder.join("nowhere").exists());
+    assert!(fs::symlink_metadata(&broken).unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&from).unwrap(), "content");
 }

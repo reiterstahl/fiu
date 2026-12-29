@@ -23,7 +23,7 @@ Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
 
 | Entrega | Qué queda funcionando |
 |---|---|
-| 1a. Un archivo | Temporal, copia, comprobación y nombre final sin sobrescribir. Cancelar con Ctrl+C |
+| 1a. Un archivo ✔ | Temporal, copia, comprobación y nombre final sin sobrescribir. Cancelar con Ctrl+C |
 | 1b. Una carpeta | Recorrido con memoria acotada, de 1 a 32 archivos a la vez, resumen y códigos de salida |
 | 1c. Los casos difíciles | Rutas solapadas, enlaces, disco lleno, archivo ocupado, destino que aparece a último momento, byte alterado |
 | 1d. La medición | Comparación con `std::fs::copy` y Robocopy, con todas las muestras en CSV |
@@ -63,7 +63,7 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 - Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.
 - Si un archivo ya existe: conservar los dos con otro nombre, reemplazar u omitir. Mientras la persona decide, lo demás se sigue copiando.
 - Al reemplazar, el archivo anterior se va solo cuando el nuevo ya está comprobado.
-- Una animación que muestre la velocidad real, sin quitarle tiempo a la copia.
+- La [maqueta aprobada](https://claude.ai/artifact/Tu8Ro9YimiLEofgKgXPxPG): una ventana pequeña y discreta, con la velocidad real dibujada en el fondo, sin quitarle tiempo a la copia.
 - Ventana Win32 directa, en español e inglés, clara y oscura, como Zas y Pidi.
 - La interfaz no toca archivos: le pide todo al mismo motor de las fases anteriores.
 
@@ -82,6 +82,13 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 
 - «Copiar con Fiu» en el Explorador, instalador, versión portable y web.
 - Firma de código, y revisión del repositorio antes de hacerlo público.
+
+## Límites de la fase 1
+
+- La segunda lectura puede venir de la memoria de Windows. Por eso el programa dice «compared with the source» y no «verified».
+- Un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.
+- Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se reconoce por el nombre, y no estorba para volver a copiar.
+- Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
 
 ## Dónde este plan se aparta del encargo
 
