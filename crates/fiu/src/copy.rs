@@ -2,12 +2,13 @@
 
 use crate::{Command, USAGE};
 use fiu_core::checkpoint::Unattended;
-use fiu_core::copy::{Outcome, Progress, Request, Verify, copy_file};
+use fiu_core::copy::{Problem, Progress, Request, Snapshot, Summary, Trouble, Verify, copy};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
@@ -30,90 +31,100 @@ pub fn run(command: &Command) -> ExitCode {
         eprintln!("Ctrl+C will not be able to clean up: {}", io::Error::last_os_error());
     }
     let start = Instant::now();
-    let line = StatusLine::new();
-    let report = copy_file(&Request {
-        source: Path::new(&command.source),
-        destination: Path::new(&command.destination),
-        verify: if command.compare { Verify::Blake3 } else { Verify::None },
-        cancel: &CANCEL,
-        progress: &|progress| line.show(progress),
-        checkpoint: &Unattended,
+    let progress = Progress::default();
+    let summary = watched(&progress, || {
+        copy(&Request {
+            source: Path::new(&command.source),
+            destination: Path::new(&command.destination),
+            verify: if command.compare { Verify::Blake3 } else { Verify::None },
+            jobs: command.jobs,
+            cancel: &CANCEL,
+            progress: &progress,
+            checkpoint: &Unattended,
+        })
     });
-    line.clear();
+    ExitCode::from(tell(&summary, start.elapsed()))
+}
 
-    let code = match report.outcome {
-        Outcome::Published { bytes, compared } => {
-            let checked = if compared { "compared with the source" } else { "only size checked" };
-            let seconds = start.elapsed().as_secs_f64();
-            println!("Copied 1 file, {} ({bytes} bytes), {checked}, {seconds:.2} s", size(bytes));
-            0
+/// Explains the result and returns the exit code.
+fn tell(summary: &Summary, time: Duration) -> u8 {
+    if let Some((path, reason)) = &summary.rejected {
+        eprintln!("Not copied: {}: {reason}.", shown(path));
+        return USAGE;
+    }
+    for Problem { path, trouble } in &summary.problems {
+        let path = shown(path);
+        match trouble {
+            Trouble::Exists => eprintln!("Left as it was: {path}: it already exists."),
+            Trouble::Unsuitable(reason) => eprintln!("Not copied: {path}: {reason}."),
+            Trouble::Failed { stage, error } => {
+                eprintln!("Not copied: {path}: failed while {stage}: {error}");
+            }
+            Trouble::Leftover(error) => {
+                eprintln!("A temporary file could not be deleted: {path}: {error}");
+            }
         }
-        Outcome::Conflict { path } => {
-            eprintln!("Not copied: {} already exists. It was left as it was.", shown(&path));
-            1
-        }
-        Outcome::Cancelled => {
-            eprintln!("Cancelled. Nothing was copied.");
-            CANCELLED
-        }
-        Outcome::Rejected { path, reason } => {
-            eprintln!("Not copied: {}: {reason}.", shown(&path));
-            USAGE
-        }
-        Outcome::Failed { stage, path, error } => {
-            eprintln!("Not copied: {}: failed while {stage}: {error}", shown(&path));
-            1
-        }
+    }
+    let told = summary.problems.len() as u64;
+    let untold = summary.conflicts + summary.errors - told;
+    if untold > 0 {
+        eprintln!("And {untold} more problems.");
+    }
+    for path in &summary.left_out {
+        println!("Left out, because it belongs to Windows: {}", shown(path));
+    }
+    if summary.conflicts > 0 || summary.errors > 0 {
+        eprintln!("{} already existed. {} errors.", summary.conflicts, summary.errors);
+    }
+    let files = if summary.published == 1 { "file" } else { "files" };
+    // Not "verified": this second read may come from memory and not from the drive.
+    let checked = if summary.compared == summary.published && summary.published > 0 {
+        "compared with the source"
+    } else {
+        "only sizes checked"
     };
-    if let Some(left) = report.leftover {
-        eprintln!("A temporary file could not be deleted: {}: {}", shown(&left.path), left.error);
+    let checked = if summary.published == 0 { "" } else { &format!(", {checked}") };
+    let (bytes, seconds) = (size(summary.bytes), time.as_secs_f64());
+    println!("Copied {} {files}, {bytes}{checked}, {seconds:.2} s", summary.published);
+    if summary.cancelled {
+        eprintln!("Cancelled. What was already copied stays.");
+        return CANCELLED;
     }
-    ExitCode::from(code)
+    u8::from(!summary.is_complete())
 }
 
-/// A line that rewrites itself, about five times a second, only if somebody is looking.
-struct StatusLine {
-    last: Mutex<Option<Instant>>,
-    visible: bool,
+/// Runs something while showing a line that rewrites itself five times a second, only if somebody is
+/// looking.
+fn watched<T>(progress: &Progress, work: impl FnOnce() -> T) -> T {
+    const WIDTH: usize = 78;
+    if !io::stderr().is_terminal() {
+        return work();
+    }
+    // If the console is gone, the copy matters more than the line.
+    let print = |text: &str| drop(write!(io::stderr(), "\r{text:<WIDTH$.WIDTH$}\r"));
+    thread::scope(|scope| {
+        let (finished, wait) = channel::<()>();
+        scope.spawn(move || {
+            while wait.recv_timeout(Duration::from_millis(200)) == Err(RecvTimeoutError::Timeout) {
+                print(&line(&progress.look()));
+            }
+            print("");
+        });
+        let result = work();
+        drop(finished);
+        result
+    })
 }
 
-impl StatusLine {
-    const WIDTH: usize = 60;
-
-    fn new() -> Self {
-        Self { last: Mutex::new(None), visible: io::stderr().is_terminal() }
-    }
-
-    fn show(&self, progress: Progress) {
-        if !self.visible {
-            return;
-        }
-        let Ok(mut last) = self.last.lock() else { return };
-        if last.is_some_and(|last| last.elapsed() < Duration::from_millis(200)) {
-            return;
-        }
-        *last = Some(Instant::now());
-        let text = match progress {
-            Progress::Copying { done, total } => {
-                format!("Copying: {} of {}", size(done), size(total))
-            }
-            Progress::Comparing { done, total } => {
-                format!("Comparing: {} of {}", size(done), size(total))
-            }
-        };
-        self.print(&text);
-    }
-
-    fn clear(&self) {
-        if self.last.lock().is_ok_and(|last| last.is_some()) {
-            self.print("");
-        }
-    }
-
-    fn print(&self, text: &str) {
-        // If the console is gone, the copy matters more than the line.
-        let _ = write!(io::stderr(), "\r{text:<width$}\r", width = Self::WIDTH);
-    }
+fn line(now: &Snapshot) -> String {
+    // While files are still being found there is no honest percentage.
+    let (files, bytes) = (now.found_files, size(now.found_bytes));
+    let total = if now.all_found {
+        format!("of {files} files, {bytes}")
+    } else {
+        format!("of {files} files found so far, {bytes}")
+    };
+    format!("{} {total}. Written: {}", now.published_files, size(now.copied_bytes))
 }
 
 fn size(bytes: u64) -> String {

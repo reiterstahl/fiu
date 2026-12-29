@@ -1,7 +1,8 @@
 //! A folder for one test, and shortcuts to run the engine in it.
 
 use fiu_core::checkpoint::Checkpoint;
-use fiu_core::copy::{Report, Request, TEMPORARY_PREFIX, Verify, copy_file};
+use fiu_core::copy::{Progress, Report, Request, Summary, TEMPORARY_PREFIX, Verify, copy_file};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::{env, fs, process};
@@ -51,8 +52,45 @@ pub fn copy_until(
     checkpoint: &dyn Checkpoint,
     cancel: &AtomicBool,
 ) -> Report {
-    let progress = &|_| {};
-    copy_file(&Request { source, destination, verify, cancel, progress, checkpoint })
+    let progress = &Progress::default();
+    copy_file(&Request { source, destination, verify, jobs: 1, cancel, progress, checkpoint })
+}
+
+/// Copies a folder, comparing every file.
+pub fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    jobs: usize,
+    checkpoint: &dyn Checkpoint,
+) -> Summary {
+    fiu_core::copy::copy(&Request {
+        source,
+        destination,
+        verify: Verify::Blake3,
+        jobs,
+        cancel: &AtomicBool::new(false),
+        progress: &Progress::default(),
+        checkpoint,
+    })
+}
+
+/// Everything inside a folder, with its content. Folders have none.
+pub fn contents(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![folder.to_owned()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            let content = if path.is_dir() {
+                pending.push(path.clone());
+                None
+            } else {
+                Some(fs::read(&path).unwrap())
+            };
+            found.insert(path.strip_prefix(folder).unwrap().to_owned(), content);
+        }
+    }
+    found
 }
 
 /// The engine's temporary files in a folder.

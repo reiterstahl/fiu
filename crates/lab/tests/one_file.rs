@@ -276,7 +276,6 @@ fn what_makes_no_sense_is_rejected_before_creating_anything() {
         }
     };
     assert_eq!(reject("missing", "new/to"), "SourceMissing");
-    assert_eq!(reject("dir", "new/to"), "SourceIsFolder");
     assert_eq!(reject("from", "dir"), "DestinationIsFolder");
     assert_eq!(reject("from", "new/"), "BadName");
     // This would write inside another file without touching its size.
