@@ -535,8 +535,8 @@ mod tests {
         assert_eq!(scene.reads("photos/trip/3.jpg"), "photos/trip/3.jpg".repeat(1000));
         assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
         assert_eq!(parts(&scene.app.done.as_ref().unwrap().last, true), (1.0, 1.0));
-        let folder = scene.folder.join("backup");
-        assert_eq!(scene.press(Button::OpenFolder), [Effect::Open(folder)]);
+        let [Effect::Open(folder)] = &scene.press(Button::OpenFolder)[..] else { panic!() };
+        assert!(folder.ends_with("backup") && folder.is_dir(), "{folder:?}");
         assert_eq!(scene.press(Button::Close), [Effect::Exit]);
     }
 

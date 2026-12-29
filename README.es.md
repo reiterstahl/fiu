@@ -15,7 +15,7 @@ Hermano de **[Zas](https://github.com/reiterstahl/zas)**, el visor de imágenes,
 
 </div>
 
-> **Todavía no hay programa para descargar.** Fiu se está diseñando. Esta página cuenta lo que tiene que hacer, y el [plan](docs/plan.md) dice en qué orden.
+> **Todavía no hay una versión pública.** Fiu ya copia, con ventana, y se está probando. Esta página cuenta lo que tiene que hacer, y el [plan](docs/plan.md) dice en qué orden.
 
 ## La meta
 
@@ -49,7 +49,9 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**La fase 3 está lista: la línea de comandos copia archivos y carpetas, los comprueba en el disco y retoma lo que quedó por la mitad.** Siguen los discos USB y la red.
+**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, poner otras copias en cola y decidir qué hacer con lo que ya existe. Falta probarla con discos USB, en la red y todos los días.
+
+También funciona desde la línea de comandos:
 
 ```powershell
 fiu copy D:\Videos\viaje.mov E:\Respaldo\viaje.mov
@@ -58,7 +60,7 @@ fiu copy D:\Fotos E:\Fotos --jobs 4
 
 Antes de darle a una copia su nombre final, Fiu la manda al disco, la vuelve a leer desde ahí y la compara con el original. Eso lleva tiempo, sobre todo con miles de archivos chicos. `--verify none` se lo salta.
 
-Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra letra. Un archivo grande que quedó por la mitad empieza de nuevo.
+Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra letra. La ventana te la ofrece sola. Un archivo grande que quedó por la mitad empieza de nuevo.
 
 ## Tecnología
 
@@ -66,6 +68,7 @@ Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra
 |---|---|
 | [Rust](https://www.rust-lang.org) | Todo el programa, compilado a código nativo, sin runtime ni framework de interfaz |
 | `CopyFile2` de Win32 | El primer motor de copia, con progreso y cancelación |
+| Win32 y GDI | La ventana, dibujada por Fiu |
 | [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Comprobar que la copia es igual al original |
 
 ## Estructura
@@ -74,8 +77,10 @@ Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra
 |---|---|
 | `crates/core` | El motor de copia |
 | `crates/fiu` | La línea de comandos |
+| `crates/window` | La ventana |
 | `crates/lab` | El banco de pruebas: fallas a pedido y discos virtuales. Nunca se distribuye |
-| `arte` | Logo y animación |
+| `installer` | El instalador |
+| `arte` | Logo, animación e icono |
 | `tools` | Guiones de revisión |
 | `docs` | El [plan](docs/plan.md) y el [encargo original](docs/prompt-semilla.md) |
 
@@ -87,6 +92,12 @@ Para revisar el código solo hacen falta Linux y Docker:
 
 ```bash
 tools/check.sh   # formato, revisión para Windows y las pruebas que no lo necesitan
+```
+
+El instalador, con lo que haya compilado:
+
+```bash
+tools/installer.sh carpeta-con-los-programas
 ```
 
 Las pruebas que valen corren en Windows real. Estas crean discos virtuales, los llenan, los desconectan y los borran. Necesitan una consola abierta como administrador:
@@ -103,9 +114,9 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Comprobación que lee del disco y no de la memoria
 - [x] Retomar después de una interrupción
 - [ ] Discos USB y red, y comparación con otros copiadores
-- [ ] La ventana: arrastrar, mirar, pausar
+- [x] La ventana: arrastrar, mirar, pausar
 - [ ] Mover
-- [ ] Integración con el Explorador, instalador y primera versión pública
+- [ ] Integración con el Explorador y primera versión pública
 
 ## Licencia
 
