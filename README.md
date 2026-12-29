@@ -49,7 +49,7 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Phase 0: foundations.** There is no code yet.
+**Phase 0, foundations, is finished.** There is a test bench and a command line that cannot copy anything yet.
 
 ## Technology
 
@@ -63,12 +63,33 @@ These are the promises the design is built around. Each one gets checked off whe
 
 | Folder | Contents |
 |---|---|
+| `crates/core` | The copy engine. For now, only the steps where a test can interrupt it |
+| `crates/fiu` | The command line |
+| `crates/lab` | The test bench: faults on demand and virtual disks. Never shipped |
 | `arte` | Logo and animation |
+| `tools` | Check scripts |
 | `docs` | In Spanish: the [plan](docs/plan.md) and the [original brief](docs/prompt-semilla.md) |
+
+The code and its comments are written in English.
+
+## Build
+
+To check the code you only need Linux and Docker:
+
+```bash
+tools/check.sh   # format, lints for Windows and the tests that don't need it
+```
+
+The tests that count run on real Windows. These create virtual disks, fill them, unplug them and delete them. They need a console opened as administrator:
+
+```powershell
+$env:FIU_LAB = 1
+cargo test -p fiu-lab -- --ignored --test-threads=1
+```
 
 ## Roadmap
 
-- [ ] Foundations and a test bench on real Windows
+- [x] Foundations and a test bench on real Windows
 - [ ] Safe local copy, from the command line
 - [ ] Verification that reads from the drive, not from memory
 - [ ] Resume after an interruption

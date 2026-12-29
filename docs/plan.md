@@ -10,12 +10,12 @@ Parte del [encargo original](prompt-semilla.md), que sigue siendo la referencia 
 
 Un proyecto donde equivocarse sea barato, antes de escribir el motor.
 
-- Paquetes de Rust: `nucleo` (la lógica de copia), `fiu` (la línea de comandos) y, más adelante, `medidor`.
+- Paquetes de Rust: `fiu-core` (la lógica de copia), `fiu` (la línea de comandos) y `fiu-lab` (el banco de pruebas, que nunca se distribuye).
 - Pruebas automáticas en Windows real. Wine no sirve para esto: no reproduce NTFS.
 - Discos virtuales que se crean y se tiran en cada corrida, para llenar un disco, desconectarlo o cambiarle la letra sin tocar uno de verdad.
 - Puntos de falla dentro del motor, para que una prueba pueda interrumpirlo en un paso exacto.
 
-**Se cierra cuando** una prueba crea un disco virtual, lo llena, lo desconecta y limpia todo sola.
+**Se cierra cuando** una prueba crea un disco virtual, lo llena, lo desconecta y limpia todo sola. ✔ 29/12/2026, en NTFS y exFAT.
 
 ### 1. Copia local segura
 
@@ -36,7 +36,7 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 
 - Mandar los datos al disco antes de dar un archivo por terminado.
 - Volver a leer la copia sin pasar por la memoria de Windows.
-- Medir cuánto cuesta y decidir con ese número qué viene encendido.
+- Medir cuánto cuesta y recortarlo: calcular BLAKE3 mientras se copia ahorra una segunda lectura del original.
 
 **Se cierra cuando** Fiu detecta un byte cambiado en el disco virtual aunque la memoria de Windows conserve el correcto.
 
@@ -54,7 +54,6 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 
 - Discos exFAT y carpetas de red, con sus límites explicados a quien los usa.
 - Comparación con TeraCopy, FastCopy, Robocopy y el Explorador.
-- Calcular BLAKE3 mientras se lee, para ahorrar una lectura del original.
 - Cuántos archivos a la vez conviene en cada tipo de disco.
 
 **Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
@@ -62,6 +61,9 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 ### 5. La ventana
 
 - Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.
+- Si un archivo ya existe: conservar los dos con otro nombre, reemplazar u omitir. Mientras la persona decide, lo demás se sigue copiando.
+- Al reemplazar, el archivo anterior se va solo cuando el nuevo ya está comprobado.
+- Una animación que muestre la velocidad real, sin quitarle tiempo a la copia.
 - Ventana Win32 directa, en español e inglés, clara y oscura, como Zas y Pidi.
 - La interfaz no toca archivos: le pide todo al mismo motor de las fases anteriores.
 
@@ -87,20 +89,23 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 |---|---|---|
 | La durabilidad ante cortes queda para después | Fase 2 | Es la obsesión del proyecto |
 | Mover va antes que la interfaz | La ventana va antes | Mover es lo más riesgoso y conviene que llegue con el motor ya usado |
+| La comprobación viene apagada | Viene encendida | Lo decidió Rolo el 29/12/2026 |
+| Calcular BLAKE3 al leer queda para el final | Fase 2 | Con la comprobación encendida, su costo se paga siempre |
 | Nombre provisional `copia` | `fiu` | Ya tiene nombre |
 
 ## Lo que apareció al revisar el encargo
 
-Los puntos marcados con ⚠ son hipótesis que hay que probar en Windows.
+Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/lab` vuelve a comprobar en cada corrida casi todos. Los marcados con ⚠ son hipótesis por probar.
 
 1. **«Verificado» puede no decir nada del disco.** Si la copia se relee enseguida, Windows puede contestar desde su memoria. Se evita vaciando a disco y releyendo con `FILE_FLAG_NO_BUFFERING`. Queda un límite: la memoria interna del propio disco, que Windows no controla del todo. Hasta la fase 2, los resultados tienen que decir «contenido comparado» y no «verificado en disco».
-2. **Hay un hueco entre comprobar y publicar.** Si el temporal se cierra después de calcular el hash, otro programa puede cambiarlo antes del renombrado. Se cierra abriéndolo una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para comprobar y para renombrar. ⚠
-3. **Los archivos de solo lectura complican la limpieza.** `CopyFile2` conserva los atributos, así que el temporal también queda de solo lectura y un borrado común falla. Existe `FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE` para eso.
-4. **Los permisos no se copian.** Lo dice la documentación de `CopyFile2`: el archivo nuevo no recibe los del original. Las fechas no las menciona, así que hay que comprobarlas una por una.
+2. **Había un hueco entre comprobar y publicar.** ✔ Se cierra abriendo el temporal una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para leerlo y para darle su nombre final. Nadie más pudo escribirlo, borrarlo ni renombrarlo, y si el nombre ya existe, Windows rechaza el cambio y ese archivo queda intacto. Funciona en NTFS y en exFAT.
+3. **Los archivos de solo lectura complican la limpieza.** ✔ `CopyFile2` conserva ese atributo. En NTFS, `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` los borra en un paso; exFAT lo rechaza y hay que quitarles el atributo antes.
+4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: Fiu tendrá que ponerla. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
 5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ⚠
-6. **En discos FAT, la identidad de un archivo puede cambiar.** Está documentado para FAT; en exFAT hay que comprobarlo. Retomar en un USB no puede depender solo de ella.
+6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits que propone el encargo (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
 8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
+9. **Windows puede seguir nombrando la letra de un disco que ya no está.** ✔ Y después dársela a otro. Por eso Fiu tiene que preguntar por el volumen, nunca por la letra.
 
 ## Pruebas y costos
 
@@ -112,12 +117,17 @@ Mientras el repositorio sea privado, GitHub cobra los minutos: 0,010 USD por min
 
 Los discos, la red y las colecciones reales no se usan sin permiso para cada prueba.
 
+## Decidido
+
+Por Rolo, el 29/12/2026:
+
+- **El código va en inglés.** Los documentos de trabajo, en español.
+- **La comprobación viene encendida.** Se puede apagar.
+- **Fiu puede reemplazar un archivo existente, o guardar el nuevo con otro nombre,** solo si la persona lo elige.
+- **La colección tiene discos exFAT y NTFS,** así que las pruebas cubren los dos desde la fase 0.
+
 ## Por decidir
 
-| Pregunta | Propuesta | Hace falta para |
-|---|---|---|
-| ¿El código va en inglés, como pide el encargo, o en español, como Zas y Pidi? | Español, por ser hermanos | Fase 0 |
-| ¿La comprobación viene encendida? El encargo la trae apagada | Encendida; apagarla es una elección | Fase 1 |
-| ¿Fiu podrá reemplazar un archivo existente si la persona lo pide? | Sí, desde la ventana y nunca por defecto | Fase 5 |
-| ¿Los discos USB de la colección son exFAT o NTFS? | — | Fase 4 |
-| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | — | Fase 4 |
+| Pregunta | Hace falta para |
+|---|---|
+| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | Fase 4 |
