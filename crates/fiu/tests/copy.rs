@@ -1,7 +1,7 @@
 //! Copies through the command line, and checks the result with an independent read.
 #![cfg(windows)]
 
-use fiu_lab::folder::{Folder, sample, temporaries};
+use fiu_lab::folder::{Folder, contents, sample, temporaries};
 use std::fs::{self, File, FileTimes};
 use std::os::windows::fs::{FileTimesExt, MetadataExt};
 use std::os::windows::process::CommandExt;
@@ -97,6 +97,7 @@ fn bad_paths_have_their_own_code() {
     assert_code(&fiu(&folder.join("missing"), &folder.join("to"), &[]), 2);
     assert_code(&fiu(&folder.join("from"), &folder.join("from"), &[]), 2);
     assert_code(&fiu(folder.path(), &folder.join("to"), &[]), 2);
+    assert_code(&fiu(&folder.join("from"), &folder.join("to"), &["--jobs", "33"]), 2);
     assert_code(&fiu(&folder.join("from"), folder.path(), &[]), 2);
     assert_code(&fiu(&folder.join("from"), &folder.join("to"), &["--verify", "maybe"]), 2);
     assert!(!folder.join("to").exists());
@@ -128,4 +129,29 @@ fn control_break_cancels_and_cleans_up() {
     assert_code(&out, 130);
     assert!(!to.exists());
     assert!(temporaries(folder.path()).is_empty());
+}
+
+#[test]
+fn a_folder_arrives_whole_and_says_what_was_left() {
+    let folder = Folder::new();
+    let (from, to) = (folder.join("from"), folder.join("to"));
+    fs::create_dir_all(from.join("empty")).unwrap();
+    for number in 0..50 {
+        fs::write(from.join(format!("{number}.bin")), sample(number * 100)).unwrap();
+    }
+    let out = fiu(&from, &to, &["--jobs", "4"]);
+    assert_code(&out, 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Copied 50 files"), "{out:?}");
+    assert_eq!(contents(&from), contents(&to));
+
+    // Again, with one missing and one changed: it adds the first and respects the second.
+    fs::remove_file(to.join("7.bin")).unwrap();
+    fs::write(to.join("8.bin"), "sentinel").unwrap();
+    let out = fiu(&from, &to, &["--jobs", "4"]);
+    assert_code(&out, 1);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Copied 1 file,"), "{out:?}");
+    assert_eq!(fs::read(to.join("7.bin")).unwrap(), sample(700));
+    assert_eq!(fs::read_to_string(to.join("8.bin")).unwrap(), "sentinel");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("49 already existed"), "{said}");
 }

@@ -1,0 +1,145 @@
+//! What happened, in full for one file and in short for many.
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+/// Problems kept with all their details. The rest are only counted, so that a disk with a million
+/// unreadable files does not fill the memory.
+pub const MAX_PROBLEMS: usize = 1000;
+
+#[derive(Debug)]
+pub struct Report {
+    pub outcome: Outcome,
+    /// Our temporary, if it could not be deleted.
+    pub leftover: Option<Leftover>,
+}
+
+#[derive(Debug)]
+pub struct Leftover {
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    /// The destination has the whole file. `compared` says whether its content was read back.
+    Published {
+        bytes: u64,
+        compared: bool,
+    },
+    /// Something already had that name. It was not touched.
+    Conflict {
+        path: PathBuf,
+    },
+    Cancelled,
+    /// The request makes no sense, and nothing was created.
+    Rejected {
+        path: PathBuf,
+        reason: Rejection,
+    },
+    Failed {
+        stage: Stage,
+        path: PathBuf,
+        error: io::Error,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    SourceMissing,
+    SourceIsLink,
+    DestinationIsFolder,
+    DestinationIsFile,
+    DestinationIsLink,
+    Overlap,
+    SameFile,
+    BadName,
+}
+
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::SourceMissing => "the source does not exist",
+            Self::SourceIsLink => {
+                "it is a link or another kind of redirection, and they are not followed"
+            }
+            Self::DestinationIsFolder => "there is a folder with the name of this file",
+            Self::DestinationIsFile => "there is a file with the name of this folder",
+            Self::DestinationIsLink => "the destination is a link, and they are not followed",
+            Self::Overlap => "one of the folders is inside the other",
+            Self::SameFile => "source and destination are the same file",
+            Self::BadName => "this is not a valid file name",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Listing,
+    OpeningSource,
+    CheckingDestination,
+    Copying,
+    Comparing,
+    Publishing,
+    FinishingFolder,
+}
+
+impl fmt::Display for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Listing => "listing the folder",
+            Self::OpeningSource => "opening the source",
+            Self::CheckingDestination => "checking the destination",
+            Self::Copying => "copying",
+            Self::Comparing => "comparing the copy with the source",
+            Self::Publishing => "giving the copy its final name",
+            Self::FinishingFolder => "setting the folder's dates",
+        })
+    }
+}
+
+/// The result of a whole copy.
+#[derive(Debug, Default)]
+pub struct Summary {
+    /// The request makes no sense, and nothing was created.
+    pub rejected: Option<(PathBuf, Rejection)>,
+    /// It stopped before the end because somebody asked.
+    pub cancelled: bool,
+    pub published: u64,
+    /// How many of those were read back and compared.
+    pub compared: u64,
+    pub bytes: u64,
+    pub conflicts: u64,
+    pub errors: u64,
+    /// The first [`MAX_PROBLEMS`], in the order they happened.
+    pub problems: Vec<Problem>,
+    /// Windows' own folders at the root of a drive, such as the recycle bin.
+    pub left_out: Vec<PathBuf>,
+}
+
+impl Summary {
+    pub fn is_complete(&self) -> bool {
+        self.rejected.is_none() && !self.cancelled && self.conflicts == 0 && self.errors == 0
+    }
+}
+
+#[derive(Debug)]
+pub struct Problem {
+    pub path: PathBuf,
+    pub trouble: Trouble,
+}
+
+#[derive(Debug)]
+pub enum Trouble {
+    /// Something already had that name. It was not touched.
+    Exists,
+    /// It cannot be copied as it is.
+    Unsuitable(Rejection),
+    Failed {
+        stage: Stage,
+        error: io::Error,
+    },
+    /// A temporary of ours that could not be deleted.
+    Leftover(io::Error),
+}

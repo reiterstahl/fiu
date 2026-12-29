@@ -1,0 +1,44 @@
+//! Copies a file or a whole folder.
+
+mod file;
+mod progress;
+mod report;
+mod tree;
+
+pub use file::{TEMPORARY_PREFIX, copy_file};
+pub use progress::{Progress, Snapshot};
+pub use report::{
+    Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Stage, Summary, Trouble,
+};
+pub use tree::{QUEUE, copy};
+
+use crate::checkpoint::Checkpoint;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    /// Reads both files again and compares their BLAKE3 hashes.
+    Blake3,
+    /// Only compares their sizes.
+    None,
+}
+
+pub struct Request<'a> {
+    pub source: &'a Path,
+    /// The exact final path, not the folder to put it in. Missing folders are created.
+    pub destination: &'a Path,
+    pub verify: Verify,
+    /// How many files at once, when copying a folder.
+    pub jobs: usize,
+    /// Set it to true, from any thread, to stop.
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a Progress,
+    pub checkpoint: &'a dyn Checkpoint,
+}
+
+impl Request<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}

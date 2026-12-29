@@ -3,6 +3,7 @@
 pub mod faults;
 #[cfg(windows)]
 pub mod folder;
+pub mod random;
 
 #[cfg(windows)]
 pub mod disk;

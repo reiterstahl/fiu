@@ -9,11 +9,12 @@
 //!
 //! If anything goes wrong, the temporary is deleted only after confirming that it is ours.
 
-use crate::checkpoint::{Checkpoint, Step};
+use super::progress::Follow;
+use super::{Leftover, Outcome, Rejection, Report, Request, Stage, Verify};
+use crate::checkpoint::Step;
 use crate::win32::{self, CopyEvent, Identity};
 use blake3::{Hash, Hasher};
 use std::collections::hash_map::RandomState;
-use std::fmt;
 use std::fs::{self, File, FileTimes, Metadata};
 use std::hash::{BuildHasher, Hasher as _};
 use std::io::{self, ErrorKind, Read, Seek};
@@ -27,8 +28,8 @@ use windows_sys::Win32::Foundation::{
     GENERIC_READ,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    FILE_WRITE_ATTRIBUTES,
 };
 
 /// Every temporary starts with this, so that one left behind by a power cut can be recognised.
@@ -36,180 +37,31 @@ pub const TEMPORARY_PREFIX: &str = ".fiu-";
 
 const BLOCK: usize = 1 << 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verify {
-    /// Reads both files again and compares their BLAKE3 hashes.
-    Blake3,
-    /// Only compares their sizes.
-    None,
-}
-
-/// Bytes done so far in each stage.
-#[derive(Clone, Copy, Debug)]
-pub enum Progress {
-    Copying { done: u64, total: u64 },
-    Comparing { done: u64, total: u64 },
-}
-
-pub struct Request<'a> {
-    pub source: &'a Path,
-    /// The exact final path, not the folder to put it in. Missing folders are created.
-    pub destination: &'a Path,
-    pub verify: Verify,
-    /// Set it to true, from any thread, to stop.
-    pub cancel: &'a AtomicBool,
-    pub progress: &'a (dyn Fn(Progress) + Sync),
-    pub checkpoint: &'a dyn Checkpoint,
-}
-
-#[derive(Debug)]
-pub struct Report {
-    pub outcome: Outcome,
-    /// Our temporary, if it could not be deleted.
-    pub leftover: Option<Leftover>,
-}
-
-#[derive(Debug)]
-pub struct Leftover {
-    pub path: PathBuf,
-    pub error: io::Error,
-}
-
-#[derive(Debug)]
-pub enum Outcome {
-    /// The destination has the whole file. `compared` says whether its content was read back.
-    Published {
-        bytes: u64,
-        compared: bool,
-    },
-    /// Something already had that name. It was not touched.
-    Conflict {
-        path: PathBuf,
-    },
-    Cancelled,
-    /// The request makes no sense, and nothing was created.
-    Rejected {
-        path: PathBuf,
-        reason: Rejection,
-    },
-    Failed {
-        stage: Stage,
-        path: PathBuf,
-        error: io::Error,
-    },
-}
-
-#[derive(Debug)]
-pub enum Rejection {
-    SourceMissing,
-    SourceIsFolder,
-    SourceIsLink,
-    DestinationIsFolder,
-    SameFile,
-    BadName,
-}
-
-impl fmt::Display for Rejection {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(match self {
-            Self::SourceMissing => "the source does not exist",
-            Self::SourceIsFolder => "the source is a folder, and only files can be copied for now",
-            Self::SourceIsLink => "the source is a link or another kind of redirection",
-            Self::DestinationIsFolder => "the destination is a folder: write the file's name too",
-            Self::SameFile => "source and destination are the same file",
-            Self::BadName => "this is not a valid file name",
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    OpeningSource,
-    CheckingDestination,
-    Copying,
-    Comparing,
-    Publishing,
-}
-
-impl fmt::Display for Stage {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str(match self {
-            Self::OpeningSource => "opening the source",
-            Self::CheckingDestination => "checking the destination",
-            Self::Copying => "copying",
-            Self::Comparing => "comparing the copy with the source",
-            Self::Publishing => "giving the copy its final name",
-        })
-    }
-}
-
+/// Copies one file whose folders may still not exist.
 pub fn copy_file(request: &Request) -> Report {
-    let plan = match prepare(request) {
-        Ok(plan) => plan,
-        Err(outcome) => return Report { outcome, leftover: None },
-    };
-    let mut temporary = Temporary::beside(&plan.destination);
-    match transfer(request, &plan, &mut temporary) {
-        Ok(outcome) => Report { outcome, leftover: None },
-        Err(outcome) => Report { outcome, leftover: temporary.discard() },
+    match locate(request) {
+        Ok((source, destination)) => copy_one(request, &source, &destination, true),
+        Err(outcome) => Report { outcome, leftover: None },
     }
 }
 
-/// Both ends, checked. The source cannot change while this exists.
-struct Plan {
-    source: File,
-    source_path: PathBuf,
-    source_identity: Identity,
-    metadata: Metadata,
-    destination: PathBuf,
-}
-
-/// Looks at everything that can be known before creating anything.
-fn prepare(request: &Request) -> Result<Plan, Outcome> {
+/// Looks at everything that can be known before creating anything, and then creates the folders that
+/// are missing.
+fn locate(request: &Request) -> Result<(PathBuf, PathBuf), Outcome> {
     let source_path = final_name(request.source)?;
     let destination = final_name(request.destination)?;
+    let source = Source::open(&source_path)?;
 
-    let at_source = failed(Stage::OpeningSource, &source_path);
-    let source = File::options()
-        .access_mode(GENERIC_READ)
-        // Others may read it. Nobody can write, rename or delete it until we finish.
-        .share_mode(FILE_SHARE_READ)
-        // Opens a link itself, not what it points to, and allows opening folders to recognise them.
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(&source_path)
-        .map_err(|e| match e.kind() {
-            ErrorKind::NotFound => rejected(&source_path, Rejection::SourceMissing),
-            _ => at_source(e),
-        })?;
-    let metadata = source.metadata().map_err(&at_source)?;
-    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(rejected(&source_path, Rejection::SourceIsLink));
-    }
-    if metadata.is_dir() {
-        return Err(rejected(&source_path, Rejection::SourceIsFolder));
-    }
-    let source_identity = win32::identity(&source).map_err(&at_source)?;
-
-    // Whether the name is free is decided at the end, when publishing. This only avoids copying for
-    // nothing, and tells apart a file that would be copied onto itself.
     let at_destination = failed(Stage::CheckingDestination, &destination);
-    match fs::symlink_metadata(&destination) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(at_destination(e)),
-        Ok(found) if found.is_dir() => {
-            return Err(rejected(&destination, Rejection::DestinationIsFolder));
-        }
-        Ok(_) => {
-            // Asking for no access at all works even on files that are in use.
-            let existing = File::options().access_mode(0).open(&destination);
-            let same = existing.and_then(|file| win32::identity(&file));
-            return Err(match same {
-                Ok(identity) if identity == source_identity => {
-                    rejected(&destination, Rejection::SameFile)
-                }
-                _ => Outcome::Conflict { path: destination.clone() },
-            });
-        }
+    if let Some(error) = existing(&destination)? {
+        // Asking for no access at all works even on files that are in use.
+        let file = File::options().access_mode(0).open(&destination);
+        return Err(match file.and_then(|file| win32::identity(&file)) {
+            Ok(identity) if identity == source.identity => {
+                rejected(&destination, Rejection::SameFile)
+            }
+            _ => error,
+        });
     }
 
     // The real folders, with no aliases, and in the form that has no length limit.
@@ -219,16 +71,95 @@ fn prepare(request: &Request) -> Result<Plan, Outcome> {
         };
         Ok(fs::canonicalize(folder)?.join(name))
     };
-    let source_path = resolve(&source_path).map_err(&at_source)?;
+    let source_path = resolve(&source_path).map_err(failed(Stage::OpeningSource, &source_path))?;
     if let Some(folder) = destination.parent() {
         fs::create_dir_all(folder).map_err(&at_destination)?;
     }
     let destination = resolve(&destination).map_err(&at_destination)?;
-    Ok(Plan { source, source_path, source_identity, metadata, destination })
+    Ok((source_path, destination))
+}
+
+/// What to say if something has that name. This only avoids copying for nothing: whether the name is
+/// free is decided when publishing.
+fn existing(destination: &Path) -> Result<Option<Outcome>, Outcome> {
+    match fs::symlink_metadata(destination) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failed(Stage::CheckingDestination, destination)(e)),
+        Ok(found) if found.is_dir() => {
+            Ok(Some(rejected(destination, Rejection::DestinationIsFolder)))
+        }
+        Ok(_) => Ok(Some(Outcome::Conflict { path: destination.to_owned() })),
+    }
+}
+
+/// Copies one file between folders that exist, given by their real paths.
+pub(super) fn copy_one(
+    request: &Request,
+    source_path: &Path,
+    destination: &Path,
+    may_exist: bool,
+) -> Report {
+    let plan = match plan(source_path, destination, may_exist) {
+        Ok(plan) => plan,
+        Err(outcome) => return Report { outcome, leftover: None },
+    };
+    request.progress.started(source_path);
+    let mut temporary = Temporary::beside(destination);
+    match transfer(request, &plan, &mut temporary) {
+        Ok(outcome) => Report { outcome, leftover: None },
+        Err(outcome) => Report { outcome, leftover: temporary.discard() },
+    }
+}
+
+fn plan<'a>(
+    source_path: &'a Path,
+    destination: &'a Path,
+    may_exist: bool,
+) -> Result<Plan<'a>, Outcome> {
+    if may_exist && let Some(outcome) = existing(destination)? {
+        return Err(outcome);
+    }
+    Ok(Plan { source: Source::open(source_path)?, source_path, destination })
+}
+
+struct Plan<'a> {
+    source: Source,
+    source_path: &'a Path,
+    destination: &'a Path,
+}
+
+/// A file that cannot change while this exists.
+struct Source {
+    file: File,
+    identity: Identity,
+    metadata: Metadata,
+}
+
+impl Source {
+    fn open(path: &Path) -> Result<Self, Outcome> {
+        let at_source = failed(Stage::OpeningSource, path);
+        let file = File::options()
+            .access_mode(GENERIC_READ)
+            // Others may read it. Nobody can write, rename or delete it until we finish.
+            .share_mode(FILE_SHARE_READ)
+            // Opens a link itself, not what it points to.
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| match e.kind() {
+                ErrorKind::NotFound => rejected(path, Rejection::SourceMissing),
+                _ => at_source(e),
+            })?;
+        let metadata = file.metadata().map_err(&at_source)?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(rejected(path, Rejection::SourceIsLink));
+        }
+        let identity = win32::identity(&file).map_err(&at_source)?;
+        Ok(Self { file, identity, metadata })
+    }
 }
 
 /// The path as Windows will understand it, if it can name a file.
-fn final_name(path: &Path) -> Result<PathBuf, Outcome> {
+pub(super) fn final_name(path: &Path) -> Result<PathBuf, Outcome> {
     let bad = || rejected(path, Rejection::BadName);
     let text = path.as_os_str().as_encoded_bytes();
     if text.ends_with(b"\\") || text.ends_with(b"/") {
@@ -244,69 +175,72 @@ fn final_name(path: &Path) -> Result<PathBuf, Outcome> {
 
 /// Everything between a checked plan and a file with its final name.
 fn transfer(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result<Outcome, Outcome> {
-    let total = plan.metadata.len();
-    fill(request, plan, temporary)?;
+    let total = plan.source.metadata.len();
+    let mut follow = request.progress.follow(total);
+    fill(request, plan, temporary, &mut follow)?;
     step(request, Step::Copied, Stage::Copying, plan)?;
 
     let copy = temporary.hold(request)?;
-    let comparing = failed(Stage::Comparing, &plan.destination);
+    let comparing = failed(Stage::Comparing, plan.destination);
     let size = copy.metadata().map_err(&comparing)?.len();
     if size != total {
         return Err(comparing(differs(format!("the copy has {size} bytes instead of {total}"))));
     }
     let compared = request.verify == Verify::Blake3;
     if compared {
-        let mut done = 0;
         let mut hash = |file: &File, path: &Path| {
-            hash(file, request.cancel, &mut |bytes| {
-                done += bytes;
-                (request.progress)(Progress::Comparing { done, total: total * 2 });
-            })
-            .map_err(failed(Stage::Comparing, path))?
-            .ok_or(Outcome::Cancelled)
+            hash(file, request.cancel, &mut |bytes| follow.compared(bytes))
+                .map_err(failed(Stage::Comparing, path))?
+                .ok_or(Outcome::Cancelled)
         };
-        let original = hash(&plan.source, &plan.source_path)?;
-        let copied = hash(copy, &plan.destination)?;
+        let original = hash(&plan.source.file, plan.source_path)?;
+        let copied = hash(copy, plan.destination)?;
         if original != copied {
             return Err(comparing(differs("the copy is not the same as the source".into())));
         }
     }
     step(request, Step::Verified, Stage::Comparing, plan)?;
 
-    let publishing = failed(Stage::Publishing, &plan.destination);
+    let publishing = failed(Stage::Publishing, plan.destination);
     // `CopyFile2` keeps every date but this one.
-    let created = plan.metadata.created().map_err(&publishing)?;
+    let created = plan.source.metadata.created().map_err(&publishing)?;
     copy.set_times(FileTimes::new().set_created(created)).map_err(&publishing)?;
-    win32::rename_new(copy, &plan.destination).map_err(|e| {
+    win32::rename_new(copy, plan.destination).map_err(|e| {
         if is_taken(&e) {
-            Outcome::Conflict { path: plan.destination.clone() }
+            Outcome::Conflict { path: plan.destination.to_owned() }
         } else {
             publishing(e)
         }
     })?;
+    follow.finish();
+    request.progress.published(total);
     // The file is already published: whatever the listener says, that is what happened.
-    let _ = request.checkpoint.reached(Step::Published, &plan.destination);
+    let _ = request.checkpoint.reached(Step::Published, plan.destination);
     Ok(Outcome::Published { bytes: total, compared })
 }
 
 /// Creates the temporary and copies everything into it.
-fn fill(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result<(), Outcome> {
-    let total = plan.metadata.len();
+fn fill(
+    request: &Request,
+    plan: &Plan,
+    temporary: &mut Temporary,
+    follow: &mut Follow,
+) -> Result<(), Outcome> {
     loop {
         // Why we asked Windows to stop, if we did.
         let mut stopped = None;
-        let result = win32::copy_new(&plan.source_path, &temporary.path, &mut |event| {
+        let result = win32::copy_new(plan.source_path, &temporary.path, &mut |event| {
             let next = match event {
                 CopyEvent::Opened { source, destination } => (|| {
-                    let copying = failed(Stage::Copying, &plan.destination);
+                    let copying = failed(Stage::Copying, plan.destination);
                     temporary.identity = Some(win32::identity(&destination).map_err(&copying)?);
-                    if win32::identity(&source).map_err(&copying)? != plan.source_identity {
+                    if win32::identity(&source).map_err(&copying)? != plan.source.identity {
                         return Err(copying(differs("the source was replaced".into())));
                     }
                     step(request, Step::TemporaryCreated, Stage::Copying, plan)
                 })(),
                 CopyEvent::Bytes(done) => {
-                    (request.progress)(Progress::Copying { done, total });
+                    follow.copied(done);
                     go_on(request)
                 }
             };
@@ -325,10 +259,10 @@ fn fill(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result<(),
             Ok(()) => Ok(()),
             // Somebody has a file with that name. It is not ours: try another name.
             Err(e) if is_taken(&e) && temporary.identity.is_none() => {
-                *temporary = Temporary::beside(&plan.destination);
+                *temporary = Temporary::beside(plan.destination);
                 continue;
             }
-            Err(e) => Err(failed(Stage::Copying, &plan.destination)(e)),
+            Err(e) => Err(failed(Stage::Copying, plan.destination)(e)),
         };
     }
 }
@@ -426,22 +360,19 @@ fn hash(
 
 /// Announces a step, and stops if the listener or the person says so.
 fn step(request: &Request, step: Step, stage: Stage, plan: &Plan) -> Result<(), Outcome> {
-    request
-        .checkpoint
-        .reached(step, &plan.destination)
-        .map_err(failed(stage, &plan.destination))?;
+    request.checkpoint.reached(step, plan.destination).map_err(failed(stage, plan.destination))?;
     go_on(request)
 }
 
 fn go_on(request: &Request) -> Result<(), Outcome> {
-    if request.cancel.load(Ordering::Relaxed) { Err(Outcome::Cancelled) } else { Ok(()) }
+    if request.cancelled() { Err(Outcome::Cancelled) } else { Ok(()) }
 }
 
-fn failed(stage: Stage, path: &Path) -> impl Fn(io::Error) -> Outcome {
+pub(super) fn failed(stage: Stage, path: &Path) -> impl Fn(io::Error) -> Outcome {
     move |error| Outcome::Failed { stage, path: path.to_owned(), error }
 }
 
-fn rejected(path: &Path, reason: Rejection) -> Outcome {
+pub(super) fn rejected(path: &Path, reason: Rejection) -> Outcome {
     Outcome::Rejected { path: path.to_owned(), reason }
 }
 

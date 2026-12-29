@@ -1,0 +1,22 @@
+# Shared machines do not give trustworthy times. This is only for comparing versions with each other
+# on the same run, before measuring on a real PC.
+name: Measure
+on:
+  push:
+    branches: ["measure/**"]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --release --locked --workspace
+      - run: tools/measure.ps1 -Rounds 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: measure
+          path: measure.csv

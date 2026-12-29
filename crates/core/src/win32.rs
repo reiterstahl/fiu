@@ -2,10 +2,11 @@
 
 use std::any::Any;
 use std::ffi::c_void;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -15,8 +16,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
     COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
     COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL, COPYFILE2_PROGRESS_CONTINUE, CopyFile2,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_ID_INFO, FILE_RENAME_INFO,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
+    FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_ID_INFO, FILE_RENAME_INFO, FileBasicInfo,
     FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
@@ -221,4 +224,31 @@ pub fn identity(file: &impl AsRawHandle) -> io::Result<Identity> {
         }
         Err(e) => Err(e),
     }
+}
+
+/// Gives a folder the dates and the plain attributes of another. The handle needs
+/// `FILE_WRITE_ATTRIBUTES` access.
+pub fn dress_folder(folder: &File, like: &Metadata) -> io::Result<()> {
+    const PLAIN: u32 = FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_ARCHIVE
+        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+    let info = FILE_BASIC_INFO {
+        CreationTime: like.creation_time().cast_signed(),
+        // Zero leaves a date as it is.
+        LastAccessTime: 0,
+        LastWriteTime: like.last_write_time().cast_signed(),
+        ChangeTime: 0,
+        FileAttributes: like.file_attributes() & PLAIN | FILE_ATTRIBUTE_DIRECTORY,
+    };
+    // SAFETY: the pointer and the size describe `info`, which outlives the call.
+    check(unsafe {
+        SetFileInformationByHandle(
+            folder.as_raw_handle(),
+            FileBasicInfo,
+            ptr::from_ref(&info).cast(),
+            size_of_val(&info) as u32,
+        )
+    })
 }

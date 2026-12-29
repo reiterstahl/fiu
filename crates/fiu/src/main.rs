@@ -7,19 +7,20 @@ mod copy;
 const HELP: &str = "\
 Fiu, a file copier that cares about your files arriving whole.
 
-Usage: fiu copy <source> <destination> [--verify blake3|none]
+Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
 
-  <source>       The file to copy. Folders are not supported yet.
-  <destination>  The exact final path, with the file's name. Missing folders are created.
-                 If something already has that name, it is left as it is.
+  <source>       The file or folder to copy.
+  <destination>  The exact final path. The content of a folder goes directly inside it.
+                 Missing folders are created. Files that already exist are left as they are.
+  --jobs         How many files at once when copying a folder (default: 1).
   --verify       blake3 reads both files again and compares them (default).
                  none only compares their sizes.
 
   --help         Show this help
   --version      Show the version
 
-Exit codes: 0 copied, 1 not copied because of an error or an existing file,
-2 invalid arguments or paths, 130 cancelled.";
+Exit codes: 0 everything was copied, 1 something was not, because of an error or an
+existing file, 2 invalid arguments or paths, 130 cancelled.";
 
 /// Invalid arguments or paths.
 const USAGE: u8 = 2;
@@ -53,12 +54,14 @@ struct Command {
     source: OsString,
     destination: OsString,
     compare: bool,
+    jobs: usize,
 }
 
 /// After `--`, everything is a path, even if it looks like an option.
 fn parse(args: &[OsString]) -> Result<Command, String> {
     let mut paths = Vec::new();
     let mut compare = true;
+    let mut jobs = 1;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -70,6 +73,13 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                     _ => return Err("--verify needs blake3 or none".into()),
                 }
             }
+            Some("--jobs") => {
+                jobs = args
+                    .next()
+                    .and_then(|value| value.to_str()?.parse().ok())
+                    .filter(|jobs| (1..=32).contains(jobs))
+                    .ok_or("--jobs needs a number from 1 to 32")?;
+            }
             Some(option) if option.starts_with('-') => {
                 return Err(format!("unknown option: {option}"));
             }
@@ -79,7 +89,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let [source, destination] = paths[..] else {
         return Err("copy needs a source and a destination".into());
     };
-    Ok(Command { source: source.clone(), destination: destination.clone(), compare })
+    Ok(Command { source: source.clone(), destination: destination.clone(), compare, jobs })
 }
 
 #[cfg(windows)]
@@ -89,7 +99,9 @@ fn run(command: &Command) -> ExitCode {
 
 #[cfg(not(windows))]
 fn run(command: &Command) -> ExitCode {
-    let Command { source, destination, compare } = command;
-    eprintln!("Fiu only copies on Windows for now ({source:?}, {destination:?}, {compare})");
+    let Command { source, destination, compare, jobs } = command;
+    eprintln!(
+        "Fiu only copies on Windows for now ({source:?}, {destination:?}, {compare}, {jobs})"
+    );
     ExitCode::FAILURE
 }
