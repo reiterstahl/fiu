@@ -6,13 +6,15 @@ mod report;
 mod tree;
 
 pub use file::{TEMPORARY_PREFIX, copy_file};
+pub(crate) use file::{final_name, random};
 pub use progress::{Progress, Snapshot};
 pub use report::{
-    Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Stage, Summary, Trouble,
+    Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Side, Stage, Summary, Trouble,
 };
 pub use tree::{QUEUE, copy};
 
 use crate::checkpoint::Checkpoint;
+use crate::journal::Journal;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -35,11 +37,18 @@ pub struct Request<'a> {
     /// Set it to true, from any thread, to stop.
     pub cancel: &'a AtomicBool,
     pub progress: &'a Progress,
+    /// Where to write down what is done, and where to find what earlier runs did.
+    pub journal: Option<&'a Journal>,
     pub checkpoint: &'a dyn Checkpoint,
 }
 
 impl Request<'_> {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// The journal, only if this copy had begun some other time.
+    fn resumed(&self) -> Option<&Journal> {
+        self.journal.filter(|journal| journal.is_resumed())
     }
 }

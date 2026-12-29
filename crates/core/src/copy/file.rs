@@ -13,6 +13,8 @@
 use super::progress::Follow;
 use super::{Leftover, Outcome, Rejection, Report, Request, Stage, Verify};
 use crate::checkpoint::Step;
+use crate::journal::Journal;
+use crate::volume;
 use crate::win32::{self, CopyEvent, Identity};
 use blake3::{Hash, Hasher};
 use std::collections::hash_map::RandomState;
@@ -25,8 +27,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{mem, panic, slice, thread};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_SHARING_VIOLATION,
-    GENERIC_READ, GENERIC_WRITE,
+    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -43,24 +44,30 @@ const WORTH_A_THREAD: u64 = 8 << 20;
 /// Copies one file whose folders may still not exist.
 pub fn copy_file(request: &Request) -> Report {
     match locate(request) {
-        Ok((source, destination)) => {
-            let mut report = copy_one(request, &source, &destination, true);
-            if let (Outcome::Published { compared: true, .. }, Some(folder)) =
-                (&report.outcome, destination.parent())
-                && let Err(error) = win32::open_folder(folder).and_then(|folder| folder.sync_all())
-            {
-                let (stage, path) = (Stage::Flushing, folder.to_owned());
-                report.outcome = Outcome::Failed { stage, path, error };
-            }
-            report
-        }
+        Ok((source, destination)) => copy_located(request, &source, &destination),
         Err(outcome) => Report { outcome, leftover: None },
     }
 }
 
+/// The same, once its real paths are known.
+pub(super) fn copy_located(request: &Request, source: &Path, destination: &Path) -> Report {
+    let mut report = copy_one(request, source, destination, Path::new(""), true);
+    let compared = matches!(
+        report.outcome,
+        Outcome::Published { compared: true, .. } | Outcome::Confirmed { .. }
+    );
+    if compared
+        && let Some(folder) = destination.parent()
+        && let Err(error) = win32::open_folder(folder).and_then(|folder| folder.sync_all())
+    {
+        report.outcome = Outcome::Failed { stage: Stage::Flushing, path: folder.to_owned(), error };
+    }
+    report
+}
+
 /// Looks at everything that can be known before creating anything, and then creates the folders that
 /// are missing.
-fn locate(request: &Request) -> Result<(PathBuf, PathBuf), Outcome> {
+pub(super) fn locate(request: &Request) -> Result<(PathBuf, PathBuf), Outcome> {
     let source_path = final_name(request.source)?;
     let destination = final_name(request.destination)?;
     let source = Source::open(&source_path)?;
@@ -69,12 +76,13 @@ fn locate(request: &Request) -> Result<(PathBuf, PathBuf), Outcome> {
     if let Some(error) = existing(&destination)? {
         // Asking for no access at all works even on files that are in use.
         let file = File::options().access_mode(0).open(&destination);
-        return Err(match file.and_then(|file| win32::identity(&file)) {
-            Ok(identity) if identity == source.identity => {
-                rejected(&destination, Rejection::SameFile)
-            }
-            _ => error,
-        });
+        if file.and_then(|file| win32::identity(&file)).is_ok_and(|it| it == source.identity) {
+            return Err(rejected(&destination, Rejection::SameFile));
+        }
+        // It may be the one that an earlier run left there. Its content will tell.
+        if request.resumed().is_none() || !matches!(error, Outcome::Conflict { .. }) {
+            return Err(error);
+        }
     }
 
     // The real folders, with no aliases, and in the form that has no length limit.
@@ -82,7 +90,7 @@ fn locate(request: &Request) -> Result<(PathBuf, PathBuf), Outcome> {
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(io::Error::from(ErrorKind::InvalidInput));
         };
-        Ok(fs::canonicalize(folder)?.join(name))
+        Ok(volume::real_path(folder)?.join(name))
     };
     let source_path = resolve(&source_path).map_err(failed(Stage::OpeningSource, &source_path))?;
     if let Some(folder) = destination.parent() {
@@ -105,40 +113,136 @@ fn existing(destination: &Path) -> Result<Option<Outcome>, Outcome> {
     }
 }
 
-/// Copies one file between folders that exist, given by their real paths.
+/// Copies one file between folders that exist, given by their real paths. `relative` is the part of
+/// the path that both sides have in common.
 pub(super) fn copy_one(
     request: &Request,
     source_path: &Path,
     destination: &Path,
+    relative: &Path,
     may_exist: bool,
 ) -> Report {
-    let plan = match plan(source_path, destination, may_exist) {
+    request.progress.started(source_path);
+    if may_exist
+        && let Some(journal) = request.resumed()
+        && let Some(outcome) = confirm(request, journal, source_path, destination, relative)
+    {
+        return Report { outcome, leftover: None };
+    }
+    let plan = match plan(source_path, destination, relative, may_exist) {
         Ok(plan) => plan,
         Err(outcome) => return Report { outcome, leftover: None },
     };
-    request.progress.started(source_path);
-    let mut temporary = Temporary::beside(destination);
+    let mut temporary = Temporary::beside(destination, request.journal);
     match transfer(request, &plan, &mut temporary) {
         Ok(outcome) => Report { outcome, leftover: None },
         Err(outcome) => Report { outcome, leftover: temporary.discard() },
     }
 }
 
+/// Whether an earlier run of this same copy left this file done. `None` if there is nothing there.
+fn confirm(
+    request: &Request,
+    journal: &Journal,
+    source_path: &Path,
+    destination: &Path,
+    relative: &Path,
+) -> Option<Outcome> {
+    let there = fs::symlink_metadata(destination).ok()?;
+    if there.is_dir() || there.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return None;
+    }
+    if let Ok(now) = fs::symlink_metadata(source_path)
+        && journal.is_done(relative, &now, &there)
+    {
+        return Some(Outcome::Confirmed { bytes: there.len() });
+    }
+    // It was published just before the end, or it is not ours, or something changed since then. The
+    // content decides, and in any case nothing is touched.
+    let result = Source::open(source_path).and_then(|source| {
+        let same = has_same_content(request, &source, source_path, destination)?;
+        Ok(if same {
+            journal.file(relative, &source.metadata, &there, true);
+            Outcome::Confirmed { bytes: there.len() }
+        } else {
+            Outcome::Conflict { path: destination.to_owned() }
+        })
+    });
+    Some(result.unwrap_or_else(|outcome| outcome))
+}
+
+/// Compares the source with a file that is not a temporary, read from the drive.
+fn has_same_content(
+    request: &Request,
+    source: &Source,
+    source_path: &Path,
+    destination: &Path,
+) -> Result<bool, Outcome> {
+    let at_destination = failed(Stage::Comparing, destination);
+    let there = File::options()
+        .access_mode(GENERIC_READ)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_NO_BUFFERING)
+        .open(destination)
+        .map_err(&at_destination)?;
+    if win32::identity(&there).map_err(&at_destination)? == source.identity {
+        return Err(rejected(destination, Rejection::SameFile));
+    }
+    let size = source.metadata.len();
+    if there.metadata().map_err(&at_destination)?.len() != size {
+        return Ok(false);
+    }
+    let ready = |_| go_on(request).is_ok();
+    let from = hash(&source.file, size, &ready, &|_| {});
+    let from = from.map_err(failed(Stage::Comparing, source_path))?.ok_or(Outcome::Cancelled)?;
+    let to = hash(&there, size, &ready, &|_| {});
+    Ok(to.map_err(&at_destination)?.ok_or(Outcome::Cancelled)? == from)
+}
+
+/// Deletes the temporaries that earlier runs of this copy could not. Nobody else uses that prefix,
+/// and nobody else is running this copy: its journal is ours.
+pub(super) fn sweep(folder: &Path, journal: &Journal) -> Vec<Leftover> {
+    let prefix = journal.prefix();
+    let ours = |path: &Path| {
+        path.file_name().is_some_and(|name| {
+            name.as_encoded_bytes().starts_with(prefix.as_bytes())
+                && name.as_encoded_bytes().ends_with(b".tmp")
+        })
+    };
+    let entries = match folder.read_dir() {
+        Ok(entries) => entries,
+        Err(error) => return vec![Leftover { path: folder.to_owned(), error }],
+    };
+    let mut left = Vec::new();
+    for path in entries.filter_map(|entry| Some(entry.ok()?.path())).filter(|path| ours(path)) {
+        let deleted = File::options()
+            .access_mode(DELETE | FILE_WRITE_ATTRIBUTES)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .and_then(|file| win32::delete(&file));
+        left.extend(deleted.err().map(|error| Leftover { path, error }));
+    }
+    left
+}
+
 fn plan<'a>(
     source_path: &'a Path,
     destination: &'a Path,
+    relative: &'a Path,
     may_exist: bool,
 ) -> Result<Plan<'a>, Outcome> {
     if may_exist && let Some(outcome) = existing(destination)? {
         return Err(outcome);
     }
-    Ok(Plan { source: Source::open(source_path)?, source_path, destination })
+    Ok(Plan { source: Source::open(source_path)?, source_path, destination, relative })
 }
 
 struct Plan<'a> {
     source: Source,
     source_path: &'a Path,
     destination: &'a Path,
+    relative: &'a Path,
 }
 
 /// A file that cannot change while this exists.
@@ -172,7 +276,7 @@ impl Source {
 }
 
 /// The path as Windows will understand it, if it can name a file.
-pub(super) fn final_name(path: &Path) -> Result<PathBuf, Outcome> {
+pub(crate) fn final_name(path: &Path) -> Result<PathBuf, Outcome> {
     let bad = || rejected(path, Rejection::BadName);
     let text = path.as_os_str().as_encoded_bytes();
     if text.ends_with(b"\\") || text.ends_with(b"/") {
@@ -235,6 +339,12 @@ fn transfer(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result
     request.progress.published(total);
     // The file is already published: whatever the listener says, that is what happened.
     let _ = request.checkpoint.reached(Step::Published, plan.destination);
+    // If this is lost, the next run finds the file and compares it.
+    if let Some(journal) = request.journal
+        && let Ok(there) = copy.metadata()
+    {
+        journal.file(plan.relative, &plan.source.metadata, &there, verify);
+    }
     Ok(Outcome::Published { bytes: total, compared: verify })
 }
 
@@ -333,12 +443,17 @@ fn fill(
             Ok(()) => Ok(()),
             // Somebody has a file with that name. It is not ours: try another name.
             Err(e) if is_taken(&e) && temporary.identity.is_none() => {
-                *temporary = Temporary::beside(plan.destination);
+                *temporary = Temporary::beside(plan.destination, request.journal);
                 continue;
             }
             Err(e) => Err(failed(Stage::Copying, plan.destination)(e)),
         };
     }
+}
+
+/// The standard library seeds this from the system's random numbers.
+pub(crate) fn random() -> u64 {
+    RandomState::new().build_hasher().finish()
 }
 
 /// Our file next to the destination, until it is published.
@@ -351,10 +466,12 @@ struct Temporary {
 }
 
 impl Temporary {
-    fn beside(destination: &Path) -> Self {
-        // The standard library seeds this from the system's random numbers.
-        let random = RandomState::new().build_hasher().finish();
-        let name = format!("{TEMPORARY_PREFIX}{random:016x}.tmp");
+    /// With a journal, its name tells which copy it belongs to.
+    fn beside(destination: &Path, journal: Option<&Journal>) -> Self {
+        let name = match journal {
+            Some(journal) => format!("{}{:x}.tmp", journal.prefix(), journal.next_temporary()),
+            None => format!("{TEMPORARY_PREFIX}{:016x}.tmp", random()),
+        };
         Self { path: destination.with_file_name(name), identity: None, file: None }
     }
 
@@ -387,10 +504,7 @@ impl Temporary {
         let mut attempts = 0;
         let file = loop {
             match self.open(access, FILE_SHARE_READ, flags) {
-                Err(e)
-                    if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
-                        && attempts < 40 =>
-                {
+                Err(e) if win32::is_busy(&e) && attempts < 40 => {
                     attempts += 1;
                     go_on(request)?;
                     thread::sleep(Duration::from_millis(50));

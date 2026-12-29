@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 #[cfg(windows)]
@@ -8,6 +8,8 @@ const HELP: &str = "\
 Fiu, a file copier that cares about your files arriving whole.
 
 Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
+       fiu resume [<id>]
+       fiu forget <id>
 
   <source>       The file or folder to copy.
   <destination>  The exact final path. The content of a folder goes directly inside it.
@@ -16,6 +18,10 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
   --verify       blake3 sends each copy to the drive, reads it back from there and compares it
                  with the source (default). none only compares sizes: it finishes sooner, and
                  Windows writes the files to the drive when it can.
+
+  resume         Picks up a copy that was left halfway: cancelled, with errors or cut short. The
+                 same copy command does it too. With several, it lists them with their id.
+  forget         Drops one from that list. What it had copied stays.
 
   --help         Show this help
   --version      Show the version
@@ -41,6 +47,14 @@ fn main() -> ExitCode {
             Ok(command) => run(&command),
             Err(problem) => usage(&problem),
         },
+        Some("resume") if args.len() <= 2 => match args.get(1).map(|id| id_of(id)) {
+            Some(None) => usage("that is not the id of a copy"),
+            id => resume(id.flatten()),
+        },
+        Some("forget") => match args.get(1).and_then(|id| id_of(id)) {
+            Some(id) if args.len() == 2 => forget(id),
+            _ => usage("forget needs the id of a copy"),
+        },
         Some(other) => usage(&format!("unknown command: {other}")),
         None => usage("nothing to do"),
     }
@@ -49,6 +63,11 @@ fn main() -> ExitCode {
 fn usage(problem: &str) -> ExitCode {
     eprintln!("{problem}\n\n{HELP}");
     ExitCode::from(USAGE)
+}
+
+/// The number that names an unfinished copy.
+fn id_of(text: &OsStr) -> Option<u64> {
+    text.to_str().and_then(|text| u64::from_str_radix(text, 16).ok())
 }
 
 struct Command {
@@ -94,9 +113,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
 }
 
 #[cfg(windows)]
-fn run(command: &Command) -> ExitCode {
-    copy::run(command)
-}
+use copy::{forget, resume, run};
 
 #[cfg(not(windows))]
 fn run(command: &Command) -> ExitCode {
@@ -105,4 +122,15 @@ fn run(command: &Command) -> ExitCode {
         "Fiu only copies on Windows for now ({source:?}, {destination:?}, {compare}, {jobs})"
     );
     ExitCode::FAILURE
+}
+
+#[cfg(not(windows))]
+fn resume(_: Option<u64>) -> ExitCode {
+    eprintln!("Fiu only copies on Windows for now");
+    ExitCode::FAILURE
+}
+
+#[cfg(not(windows))]
+fn forget(_: u64) -> ExitCode {
+    resume(None)
 }

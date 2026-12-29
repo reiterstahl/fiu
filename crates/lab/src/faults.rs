@@ -4,6 +4,7 @@ use fiu_core::checkpoint::{Checkpoint, Step};
 use std::io;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -26,6 +27,18 @@ pub struct CrashAt(pub Step);
 impl Checkpoint for CrashAt {
     fn reached(&self, step: Step, _: &Path) -> io::Result<()> {
         if step == self.0 {
+            std::process::abort();
+        }
+        Ok(())
+    }
+}
+
+/// Ends the process the same way once so many steps have gone by, whichever they are.
+pub struct CrashAfter(pub AtomicUsize);
+
+impl Checkpoint for CrashAfter {
+    fn reached(&self, _: Step, _: &Path) -> io::Result<()> {
+        if self.0.fetch_sub(1, Ordering::Relaxed) == 0 {
             std::process::abort();
         }
         Ok(())

@@ -17,6 +17,7 @@ fn fiu(from: &Path, to: &Path, more: &[&str]) -> Output {
         .arg("copy")
         .args([from, to])
         .args(more)
+        .env("LOCALAPPDATA", env!("CARGO_TARGET_TMPDIR"))
         .output()
         .unwrap()
 }
@@ -108,11 +109,13 @@ fn bad_paths_have_their_own_code() {
 fn control_break_cancels_and_cleans_up() {
     let folder = Folder::new();
     let (from, to) = (folder.join("from"), folder.join("to"));
+    let state = folder.join("state");
     // Big enough to still be busy when the signal arrives.
     File::create(&from).unwrap().set_len(3 << 30).unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_fiu"))
         .arg("copy")
         .args([&from, &to])
+        .env("LOCALAPPDATA", &state)
         .creation_flags(CREATE_NEW_PROCESS_GROUP)
         .stderr(Stdio::piped())
         .spawn()
@@ -129,6 +132,56 @@ fn control_break_cancels_and_cleans_up() {
     assert_code(&out, 130);
     assert!(!to.exists());
     assert!(temporaries(folder.path()).is_empty());
+
+    // Something shorter to pick up.
+    File::options().write(true).open(&from).unwrap().set_len(5000).unwrap();
+    let fiu = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fiu"))
+            .args(args)
+            .env("LOCALAPPDATA", &state)
+            .output()
+            .unwrap()
+    };
+    assert_code(&fiu(&["resume", "1234"]), 1);
+    let out = fiu(&["resume"]);
+    assert_code(&out, 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Copied 1 file,"), "{out:?}");
+    assert_eq!(fs::read(&to).unwrap(), [0; 5000]);
+    let out = fiu(&["resume"]);
+    assert_code(&out, 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no unfinished"), "{out:?}");
+}
+
+#[test]
+fn copies_with_errors_can_be_listed_picked_up_and_forgotten() {
+    let folder = Folder::new();
+    let run = |args: &[&Path]| {
+        Command::new(env!("CARGO_BIN_EXE_fiu"))
+            .args(args)
+            .env("LOCALAPPDATA", folder.join("state"))
+            .output()
+            .unwrap()
+    };
+    let from = ["one", "two"].map(|name| folder.join(name));
+    from.iter().for_each(|from| fs::write(from, "content").unwrap());
+    let busy = from.each_ref().map(|from| File::options().append(true).open(from).unwrap());
+    for from in &from {
+        assert_code(&run(&[Path::new("copy"), from, &from.with_extension("copy")]), 1);
+    }
+    let out = run(&[Path::new("resume")]);
+    assert_code(&out, 2);
+    let list = String::from_utf8(out.stdout).unwrap();
+    let ids: Vec<_> = list.lines().skip(1).map(|line| line.trim()[..16].to_owned()).collect();
+    assert_eq!(ids.len(), 2, "{list}");
+    assert!(list.contains(from[0].to_str().unwrap()) || list.contains("one"), "{list}");
+    drop(busy);
+    assert_code(&run(&[Path::new("forget"), Path::new(&ids[0])]), 0);
+    assert_code(&run(&[Path::new("forget"), Path::new(&ids[0])]), 1);
+    // The same command picks it up too.
+    let out = run(&[Path::new("copy"), &from[1], &from[1].with_extension("copy")]);
+    assert_code(&out, 0);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Picking up"), "{out:?}");
+    assert!(!from[0].with_extension("copy").exists());
 }
 
 #[test]

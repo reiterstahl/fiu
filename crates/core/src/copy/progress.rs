@@ -14,6 +14,8 @@ pub struct Progress {
     compared_bytes: AtomicU64,
     published_files: AtomicU64,
     published_bytes: AtomicU64,
+    confirmed_files: AtomicU64,
+    confirmed_bytes: AtomicU64,
     conflicts: AtomicU64,
     errors: AtomicU64,
     current: Mutex<PathBuf>,
@@ -31,9 +33,12 @@ pub struct Snapshot {
     pub compared_bytes: u64,
     pub published_files: u64,
     pub published_bytes: u64,
+    /// Done by an earlier run of the same copy.
+    pub confirmed_files: u64,
+    pub confirmed_bytes: u64,
     pub conflicts: u64,
     pub errors: u64,
-    /// The last file that was started.
+    /// The last file that was started, by its real path. Only its name is fit to be shown.
     pub current: PathBuf,
 }
 
@@ -47,6 +52,8 @@ impl Progress {
             compared_bytes: self.compared_bytes.load(Relaxed),
             published_files: self.published_files.load(Relaxed),
             published_bytes: self.published_bytes.load(Relaxed),
+            confirmed_files: self.confirmed_files.load(Relaxed),
+            confirmed_bytes: self.confirmed_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
             current: self.current.lock().map(|path| path.clone()).unwrap_or_default(),
@@ -71,6 +78,11 @@ impl Progress {
     pub(super) fn published(&self, bytes: u64) {
         self.published_files.fetch_add(1, Relaxed);
         self.published_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    pub(super) fn confirmed(&self, bytes: u64) {
+        self.confirmed_files.fetch_add(1, Relaxed);
+        self.confirmed_bytes.fetch_add(bytes, Relaxed);
     }
 
     pub(super) fn conflict(&self) {

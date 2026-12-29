@@ -1,0 +1,573 @@
+//! What a copy has already done, on the computer's own drive, so that it can be picked up later.
+//!
+//! The journal is a help and not an authority. It only saves reading again what is known to be
+//! fine: whatever is missing, damaged or in doubt gets compared again byte by byte. That is why it
+//! can be written without waiting for the drive after every file.
+//!
+//! It is a header and a list of records that only grows. Each one has its length and a checksum, so
+//! what a power cut left halfway at the end is recognised and dropped.
+
+use crate::copy::Verify;
+use crate::volume::{Place, Volume};
+use crate::win32;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata};
+use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
+
+/// The last byte is the version of the format.
+const HEADER: [u8; 8] = *b"FiuJrnl\x01";
+const SUM: usize = 8;
+/// No record gets close. A longer one is garbage.
+const LONGEST: usize = 1 << 20;
+
+/// How often the journal itself is sent to the drive. Losing the end only means comparing again.
+const FLUSH_EVERY: Duration = Duration::from_secs(5);
+
+/// A drive may say that something is safe while it is still in its own memory. After an abrupt end,
+/// what was published in the last moments is compared again.
+const IN_DOUBT: u64 = 60;
+
+/// Which file or folder it is, without keeping its whole path in memory.
+type Key = [u8; 16];
+
+fn key(relative: &Path) -> Key {
+    let mut hasher = blake3::Hasher::new();
+    for unit in relative.as_os_str().encode_wide() {
+        hasher.update(&unit.to_le_bytes());
+    }
+    let mut key = Key::default();
+    hasher.finalize_xof().fill(&mut key);
+    key
+}
+
+/// What was asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Order {
+    pub source: Place,
+    pub destination: Place,
+    pub verify: Verify,
+    pub jobs: usize,
+    /// Seconds since 1970.
+    pub started: u64,
+}
+
+/// How a published file looked on both sides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Done {
+    size: u64,
+    source_written: u64,
+    written: u64,
+    at: u64,
+    compared: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Record {
+    Order(Box<Order>),
+    /// It was not there and we are about to create it, so its dates are ours to set.
+    Folder(Key),
+    File(Key, Done),
+    /// The copy stopped in an orderly way: nothing before this is in doubt.
+    Settled,
+}
+
+pub struct Journal {
+    id: u64,
+    order: Order,
+    /// What earlier runs did. This one only adds to the file.
+    folders: HashSet<Key>,
+    files: HashMap<Key, Done>,
+    /// Files published after this moment are in doubt.
+    doubt_from: u64,
+    resumed: bool,
+    temporaries: AtomicU64,
+    writer: Mutex<Writer>,
+}
+
+struct Writer {
+    file: File,
+    flushed: Instant,
+    /// After the first error nothing else is written: a gap would hide what follows.
+    error: Option<io::Error>,
+}
+
+impl Journal {
+    pub fn create(folder: &Path, id: u64, order: Order) -> io::Result<Self> {
+        let path = folder.join(name(id));
+        let mut file = open(&path.with_extension("new"), true)?;
+        // Until it has its final name, nobody will take it for a journal.
+        let result = (|| {
+            file.write_all(&HEADER)?;
+            file.write_all(&frame(&Record::Order(Box::new(order.clone()))))?;
+            file.sync_all()?;
+            win32::rename_new(&file, &path)
+        })();
+        if let Err(error) = result {
+            let _ = win32::delete(&file);
+            return Err(error);
+        }
+        Ok(Self::new(id, order, file))
+    }
+
+    fn new(id: u64, order: Order, file: File) -> Self {
+        Self {
+            id,
+            order,
+            folders: HashSet::new(),
+            files: HashMap::new(),
+            doubt_from: 0,
+            resumed: false,
+            temporaries: AtomicU64::new(0),
+            writer: Mutex::new(Writer { file, flushed: Instant::now(), error: None }),
+        }
+    }
+
+    /// Picks one up. It fails with [`ErrorKind::ResourceBusy`] if another copy is using it.
+    pub fn open(folder: &Path, id: u64) -> io::Result<Self> {
+        let mut file = open(&folder.join(name(id)), false)?;
+        let mut reader = BufReader::new(&mut file);
+        let (mut order, mut end) = read_order(&mut reader)?;
+        let (mut folders, mut files) = (HashSet::new(), HashMap::new());
+        let (mut last, mut settled) = (0, true);
+        while let Some((record, bytes)) = read(&mut reader)? {
+            match record {
+                // Somebody asked for the same copy again, with other options.
+                Record::Order(newer) => order = *newer,
+                Record::Folder(key) => drop(folders.insert(key)),
+                Record::File(key, done) => {
+                    last = last.max(done.at);
+                    settled = false;
+                    files.insert(key, done);
+                }
+                Record::Settled => settled = true,
+            }
+            end += bytes;
+        }
+        // Without what was left halfway, or the records that follow would never be found.
+        file.set_len(end)?;
+        file.seek(SeekFrom::Start(end))?;
+        let doubt_from = if settled { u64::MAX } else { last.saturating_sub(IN_DOUBT) };
+        Ok(Self { folders, files, doubt_from, resumed: true, ..Self::new(id, order, file) })
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn order(&self) -> &Order {
+        &self.order
+    }
+
+    /// Changes how the rest is copied.
+    pub fn change(&mut self, verify: Verify, jobs: usize) {
+        if (self.order.verify, self.order.jobs) != (verify, jobs) {
+            (self.order.verify, self.order.jobs) = (verify, jobs);
+            self.append(&Record::Order(Box::new(self.order.clone())));
+        }
+    }
+
+    /// Whether this copy had already begun some other time.
+    pub fn is_resumed(&self) -> bool {
+        self.resumed
+    }
+
+    /// Every temporary of this copy starts with this, in this run and in all the others.
+    pub(crate) fn prefix(&self) -> String {
+        prefix(self.id)
+    }
+
+    pub(crate) fn next_temporary(&self) -> u64 {
+        self.temporaries.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Whether we created it in an earlier run.
+    pub(crate) fn knows_folder(&self, relative: &Path) -> bool {
+        self.folders.contains(&key(relative))
+    }
+
+    /// Whether an earlier run left it done for sure, and both sides are as they were.
+    pub(crate) fn is_done(&self, relative: &Path, source: &Metadata, there: &Metadata) -> bool {
+        self.files.get(&key(relative)).is_some_and(|done| {
+            // Windows had not necessarily written what was never compared.
+            done.compared
+                && done.at < self.doubt_from
+                && [done.size, done.size] == [source.file_size(), there.file_size()]
+                && done.source_written == source.last_write_time()
+                && done.written == there.last_write_time()
+        })
+    }
+
+    pub(crate) fn folder(&self, relative: &Path) {
+        self.append(&Record::Folder(key(relative)));
+    }
+
+    pub(crate) fn file(
+        &self,
+        relative: &Path,
+        source: &Metadata,
+        there: &Metadata,
+        compared: bool,
+    ) {
+        let done = Done {
+            size: source.file_size(),
+            source_written: source.last_write_time(),
+            written: there.last_write_time(),
+            at: now(),
+            compared,
+        };
+        self.append(&Record::File(key(relative), done));
+    }
+
+    /// Nothing is halfway, although there is more to do.
+    pub fn settle(&self) -> io::Result<()> {
+        self.append(&Record::Settled);
+        let mut writer = self.lock();
+        match writer.error.take() {
+            Some(error) => Err(error),
+            None => writer.file.sync_all(),
+        }
+    }
+
+    /// There is nothing left to pick up.
+    pub fn remove(self) -> io::Result<()> {
+        win32::delete(&self.lock().file)
+    }
+
+    fn append(&self, record: &Record) {
+        let bytes = frame(record);
+        let mut writer = self.lock();
+        if writer.error.is_some() {
+            return;
+        }
+        let mut result = writer.file.write_all(&bytes);
+        if result.is_ok() && writer.flushed.elapsed() > FLUSH_EVERY {
+            result = writer.file.sync_all();
+            writer.flushed = Instant::now();
+        }
+        writer.error = result.err();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Writer> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a journal is about, even if a copy is using it.
+pub fn peek(folder: &Path, id: u64) -> io::Result<Order> {
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(folder.join(name(id)))?;
+    Ok(read_order(&mut BufReader::new(file))?.0)
+}
+
+/// The journals in a folder. If there is no folder, there are none.
+pub fn list(folder: &Path) -> io::Result<Vec<u64>> {
+    let entries = match folder.read_dir() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let id = entry?.file_name().to_str().and_then(|name| {
+            let id = name.strip_suffix(".journal").filter(|id| id.len() == 16)?;
+            u64::from_str_radix(id, 16).ok()
+        });
+        found.extend(id);
+    }
+    Ok(found)
+}
+
+fn name(id: u64) -> PathBuf {
+    format!("{id:016x}.journal").into()
+}
+
+pub(crate) fn prefix(id: u64) -> String {
+    format!("{}{id:016x}-", crate::copy::TEMPORARY_PREFIX)
+}
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |time| time.as_secs())
+}
+
+/// Opens it so that no other copy can use it at the same time.
+fn open(path: &Path, new: bool) -> io::Result<File> {
+    let mut options = File::options();
+    options.access_mode(GENERIC_READ | GENERIC_WRITE | DELETE).share_mode(FILE_SHARE_READ);
+    // The standard library only checks this one to know that creating makes sense.
+    options.write(true).create_new(new);
+    options
+        .open(path)
+        .map_err(|e| if win32::is_busy(&e) { ErrorKind::ResourceBusy.into() } else { e })
+}
+
+fn sum(payload: &[u8]) -> [u8; SUM] {
+    let mut sum = [0; SUM];
+    blake3::Hasher::new().update(payload).finalize_xof().fill(&mut sum);
+    sum
+}
+
+/// A record as it goes in the file: length, content and checksum.
+fn frame(record: &Record) -> Vec<u8> {
+    let mut bytes = vec![0; 4];
+    let put = |bytes: &mut Vec<u8>, numbers: &[u64]| {
+        numbers.iter().for_each(|number| bytes.extend(number.to_le_bytes()));
+    };
+    let put_text = |bytes: &mut Vec<u8>, text: &OsStr| {
+        let units: Vec<u16> = text.encode_wide().collect();
+        bytes.extend((units.len() as u32).to_le_bytes());
+        units.iter().for_each(|unit| bytes.extend(unit.to_le_bytes()));
+    };
+    match record {
+        Record::Order(order) => {
+            bytes.push(b'O');
+            let verify = u64::from(order.verify == Verify::Blake3);
+            put(&mut bytes, &[verify, order.jobs as u64, order.started]);
+            for place in [&order.source, &order.destination] {
+                let volume = place.volume.as_ref();
+                let numbers = volume.map_or([0, 0], |v| [u64::from(v.serial), v.capacity]);
+                put(&mut bytes, &numbers);
+                put_text(&mut bytes, volume.map_or(OsStr::new(""), |v| v.name.as_os_str()));
+                for text in [place.path.as_os_str(), place.shown.as_os_str(), &place.label] {
+                    put_text(&mut bytes, text);
+                }
+            }
+        }
+        Record::Folder(key) => {
+            bytes.push(b'D');
+            bytes.extend(key);
+        }
+        Record::File(key, done) => {
+            bytes.push(b'F');
+            bytes.extend(key);
+            let compared = u64::from(done.compared);
+            put(&mut bytes, &[done.size, done.source_written, done.written, done.at, compared]);
+        }
+        Record::Settled => bytes.push(b'S'),
+    }
+    let length = (bytes.len() - 4) as u32;
+    bytes[..4].copy_from_slice(&length.to_le_bytes());
+    bytes.extend(sum(&bytes[4..]));
+    bytes
+}
+
+/// Takes pieces from the front of a record that already passed its checksum.
+struct Pieces<'a>(&'a [u8]);
+
+impl Pieces<'_> {
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (piece, rest) = self.0.split_first_chunk()?;
+        self.0 = rest;
+        Some(*piece)
+    }
+
+    fn number(&mut self) -> Option<u64> {
+        self.take().map(u64::from_le_bytes)
+    }
+
+    fn text(&mut self) -> Option<OsString> {
+        let length = u32::from_le_bytes(self.take()?);
+        let units: Option<Vec<u16>> =
+            (0..length).map(|_| self.take().map(u16::from_le_bytes)).collect();
+        Some(OsString::from_wide(&units?))
+    }
+
+    fn place(&mut self) -> Option<Place> {
+        let (serial, capacity) = (self.number()? as u32, self.number()?);
+        let name = PathBuf::from(self.text()?);
+        let volume = (!name.as_os_str().is_empty()).then_some(Volume { name, serial, capacity });
+        let (path, shown) = (self.text()?.into(), self.text()?.into());
+        Some(Place { volume, path, shown, label: self.text()? })
+    }
+
+    fn record(&mut self) -> Option<Record> {
+        let record = match self.take()? {
+            [b'O'] => Record::Order(Box::new(Order {
+                verify: if self.number()? == 1 { Verify::Blake3 } else { Verify::None },
+                jobs: self.number()? as usize,
+                started: self.number()?,
+                source: self.place()?,
+                destination: self.place()?,
+            })),
+            [b'D'] => Record::Folder(self.take()?),
+            [b'F'] => {
+                let key = self.take()?;
+                let done = Done {
+                    size: self.number()?,
+                    source_written: self.number()?,
+                    written: self.number()?,
+                    at: self.number()?,
+                    compared: self.number()? == 1,
+                };
+                Record::File(key, done)
+            }
+            [b'S'] => Record::Settled,
+            _ => return None,
+        };
+        self.0.is_empty().then_some(record)
+    }
+}
+
+/// The next record and what it takes in the file. `None` at the end, or if what follows is not
+/// whole.
+fn read(from: &mut impl Read) -> io::Result<Option<(Record, u64)>> {
+    let mut length = [0; 4];
+    let mut fill = |buffer: &mut [u8]| match from.read_exact(buffer) {
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        result => result.map(|()| true),
+    };
+    if !fill(&mut length)? {
+        return Ok(None);
+    }
+    let length = u32::from_le_bytes(length) as usize;
+    if length > LONGEST {
+        return Ok(None);
+    }
+    let mut bytes = vec![0; length + SUM];
+    if !fill(&mut bytes)? {
+        return Ok(None);
+    }
+    let (payload, sum_there) = bytes.split_at(length);
+    if sum(payload) != sum_there {
+        return Ok(None);
+    }
+    Ok(Pieces(payload).record().map(|record| (record, (4 + length + SUM) as u64)))
+}
+
+/// The header and the order, and how much they take.
+fn read_order(from: &mut impl Read) -> io::Result<(Order, u64)> {
+    let mut header = [0; HEADER.len()];
+    from.read_exact(&mut header)?;
+    if header != HEADER {
+        let what = "it is not a journal, or it is from another version of Fiu";
+        return Err(io::Error::new(ErrorKind::InvalidData, what));
+    }
+    match read(from)? {
+        Some((Record::Order(order), bytes)) => Ok((*order, HEADER.len() as u64 + bytes)),
+        _ => Err(io::Error::new(ErrorKind::InvalidData, "the journal is damaged")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, fs, process};
+
+    fn order() -> Order {
+        let volume = Volume { name: r"\\?\Volume{1}\".into(), serial: 7, capacity: 1 << 40 };
+        let source = Place {
+            volume: Some(volume),
+            path: "ñandú 夏".into(),
+            // Half a character, which Windows allows in a name.
+            shown: OsString::from_wide(&[0x45, 0x3A, 0x5C, 0xD83E]).into(),
+            label: "USB".into(),
+        };
+        let network = PathBuf::from(r"\\?\UNC\server\folder\to");
+        let destination =
+            Place { volume: None, path: network.clone(), shown: network, label: "".into() };
+        Order { source, destination, verify: Verify::Blake3, jobs: 4, started: now() }
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path = env::temp_dir().join(format!("fiu-journal-{}-{name}", process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn it_remembers_across_runs_and_disappears_at_the_end() {
+        let folder = Folder::new("remembers");
+        let journal = Journal::create(&folder.0, 9, order()).unwrap();
+        assert!(!journal.is_resumed());
+        fs::write(folder.0.join("sample"), "content").unwrap();
+        let metadata = fs::metadata(folder.0.join("sample")).unwrap();
+        journal.folder(Path::new("a"));
+        journal.file(Path::new("a/compared"), &metadata, &metadata, true);
+        journal.file(Path::new("a/not"), &metadata, &metadata, false);
+        assert_eq!(peek(&folder.0, 9).unwrap(), order_at(&journal));
+        assert_eq!(Journal::open(&folder.0, 9).err().unwrap().kind(), ErrorKind::ResourceBusy);
+        journal.settle().unwrap();
+        drop(journal);
+
+        assert_eq!(list(&folder.0).unwrap(), [9]);
+        let journal = Journal::open(&folder.0, 9).unwrap();
+        assert!(journal.is_resumed());
+        assert!(journal.knows_folder(Path::new("a")) && !journal.knows_folder(Path::new("b")));
+        let is_done =
+            |journal: &Journal, name| journal.is_done(Path::new(name), &metadata, &metadata);
+        assert!(is_done(&journal, "a/compared"));
+        assert!(!is_done(&journal, "a/not") && !is_done(&journal, "a/unknown"));
+        // An abrupt end puts the last moments in doubt.
+        journal.file(Path::new("late"), &metadata, &metadata, true);
+        drop(journal);
+        let journal = Journal::open(&folder.0, 9).unwrap();
+        assert!(!is_done(&journal, "a/compared") && !is_done(&journal, "late"));
+        journal.remove().unwrap();
+        assert!(list(&folder.0).unwrap().is_empty());
+    }
+
+    fn order_at(journal: &Journal) -> Order {
+        journal.order().clone()
+    }
+
+    #[test]
+    fn whatever_is_damaged_is_dropped_and_the_rest_stays() {
+        let folder = Folder::new("damaged");
+        let journal = Journal::create(&folder.0, 1, order()).unwrap();
+        let path = folder.0.join(name(1));
+        let start = fs::metadata(&path).unwrap().len();
+        journal.folder(Path::new("a"));
+        journal.folder(Path::new("b"));
+        drop(journal);
+        let whole = fs::read(&path).unwrap();
+        let one = (whole.len() as u64 - start) / 2;
+        for cut in 0..whole.len() {
+            fs::write(&path, &whole[..cut]).unwrap();
+            let Ok(journal) = Journal::open(&folder.0, 1) else {
+                assert!((cut as u64) < start, "{cut}");
+                continue;
+            };
+            assert_eq!(journal.folders.len() as u64, (cut as u64 - start) / one);
+            // What is added after a cut can be read.
+            journal.folder(Path::new("c"));
+            drop(journal);
+            assert!(Journal::open(&folder.0, 1).unwrap().knows_folder(Path::new("c")), "{cut}");
+        }
+        for place in start as usize..whole.len() {
+            let mut bytes = whole.clone();
+            bytes[place] ^= 0x10;
+            fs::write(&path, bytes).unwrap();
+            let journal = Journal::open(&folder.0, 1).unwrap();
+            let first = place as u64 >= start + one;
+            assert_eq!(journal.knows_folder(Path::new("a")), first, "{place}");
+            assert!(!journal.knows_folder(Path::new("b")));
+        }
+        // From another version: better not to touch it.
+        let mut bytes = whole.clone();
+        bytes[HEADER.len() - 1] += 1;
+        fs::write(&path, &bytes).unwrap();
+        assert!(Journal::open(&folder.0, 1).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
