@@ -119,6 +119,14 @@ impl Shape {
         points
     }
 
+    /// Only the edge of a rectangle with round corners, towards the inside.
+    pub fn ring(r: Rect, thick: f32, radius: f32) -> Self {
+        let inner = Rect::new(r.x + thick, r.y + thick, r.w - 2.0 * thick, r.h - 2.0 * thick);
+        let mut hole = Self::outline(inner, (radius - thick).max(0.0));
+        hole.reverse();
+        Self(vec![Self::outline(r, radius), hole])
+    }
+
     /// A line of some width along those points.
     pub fn line(points: &[(f32, f32)], width: f32) -> Self {
         let half = width / 2.0;

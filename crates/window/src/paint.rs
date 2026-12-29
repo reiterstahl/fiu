@@ -140,8 +140,8 @@ pub struct Scene<'a> {
     pub curve: Option<(&'a Pace, u64)>,
     pub touch: Touch,
     pub scale: f32,
-    /// Windows 11 draws the edge by itself, and follows the corners.
-    pub has_edge: bool,
+    /// How round Windows cuts the corners of the window.
+    pub corner: f32,
 }
 
 pub fn paint(canvas: &mut Canvas, scene: &Scene) {
@@ -182,17 +182,9 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
     for sign in &view.signs {
         self::sign(canvas, scene, sign);
     }
-    if !scene.has_edge {
-        let (w, h, thin) = (canvas.width as f32, canvas.height as f32, scale.floor().max(1.0));
-        for (x, y, w, h) in [
-            (0.0, 0.0, w, thin),
-            (0.0, h - thin, w, thin),
-            (0.0, 0.0, thin, h),
-            (w - thin, 0.0, thin, h),
-        ] {
-            canvas.rect(Rect::new(x, y, w, h), theme.edge, 1.0);
-        }
-    }
+    // Windows 11 knows how to draw it, but it does not show on every computer.
+    let whole = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+    canvas.shape(&Shape::ring(whole, scale.round(), scene.corner), theme.edge, 1.0);
 }
 
 fn sign(canvas: &mut Canvas, scene: &Scene, sign: &Sign) {
@@ -229,7 +221,9 @@ fn buttons(canvas: &mut Canvas, scene: &Scene) {
             Kind::Flat => {}
             Kind::Chosen => {
                 let height = 2.0 * scale;
-                let line = Rect::new(at.x, at.y + at.h - height, at.w, height);
+                // Above the edge of the window, which is where most of them end.
+                let bottom = at.y + at.h - scale.round();
+                let line = Rect::new(at.x, bottom - height, at.w, height);
                 canvas.rect(line, scene.accent, 1.0);
             }
             Kind::Checkbox(checked) => {
@@ -346,5 +340,29 @@ fn drawing(icon: Icon, scale: f32) -> Vec<(Shape, f32)> {
             ]
         }
         Icon::Check => vec![line(&[(1.5, 5.5), (4.7, 8.5), (10.7, 1.9)], 1.6)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_edge_goes_all_around_and_follows_the_corners() {
+        let (w, h) = (60, 40);
+        for corner in [0.0, 8.0] {
+            let mut pixels = vec![0; w * h];
+            let mut canvas = Canvas { pixels: &mut pixels, width: w, height: h };
+            let whole = Rect::new(0.0, 0.0, w as f32, h as f32);
+            canvas.shape(&Shape::ring(whole, 1.0, corner), Color(0xFF_FFFF), 1.0);
+            let at = |x: usize, y: usize| pixels[y * w + x];
+            for (x, y) in [(30, 0), (30, h - 1), (0, 20), (w - 1, 20)] {
+                assert_eq!(at(x, y), 0xFF_FFFF, "{x} {y}");
+            }
+            for (x, y) in [(30, 1), (30, h - 2), (1, 20), (w - 2, 20), (30, 20)] {
+                assert_eq!(at(x, y), 0, "{x} {y}");
+            }
+            assert_eq!(at(0, 0) == 0xFF_FFFF, corner == 0.0);
+        }
     }
 }

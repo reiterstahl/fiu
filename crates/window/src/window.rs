@@ -20,8 +20,9 @@ use windows::Win32::Foundation::{
     POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+    DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt,
@@ -86,8 +87,8 @@ struct Window {
     /// When and where it last moved. Windows also says it when nobody moved it.
     mouse: (Instant, (i32, i32)),
     dark: bool,
-    /// Whether Windows draws the edge of the window.
-    has_edge: bool,
+    /// Whether Windows cuts the corners of the window.
+    is_round: bool,
     scale: f32,
     fonts: Fonts,
     surface: Option<Surface>,
@@ -297,7 +298,7 @@ impl Window {
             curve: total.map(|total| (&self.app.pace, total)),
             touch: self.touch,
             scale: self.scale,
-            has_edge: self.has_edge,
+            corner: if self.is_round { 8.0 * self.scale } else { 0.0 },
         };
         paint(&mut canvas, &scene);
         for text in &self.view.texts {
@@ -885,13 +886,11 @@ unsafe extern "system" fn procedure(
 fn dress(handle: HWND) {
     let Some(theme) = with(|window| window.theme()) else { return };
     let dark = BOOL::from(!std::ptr::eq(theme, &LIGHT));
-    let [_, r, g, b] = theme.edge.0.to_be_bytes();
-    let edge = COLORREF(u32::from_le_bytes([r, g, b, 0]));
-    let corners = DWMWCP_ROUND;
+    let (corners, no_edge) = (DWMWCP_ROUND, DWMWA_COLOR_NONE);
     let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
     // SAFETY: each length is that of the value next to it. Windows 10 does not know about corners
-    // nor about the color of the edge.
-    let has_edge = unsafe {
+    // nor about edges. Ours is always there, and one is enough.
+    let is_round = unsafe {
         _ = DwmExtendFrameIntoClientArea(handle, &margins);
         _ = DwmSetWindowAttribute(
             handle,
@@ -900,10 +899,11 @@ fn dress(handle: HWND) {
             4,
         );
         let corners = (&raw const corners).cast();
-        _ = DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, corners, 4);
-        DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, (&raw const edge).cast(), 4).is_ok()
+        let no_edge = (&raw const no_edge).cast();
+        _ = DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, no_edge, 4);
+        DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, corners, 4).is_ok()
     };
-    with(|window| window.has_edge = has_edge);
+    with(|window| window.is_round = is_round);
 }
 
 fn is_calm() -> bool {
@@ -1085,7 +1085,7 @@ pub fn run() -> windows::core::Result<()> {
                 followed: false,
                 mouse: (Instant::now(), (0, 0)),
                 dark: system::is_dark(),
-                has_edge: false,
+                is_round: false,
                 scale,
                 fonts,
                 surface: None,
