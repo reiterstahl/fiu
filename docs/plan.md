@@ -15,7 +15,7 @@ Un proyecto donde equivocarse sea barato, antes de escribir el motor.
 - Discos virtuales que se crean y se tiran en cada corrida, para llenar un disco, desconectarlo o cambiarle la letra sin tocar uno de verdad.
 - Puntos de falla dentro del motor, para que una prueba pueda interrumpirlo en un paso exacto.
 
-**Se cierra cuando** una prueba crea un disco virtual, lo llena, lo desconecta y limpia todo sola.
+**Se cierra cuando** una prueba crea un disco virtual, lo llena, lo desconecta y limpia todo sola. ✔ 29/12/2026, en NTFS y exFAT.
 
 ### 1. Copia local segura
 
@@ -95,16 +95,17 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 
 ## Lo que apareció al revisar el encargo
 
-Los puntos marcados con ⚠ son hipótesis que hay que probar en Windows.
+Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/lab` vuelve a comprobar en cada corrida casi todos. Los marcados con ⚠ son hipótesis por probar.
 
 1. **«Verificado» puede no decir nada del disco.** Si la copia se relee enseguida, Windows puede contestar desde su memoria. Se evita vaciando a disco y releyendo con `FILE_FLAG_NO_BUFFERING`. Queda un límite: la memoria interna del propio disco, que Windows no controla del todo. Hasta la fase 2, los resultados tienen que decir «contenido comparado» y no «verificado en disco».
-2. **Hay un hueco entre comprobar y publicar.** Si el temporal se cierra después de calcular el hash, otro programa puede cambiarlo antes del renombrado. Se cierra abriéndolo una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para comprobar y para renombrar. ⚠
-3. **Los archivos de solo lectura complican la limpieza.** `CopyFile2` conserva los atributos, así que el temporal también queda de solo lectura y un borrado común falla. Existe `FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE` para eso.
-4. **Los permisos no se copian.** Lo dice la documentación de `CopyFile2`: el archivo nuevo no recibe los del original. Las fechas no las menciona, así que hay que comprobarlas una por una.
+2. **Había un hueco entre comprobar y publicar.** ✔ Se cierra abriendo el temporal una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para leerlo y para darle su nombre final. Nadie más pudo escribirlo, borrarlo ni renombrarlo, y si el nombre ya existe, Windows rechaza el cambio y ese archivo queda intacto. Funciona en NTFS y en exFAT.
+3. **Los archivos de solo lectura complican la limpieza.** ✔ `CopyFile2` conserva ese atributo. En NTFS, `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` los borra en un paso; exFAT lo rechaza y hay que quitarles el atributo antes.
+4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: Fiu tendrá que ponerla. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
 5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ⚠
-6. **En discos FAT, la identidad de un archivo puede cambiar.** Está documentado para FAT; en exFAT hay que comprobarlo. Retomar en un USB no puede depender solo de ella.
+6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits que propone el encargo (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
 8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
+9. **Windows puede seguir nombrando la letra de un disco que ya no está.** ✔ Y después dársela a otro. Por eso Fiu tiene que preguntar por el volumen, nunca por la letra.
 
 ## Pruebas y costos
 

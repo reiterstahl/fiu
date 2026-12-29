@@ -49,7 +49,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fase 0: cimientos.** Hay un banco de pruebas y una línea de comandos que todavía no copia nada.
+**La fase 0, los cimientos, está terminada.** Hay un banco de pruebas y una línea de comandos que todavía no copia nada.
 
 ## Tecnología
 
@@ -89,7 +89,7 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 
 ## Hoja de ruta
 
-- [ ] Cimientos y banco de pruebas en un Windows real
+- [x] Cimientos y banco de pruebas en un Windows real
 - [ ] Copia local segura, desde la línea de comandos
 - [ ] Comprobación que lee del disco y no de la memoria
 - [ ] Retomar después de una interrupción

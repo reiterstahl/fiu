@@ -49,7 +49,7 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Phase 0: foundations.** There is a test bench and a command line that cannot copy anything yet.
+**Phase 0, foundations, is finished.** There is a test bench and a command line that cannot copy anything yet.
 
 ## Technology
 
@@ -89,7 +89,7 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 
 ## Roadmap
 
-- [ ] Foundations and a test bench on real Windows
+- [x] Foundations and a test bench on real Windows
 - [ ] Safe local copy, from the command line
 - [ ] Verification that reads from the drive, not from memory
 - [ ] Resume after an interruption
