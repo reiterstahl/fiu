@@ -49,7 +49,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fase 0: cimientos.** Todavía no hay código.
+**Fase 0: cimientos.** Hay un banco de pruebas y una línea de comandos que todavía no copia nada.
 
 ## Tecnología
 
@@ -63,8 +63,29 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 | Carpeta | Contenido |
 |---|---|
+| `crates/core` | El motor de copia. Por ahora, solo los pasos donde una prueba puede interrumpirlo |
+| `crates/fiu` | La línea de comandos |
+| `crates/lab` | El banco de pruebas: fallas a pedido y discos virtuales. Nunca se distribuye |
 | `arte` | Logo y animación |
+| `tools` | Guiones de revisión |
 | `docs` | El [plan](docs/plan.md) y el [encargo original](docs/prompt-semilla.md) |
+
+El código y sus comentarios están en inglés.
+
+## Compilar
+
+Para revisar el código solo hacen falta Linux y Docker:
+
+```bash
+tools/check.sh   # formato, revisión para Windows y las pruebas que no lo necesitan
+```
+
+Las pruebas que valen corren en Windows real. Estas crean discos virtuales, los llenan, los desconectan y los borran. Necesitan una consola abierta como administrador:
+
+```powershell
+$env:FIU_LAB = 1
+cargo test -p fiu-lab -- --ignored --test-threads=1
+```
 
 ## Hoja de ruta
 

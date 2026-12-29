@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, ptr, thread};
-use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
+use windows_sys::Win32::Foundation::{ERROR_DIR_NOT_EMPTY, ERROR_MORE_DATA};
 use windows_sys::Win32::Storage::FileSystem::{
     DeleteVolumeMountPointW, GetLogicalDrives, GetVolumeInformationW,
     GetVolumeNameForVolumeMountPointW, GetVolumePathNamesForVolumeNameW, SetVolumeMountPointW,
@@ -89,7 +89,12 @@ impl VirtualDisk {
     }
 
     /// The drive's root, such as `X:\`. It may change every time the disk is plugged in.
+    ///
+    /// Windows may still name the letter of a disk that is gone, so that alone is not enough.
     pub fn root(&self) -> io::Result<PathBuf> {
+        if !is_present(&self.volume) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "the disk is unplugged"));
+        }
         letter_of(&self.volume)?
             .map(|letter| PathBuf::from(format!("{letter}:\\")))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the disk has no letter"))
@@ -259,11 +264,18 @@ pub fn free_letter() -> io::Result<char> {
         .ok_or_else(|| io::Error::other("no free drive letters"))
 }
 
+/// Windows frees the letter of a disk a moment after the disk is gone.
 fn mount(volume: &str, letter: char) -> io::Result<()> {
     let root = wide(&format!("{letter}:\\"));
     let volume = wide(volume);
-    // SAFETY: both are null-terminated strings that outlive the call.
-    check(unsafe { SetVolumeMountPointW(root.as_ptr(), volume.as_ptr()) })
+    let result = wait_for("the letter", || {
+        // SAFETY: both are null-terminated strings that outlive the call.
+        match check(unsafe { SetVolumeMountPointW(root.as_ptr(), volume.as_ptr()) }) {
+            Err(e) if e.raw_os_error() == Some(ERROR_DIR_NOT_EMPTY as i32) => None,
+            result => Some(result),
+        }
+    });
+    result?
 }
 
 fn volume_at(letter: char) -> io::Result<String> {

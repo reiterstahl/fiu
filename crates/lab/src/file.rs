@@ -8,11 +8,11 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr;
 use windows_sys::Win32::Storage::FileSystem::{
-    COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_EXTENDED_PARAMETERS, CopyFile2,
+    BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_EXTENDED_PARAMETERS, CopyFile2,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_ID_INFO, FILE_RENAME_INFO,
     FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
-    GetFileInformationByHandleEx, SetFileInformationByHandle,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -98,6 +98,15 @@ pub fn delete_after_clearing(file: &File) -> io::Result<()> {
             size_of_val(&info) as u32,
         )
     })
+}
+
+/// The older identity: a 32-bit serial number and a 64-bit identifier. The only one exFAT has.
+pub fn short_identity(file: &File) -> io::Result<(u32, u64)> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `info` outlives the call.
+    check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) })?;
+    let index = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+    Ok((info.dwVolumeSerialNumber, index))
 }
 
 /// The volume's serial number and the file's identifier inside it.

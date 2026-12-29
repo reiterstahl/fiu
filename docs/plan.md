@@ -10,7 +10,7 @@ Parte del [encargo original](prompt-semilla.md), que sigue siendo la referencia 
 
 Un proyecto donde equivocarse sea barato, antes de escribir el motor.
 
-- Paquetes de Rust: `nucleo` (la lógica de copia), `fiu` (la línea de comandos) y, más adelante, `medidor`.
+- Paquetes de Rust: `fiu-core` (la lógica de copia), `fiu` (la línea de comandos) y `fiu-lab` (el banco de pruebas, que nunca se distribuye).
 - Pruebas automáticas en Windows real. Wine no sirve para esto: no reproduce NTFS.
 - Discos virtuales que se crean y se tiran en cada corrida, para llenar un disco, desconectarlo o cambiarle la letra sin tocar uno de verdad.
 - Puntos de falla dentro del motor, para que una prueba pueda interrumpirlo en un paso exacto.
@@ -36,7 +36,7 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 
 - Mandar los datos al disco antes de dar un archivo por terminado.
 - Volver a leer la copia sin pasar por la memoria de Windows.
-- Medir cuánto cuesta y decidir con ese número qué viene encendido.
+- Medir cuánto cuesta y recortarlo: calcular BLAKE3 mientras se copia ahorra una segunda lectura del original.
 
 **Se cierra cuando** Fiu detecta un byte cambiado en el disco virtual aunque la memoria de Windows conserve el correcto.
 
@@ -54,7 +54,6 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 
 - Discos exFAT y carpetas de red, con sus límites explicados a quien los usa.
 - Comparación con TeraCopy, FastCopy, Robocopy y el Explorador.
-- Calcular BLAKE3 mientras se lee, para ahorrar una lectura del original.
 - Cuántos archivos a la vez conviene en cada tipo de disco.
 
 **Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
@@ -62,6 +61,9 @@ El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van en
 ### 5. La ventana
 
 - Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.
+- Si un archivo ya existe: conservar los dos con otro nombre, reemplazar u omitir. Mientras la persona decide, lo demás se sigue copiando.
+- Al reemplazar, el archivo anterior se va solo cuando el nuevo ya está comprobado.
+- Una animación que muestre la velocidad real, sin quitarle tiempo a la copia.
 - Ventana Win32 directa, en español e inglés, clara y oscura, como Zas y Pidi.
 - La interfaz no toca archivos: le pide todo al mismo motor de las fases anteriores.
 
@@ -87,6 +89,8 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 |---|---|---|
 | La durabilidad ante cortes queda para después | Fase 2 | Es la obsesión del proyecto |
 | Mover va antes que la interfaz | La ventana va antes | Mover es lo más riesgoso y conviene que llegue con el motor ya usado |
+| La comprobación viene apagada | Viene encendida | Lo decidió Rolo el 29/12/2026 |
+| Calcular BLAKE3 al leer queda para el final | Fase 2 | Con la comprobación encendida, su costo se paga siempre |
 | Nombre provisional `copia` | `fiu` | Ya tiene nombre |
 
 ## Lo que apareció al revisar el encargo
@@ -112,12 +116,17 @@ Mientras el repositorio sea privado, GitHub cobra los minutos: 0,010 USD por min
 
 Los discos, la red y las colecciones reales no se usan sin permiso para cada prueba.
 
+## Decidido
+
+Por Rolo, el 29/12/2026:
+
+- **El código va en inglés.** Los documentos de trabajo, en español.
+- **La comprobación viene encendida.** Se puede apagar.
+- **Fiu puede reemplazar un archivo existente, o guardar el nuevo con otro nombre,** solo si la persona lo elige.
+- **La colección tiene discos exFAT y NTFS,** así que las pruebas cubren los dos desde la fase 0.
+
 ## Por decidir
 
-| Pregunta | Propuesta | Hace falta para |
-|---|---|---|
-| ¿El código va en inglés, como pide el encargo, o en español, como Zas y Pidi? | Español, por ser hermanos | Fase 0 |
-| ¿La comprobación viene encendida? El encargo la trae apagada | Encendida; apagarla es una elección | Fase 1 |
-| ¿Fiu podrá reemplazar un archivo existente si la persona lo pide? | Sí, desde la ventana y nunca por defecto | Fase 5 |
-| ¿Los discos USB de la colección son exFAT o NTFS? | — | Fase 4 |
-| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | — | Fase 4 |
+| Pregunta | Hace falta para |
+|---|---|
+| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | Fase 4 |
