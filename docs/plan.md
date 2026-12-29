@@ -159,7 +159,19 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 - En el mismo disco, cambiar el nombre.
 - Entre discos: copiar, comprobar, asegurar en disco, revisar que el original no cambió y recién ahí borrarlo.
 
-**Se cierra cuando** cortar en cualquier paso deja siempre al menos una copia completa.
+**Se cierra cuando** cortar en cualquier paso deja siempre al menos una copia completa. ✔ 29/12/2026, en NTFS y exFAT.
+
+Hecho el 29/12/2026, y probado en un Windows 11 virtual:
+
+- **En el mismo disco** ✔ solo cambian los nombres: es inmediato y no se copia nada. Si la carpeta ya existe, se juntan, y por cada archivo repetido se pregunta.
+- **Entre discos** ✔ siempre se comprueba, aunque la opción esté apagada. Los originales se borran al final y solo si **todo** llegó: con un archivo que falle, no se borra ninguno.
+- **Antes de borrar cada uno** ✔ se abren a la vez el original y su copia, sin dejar que nadie los cambie, y se confirma que los dos siguen como cuando se compararon. Si algo no coincide, el original queda y Fiu lo dice.
+- **Lo omitido, los accesos especiales y lo que cambió** ✔ quedan donde estaban, y las carpetas se borran solo si quedaron vacías.
+- **Flujos de NTFS** ✔. Si el destino no los admite, el original que los tiene no se borra. La marca que dejan los navegadores en las descargas no cuenta.
+- **Cortes** ✔. Una prueba mata el proceso en cada paso de una movida, en NTFS y en exFAT, y revisa que cada archivo esté entero en alguno de los dos lados. Después la retoma hasta el final.
+- **En la ventana** ✔: «Mover» al lado de «Copiar», soltar con Shift, o pegar con Ctrl+V algo que se cortó. Vale una sola vez: la siguiente vuelve a ser una copia. También está `fiu move`.
+
+Falta: que Fiu haga también las movidas del Explorador entre discos distintos.
 
 ### 7. Salir a la calle
 
@@ -173,7 +185,9 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 - Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se borra al retomar esa copia, y no estorba si no se retoma.
 - Al posponer, el espacio de lo que ya llegó sigue ocupado en el destino, en un temporal `.fiu-….tmp`. Se borra al quitar la copia de pendientes, si el disco está conectado.
 - En la red, Windows no permite pedirle al servidor que asegure los nombres de una carpeta. El contenido de cada archivo sí se manda y se vuelve a leer, pero no se puede saber si el servidor contestó desde su memoria.
-- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian y se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Fiu tiene que informarlo antes de la fase 6, que borra originales.
+- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian y se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Al mover, Fiu conserva el original y lo explica. Al copiar, todavía no avisa.
+- Al mover entre discos, los permisos propios de cada archivo no viajan: toma los de la carpeta de destino. Los atributos extendidos, que casi nadie usa, no se revisan.
+- Al mover dentro de un disco exFAT, un corte de luz en el instante exacto del cambio de nombre tiene el mismo riesgo que al reemplazar.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
 - Al reemplazar en exFAT, un corte de luz en el instante exacto del cambio de nombre puede dejar el disco sin ninguno de los dos nombres. NTFS lleva un registro que lo evita; exFAT, no.
 - Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
@@ -209,7 +223,7 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 
 | Qué | Cómo está |
 |---|---|
-| Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Falta avisar cuando el destino no los admite |
+| Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Falta avisarlo al copiar |
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
 | Que lo guardado sobreviva a un apagón | Falta: cortar de golpe un Windows virtual entero, no solo el proceso |
 | Pruebas largas de cancelar y retomar | Falta: horas seguidas, con cortes al azar |

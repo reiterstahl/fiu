@@ -39,8 +39,9 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_V,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_V,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -62,6 +63,8 @@ const INBOX: u32 = WM_APP;
 const FILES: usize = 0x0046_4955;
 /// The same, on behalf of the Explorer.
 const VISIT: usize = FILES + 1;
+/// Together with one of those: to move them.
+const MOVES: usize = 1 << 24;
 
 const MENU_FILES: usize = 1;
 const MENU_FOLDER: usize = 2;
@@ -95,6 +98,8 @@ struct Window {
 
 /// What comes from the command line, from here or from another window.
 struct Request {
+    /// Instead of copying them.
+    moves: bool,
     files: Vec<PathBuf>,
     to: Option<PathBuf>,
     /// Whether it comes from the Explorer, and not from somebody who opened Fiu.
@@ -482,11 +487,12 @@ fn perform(handle: HWND, effect: Effect) {
     match effect {
         Effect::Choose { folder } => {
             let files = system::choose(handle, folder);
-            receive(handle, Request { files, to: None, visit: false });
+            let moves = with(|window| window.app.moves) == Some(true);
+            receive(handle, Request { files, to: None, moves, visit: false });
         }
-        Effect::AskDestination(files) => {
-            if let Some(folder) = system::choose_destination(handle) {
-                with(|window| window.app.copy(files, &folder));
+        Effect::AskDestination { files, moves } => {
+            if let Some(folder) = system::choose_destination(handle, moves) {
+                with(|window| window.app.bring(files, &folder, moves));
                 update(handle, Vec::new());
             }
         }
@@ -526,18 +532,25 @@ fn perform(handle: HWND, effect: Effect) {
 }
 
 fn receive(handle: HWND, request: Request) {
-    let Request { files, to, visit } = request;
+    let Request { files, to, moves, visit } = request;
     if !visit {
         stay(handle);
     }
     match to {
         _ if files.is_empty() => {}
         Some(folder) => {
-            with(|window| window.app.copy(files, &folder));
+            with(|window| window.app.bring(files, &folder, moves));
             update(handle, Vec::new());
         }
-        None => perform(handle, Effect::AskDestination(files)),
+        None => perform(handle, Effect::AskDestination { files, moves }),
     }
+}
+
+/// What was copied or cut in the Explorer.
+fn paste(handle: HWND) {
+    let (files, were_cut) = system::copied_files(handle);
+    let moves = were_cut || with(|window| window.app.moves) == Some(true);
+    receive(handle, Request { files, to: None, moves, visit: false });
 }
 
 /// Somebody wants the window: it is no longer here only because of the Explorer.
@@ -709,10 +722,7 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             let key = VIRTUAL_KEY(wparam.0 as u16);
             // SAFETY: it only asks about the keyboard.
             if key == VK_V && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 {
-                receive(
-                    handle,
-                    Request { files: system::copied_files(handle), to: None, visit: false },
-                );
+                paste(handle);
                 return nothing;
             }
             let effects = with(|window| window.key(key))?;
@@ -720,10 +730,7 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             nothing
         }
         WM_PASTE => {
-            receive(
-                handle,
-                Request { files: system::copied_files(handle), to: None, visit: false },
-            );
+            paste(handle);
             nothing
         }
         WM_DROPFILES => {
@@ -734,22 +741,27 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
                 DragFinish(drop);
                 _ = SetForegroundWindow(handle);
             }
-            post(handle, Request { files, to: None, visit: false });
+            // With Shift, as in the Explorer. The dialog that follows says it clearly.
+            // SAFETY: it only asks about a key.
+            let shift = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0;
+            let moves = shift || with(|window| window.app.moves) == Some(true);
+            post(handle, Request { files, to: None, moves, visit: false });
             nothing
         }
         WM_COPYDATA => {
             // SAFETY: with this message Windows passes this structure, and it lives until we answer.
             let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
             // On its way out it takes nothing: whoever sends it tries again, and opens another.
+            let (kind, moves) = (data.dwData & !MOVES, data.dwData & MOVES != 0);
             let takes = with(|window| !window.gone && !window.app.is_closing()) == Some(true);
-            if !takes || !matches!(data.dwData, FILES | VISIT) || data.lpData.is_null() {
+            if !takes || !matches!(kind, FILES | VISIT) || data.lpData.is_null() {
                 return None;
             }
             // SAFETY: Windows copied that many bytes for us. They may not be aligned.
             let bytes = unsafe {
                 std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
             };
-            post(handle, unpack(&units(bytes), data.dwData == VISIT));
+            post(handle, Request { moves, ..unpack(&units(bytes), kind == VISIT) });
             Some(LRESULT(1))
         }
         INBOX => {
@@ -864,14 +876,16 @@ fn is_calm() -> bool {
     !animates.as_bool()
 }
 
-/// `fiuw [files…] [--to folder]`, or `fiuw --list file` from the Explorer. `None` if there was a list
+/// `fiuw [files…] [--to folder] [--move]`, or `fiuw --list file` from the Explorer. `None` if there was a list
 /// and it could not be read.
 fn from_arguments() -> Option<Request> {
-    let mut request = Request { files: Vec::new(), to: None, visit: false };
+    let mut request = Request { files: Vec::new(), to: None, moves: false, visit: false };
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         if argument == "--to" {
             request.to = arguments.next().and_then(|folder| std::path::absolute(folder).ok());
+        } else if argument == "--move" {
+            request.moves = true;
         } else if argument == "--list" {
             return read_list(Path::new(&arguments.next()?));
         } else {
@@ -910,7 +924,7 @@ fn pack(request: &Request) -> Vec<u16> {
 fn unpack(text: &[u16], visit: bool) -> Request {
     let mut parts = text.split(|&c| c == 0).map(|part| PathBuf::from(OsString::from_wide(part)));
     let to = parts.next().filter(|to| !to.as_os_str().is_empty());
-    Request { files: parts.collect(), to, visit }
+    Request { files: parts.collect(), to, moves: false, visit }
 }
 
 /// Gives it to the window that is open, if it is there and takes it.
@@ -923,7 +937,8 @@ fn hand_over(request: &Request) -> bool {
         _ = AllowSetForegroundWindow(process);
         let text = pack(request);
         let data = COPYDATASTRUCT {
-            dwData: if request.visit { VISIT } else { FILES },
+            dwData: if request.visit { VISIT } else { FILES }
+                | if request.moves { MOVES } else { 0 },
             cbData: (text.len() * 2) as u32,
             lpData: text.as_ptr().cast_mut().cast(),
         };

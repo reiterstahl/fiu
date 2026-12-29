@@ -27,6 +27,20 @@ phrases! {
     or_paste: "O copialos en el Explorador y pegalos con Ctrl+V", "Or copy them in Explorer and paste them with Ctrl+V";
     where_to: "¿Dónde dejo la copia?", "Where should the copy go?";
     copy_here: "Copiar acá", "Copy here";
+    where_to_move: "¿A dónde lo muevo?", "Where should it go?";
+    move_here: "Mover acá", "Move here";
+    to_copy: "Copiar", "Copy";
+    to_move: "Mover", "Move";
+    originals_go_last: "Los originales se borran al final, si todo llegó bien", "The originals are deleted at the end, if everything arrived well";
+    moving: "Moviendo", "Moving";
+    removing: "Borrando los originales", "Deleting the originals";
+    all_arrived: "Todo llegó y está comprobado", "Everything arrived and was checked";
+    moved: "Movido", "Moved";
+    moved_and_checked: "Movido, y está entero", "Moved, and it is all there";
+    checked_before: "Cada copia se comprobó antes de borrar su original", "Every copy was checked before deleting its original";
+    same_drive: "Es el mismo disco: no hizo falta copiar nada", "It is the same drive: there was nothing to copy";
+    originals_stay: "No se borró ningún original", "No original was deleted";
+    some_originals_stay: "Lo que llegó, queda. Faltan originales por borrar", "What arrived stays. Some originals are still there";
     keep_going: "Seguir", "Go on";
     take_up: "Retomar", "Resume";
     take_up_all: "Retomar todas", "Resume all";
@@ -162,6 +176,11 @@ pub fn speed(bytes_per_second: f64) -> String {
     format!("{}/s", size(bytes_per_second.max(0.0) as u64))
 }
 
+/// `12 de 300`.
+pub fn part_files(part: u64, whole: u64) -> String {
+    format!("{} {} {}", count(part), say("de", "of"), count(whole))
+}
+
 pub fn files(done: u64, found: u64) -> String {
     let noun = if found == 1 { say("archivo", "file") } else { say("archivos", "files") };
     format!("{} {} {} {noun}", count(done), say("de", "of"), count(found))
@@ -219,6 +238,13 @@ pub fn skipped(count: u64) -> String {
         (false, 1) => "1 file was left as it was, as you asked".into(),
         (false, _) => format!("{} files were left as they were, as you asked", self::count(count)),
     }
+}
+
+/// When moving, not everything that went wrong was a copy.
+pub fn problems_moving(count: u64) -> String {
+    let noun = if count == 1 { say("archivo", "file") } else { say("archivos", "files") };
+    let count = self::count(count);
+    say(format!("{count} {noun} con problemas"), format!("{count} {noun} with problems"))
 }
 
 pub fn problems(count: u64) -> String {

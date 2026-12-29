@@ -74,13 +74,13 @@ mod tests {
         fs::create_dir(folder.join("to")).unwrap();
         let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
         let mut visit = Visit::new(start);
-        app.copy(vec![folder.join("a.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
         assert_eq!(visit.step(&app, false, start), Step::Stay);
         until_idle(&mut app);
         assert_eq!(visit.step(&app, false, start), Step::Leave);
         assert!(visit.is_hidden());
 
-        app.copy(vec![folder.join("a.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
         until_idle(&mut app);
         assert_eq!(visit.step(&app, false, start), Step::Show, "it already exists");
         let later = start + GOODBYE * 10;
@@ -102,11 +102,11 @@ mod tests {
         fs::create_dir(folder.join("to")).unwrap();
         let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
         let mut visit = Visit::new(start);
-        app.copy(vec![folder.join("a.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
         assert_eq!(visit.step(&app, false, start + BRIEF), Step::Show);
         until_idle(&mut app);
 
-        app.copy(vec![folder.join("not there.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("not there.txt")], &folder.join("to"), false);
         until_idle(&mut app);
         assert!(app.troubles().all > 0);
         assert_eq!(visit.step(&app, false, start + GOODBYE * 10), Step::Stay);

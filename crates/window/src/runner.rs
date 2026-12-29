@@ -29,6 +29,8 @@ pub struct Wish {
     pub destination: PathBuf,
     /// Only these, out of what is inside the source.
     pub only: Option<Vec<OsString>>,
+    /// The originals go away at the end.
+    pub moves: bool,
     pub verify: bool,
 }
 
@@ -85,9 +87,16 @@ impl Job {
         }
     }
 
+    pub fn moves(&self) -> bool {
+        match self {
+            Self::New(wish) => wish.moves,
+            Self::Resume(again) => again.old.order.moves,
+        }
+    }
+
     pub fn verifies(&self) -> bool {
         match self {
-            Self::New(wish) => wish.verify,
+            Self::New(wish) => wish.verify || wish.moves,
             Self::Resume(again) => again.old.order.verify == Verify::Blake3,
         }
     }
@@ -321,7 +330,7 @@ fn begin(store: &Store, wish: &Wish) -> io::Result<Operation> {
         source: &wish.source,
         destination: &wish.destination,
         only: wish.only.clone(),
-        moves: false,
+        moves: wish.moves,
         verify: if wish.verify { Verify::Blake3 } else { Verify::None },
         jobs: if many { MANY } else { 1 },
     })
@@ -348,6 +357,10 @@ impl Shared {
                 self.finish(operation, store, among.as_deref())
             }
             (Err(error), _, _) if is_running(&error) => self.failed(words::already_running()),
+            // Nothing is deleted without writing down what was done.
+            (Err(error), _, Job::New(wish)) if wish.moves => {
+                self.failed(&words::trouble::system(&error))
+            }
             // Without a journal it can be copied all the same. If the paths are wrong, the engine
             // explains it better.
             (Err(_), _, Job::New(wish)) => self.without_journal(&wish),
