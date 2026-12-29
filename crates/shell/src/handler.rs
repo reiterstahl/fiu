@@ -2,8 +2,8 @@
 //!
 //! Windows fills a menu with "Copy here" and its companions. After dropping with the right button it
 //! shows it; after dropping with the left one or pasting, it runs its default item without showing
-//! anything. That is why making "Copy with Fiu" the default is enough, and why nothing changes when
-//! Windows was going to move or to create a shortcut.
+//! anything. That is why making "Copy with Fiu" or "Move with Fiu" the default is enough, and why
+//! nothing changes when Windows was going to create a shortcut.
 
 use crate::guarded;
 use crate::request::{self, Request};
@@ -37,6 +37,8 @@ use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PSTR, Ref,
 /// The number of "Copy here" in the menu of Windows, in every language. If some day it is another,
 /// Fiu stops being the default and Windows copies.
 const COPY_HERE: u32 = 1;
+/// The same of "Move here".
+const MOVE_HERE: u32 = 2;
 
 #[implement(IClassFactory)]
 pub struct Factory;
@@ -157,7 +159,7 @@ impl IShellExtInit_Impl for Handler_Impl {
             let data = data.ok()?;
             // Without the list of the shell it was not dragged from a folder: it may be a program
             // that deletes its files as soon as they are dropped.
-            if folder.is_null() || !has(data, CFSTR_SHELLIDLIST) || was_cut(data) {
+            if folder.is_null() || !has(data, CFSTR_SHELLIDLIST) {
                 return Err(E_FAIL.into());
             }
             let mut path = vec![0_u16; 32768];
@@ -165,9 +167,12 @@ impl IShellExtInit_Impl for Handler_Impl {
             unsafe { SHGetPathFromIDListEx(folder, &mut path, GPFIDL_DEFAULT) }.ok()?;
             let end = path.iter().position(|&c| c == 0).unwrap_or(0);
             let folder = PathBuf::from(OsString::from_wide(&path[..end]));
-            let request = Request { files: files_of(data), folder };
+            let request = Request { files: files_of(data), folder, was_cut: was_cut(data) };
             // Whatever it does not understand is left to Windows.
-            if !request.is_for_fiu() || request::program().is_none() {
+            if !request.is_for_fiu()
+                || request.was_cut && !request.can_move()
+                || request::program().is_none()
+            {
                 return Err(E_FAIL.into());
             }
             *self.request() = Some(request);
@@ -179,21 +184,31 @@ impl IShellExtInit_Impl for Handler_Impl {
 impl IContextMenu_Impl for Handler_Impl {
     fn QueryContextMenu(&self, menu: HMENU, index: u32, first: u32, last: u32, _: u32) -> HRESULT {
         let added = guarded(|| {
-            if first > last || self.request().is_none() {
-                return Ok(0);
-            }
-            let text: Vec<u16> = request::menu_text().encode_utf16().chain([0]).collect();
-            // SAFETY: the menu is the one that Windows is preparing, and the text lives through the
+            let can_move = match &*self.request() {
+                Some(request) if last > first => request.can_move(),
+                _ => return Ok(0),
+            };
+            // SAFETY: the menu is the one that Windows is preparing, and each text lives through the
             // call, which copies it.
             unsafe {
-                let copies = GetMenuDefaultItem(menu, 0, GMDI_USEDISABLED) == COPY_HERE;
-                let text = PCWSTR(text.as_ptr());
-                InsertMenuW(menu, index, MF_BYPOSITION | MF_STRING, first as usize, text)?;
-                if copies && request::is_default() {
-                    SetMenuDefaultItem(menu, first, 0)?;
+                let default = GetMenuDefaultItem(menu, 0, GMDI_USEDISABLED);
+                // Copying is always there, and has the first number. Moving goes below it.
+                for (place, moves) in [(1, true), (0, false)] {
+                    if moves && !can_move {
+                        continue;
+                    }
+                    let text = request::menu_text(moves).encode_utf16().chain([0]);
+                    let text: Vec<u16> = text.collect();
+                    let text = PCWSTR(text.as_ptr());
+                    let item = first + place;
+                    InsertMenuW(menu, index, MF_BYPOSITION | MF_STRING, item as usize, text)?;
+                    let instead = if moves { MOVE_HERE } else { COPY_HERE };
+                    if default == instead && request::is_default() {
+                        SetMenuDefaultItem(menu, item, 0)?;
+                    }
                 }
             }
-            Ok(1)
+            Ok(if can_move { 2 } else { 1 })
         });
         // How many numbers of the menu it uses.
         HRESULT(added.unwrap_or(0))
@@ -204,11 +219,13 @@ impl IContextMenu_Impl for Handler_Impl {
             // SAFETY: Windows gives a valid structure, or none.
             let info = unsafe { info.as_ref() }.ok_or(E_INVALIDARG)?;
             // It is the number of the item, or a text that only other programs would send.
-            if info.lpVerb.0.addr() != 0 {
-                return Err(E_INVALIDARG.into());
-            }
+            let moves = match info.lpVerb.0.addr() {
+                0 => false,
+                1 => true,
+                _ => return Err(E_INVALIDARG.into()),
+            };
             let request = self.request().take().ok_or(E_FAIL)?;
-            request.start();
+            request.start(moves);
             Ok(())
         })
     }
@@ -230,6 +247,7 @@ mod tests {
     use super::*;
     use crate::DllGetClassObject;
     use std::fs;
+    use std::path::Path;
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::UI::Shell::{
         BHID_DataObject, ILCreateFromPathW, ILFree, IShellItem, SHCreateItemFromParsingName,
@@ -240,7 +258,7 @@ mod tests {
     use windows::core::{HSTRING, w};
 
     /// The menu after dropping a file somewhere: how many items it has, and which is the default.
-    fn menu(file: &std::path::Path, folder: &std::path::Path, default: u32) -> (i32, u32) {
+    fn menu(file: &Path, folder: &Path, default: u32) -> (i32, u32) {
         // SAFETY: what Windows does when somebody drops a file. Everything lives through each call.
         unsafe {
             _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -261,7 +279,8 @@ mod tests {
             SetMenuDefaultItem(menu, default, 0).unwrap();
             if ready.is_ok() {
                 let handler: IContextMenu = handler.cast().unwrap();
-                assert_eq!(handler.QueryContextMenu(menu, 0, 100, 200, 0), HRESULT(1));
+                let added = handler.QueryContextMenu(menu, 0, 100, 200, 0).0;
+                assert_eq!(GetMenuItemCount(Some(menu)), 2 + added);
             }
             let result =
                 (GetMenuItemCount(Some(menu)), GetMenuDefaultItem(menu, 0, GMDI_USEDISABLED));
@@ -280,7 +299,11 @@ mod tests {
         fs::write(&file, "hello").unwrap();
 
         assert_eq!(menu(&file, &here.join("to"), 1), (3, 100), "a copy");
-        assert_eq!(menu(&file, &here.join("to"), 2), (3, 2), "moving stays with Windows");
+        assert_eq!(
+            menu(&file, &here.join("to"), 2),
+            (3, 2),
+            "in the same drive moving stays with Windows"
+        );
         assert_eq!(menu(&file, &here, 1), (2, 1), "a duplicate stays with Windows");
         fs::remove_dir_all(&here).unwrap();
     }

@@ -20,8 +20,8 @@ use windows::Win32::Foundation::{
     POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt,
@@ -86,6 +86,8 @@ struct Window {
     /// When and where it last moved. Windows also says it when nobody moved it.
     mouse: (Instant, (i32, i32)),
     dark: bool,
+    /// Whether Windows draws the edge of the window.
+    has_edge: bool,
     scale: f32,
     fonts: Fonts,
     surface: Option<Surface>,
@@ -295,6 +297,7 @@ impl Window {
             curve: total.map(|total| (&self.app.pace, total)),
             touch: self.touch,
             scale: self.scale,
+            has_edge: self.has_edge,
         };
         paint(&mut canvas, &scene);
         for text in &self.view.texts {
@@ -880,12 +883,15 @@ unsafe extern "system" fn procedure(
 
 /// Shadow, round corners and the color of what Windows draws around.
 fn dress(handle: HWND) {
-    let is_dark = with(|window| !std::ptr::eq(window.theme(), &LIGHT));
-    let dark = BOOL::from(is_dark.unwrap_or_else(system::is_dark));
+    let Some(theme) = with(|window| window.theme()) else { return };
+    let dark = BOOL::from(!std::ptr::eq(theme, &LIGHT));
+    let [_, r, g, b] = theme.edge.0.to_be_bytes();
+    let edge = COLORREF(u32::from_le_bytes([r, g, b, 0]));
     let corners = DWMWCP_ROUND;
     let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
-    // SAFETY: each length is that of the value next to it. Windows 10 does not know about corners.
-    unsafe {
+    // SAFETY: each length is that of the value next to it. Windows 10 does not know about corners
+    // nor about the color of the edge.
+    let has_edge = unsafe {
         _ = DwmExtendFrameIntoClientArea(handle, &margins);
         _ = DwmSetWindowAttribute(
             handle,
@@ -895,7 +901,9 @@ fn dress(handle: HWND) {
         );
         let corners = (&raw const corners).cast();
         _ = DwmSetWindowAttribute(handle, DWMWA_WINDOW_CORNER_PREFERENCE, corners, 4);
-    }
+        DwmSetWindowAttribute(handle, DWMWA_BORDER_COLOR, (&raw const edge).cast(), 4).is_ok()
+    };
+    with(|window| window.has_edge = has_edge);
 }
 
 fn is_calm() -> bool {
@@ -907,8 +915,8 @@ fn is_calm() -> bool {
     !animates.as_bool()
 }
 
-/// `fiuw [files…] [--to folder] [--move]`, or `fiuw --list file` from the Explorer. `None` if there was a list
-/// and it could not be read.
+/// `fiuw [files…] [--to folder] [--move]`, or `fiuw [--move] --list file` from the Explorer. `None`
+/// if there was a list and it could not be read.
 fn from_arguments() -> Option<Request> {
     let mut request = Request { files: Vec::new(), to: None, moves: false, visit: false };
     let mut arguments = std::env::args_os().skip(1);
@@ -918,7 +926,8 @@ fn from_arguments() -> Option<Request> {
         } else if argument == "--move" {
             request.moves = true;
         } else if argument == "--list" {
-            return read_list(Path::new(&arguments.next()?));
+            let list = read_list(Path::new(&arguments.next()?))?;
+            return Some(Request { moves: request.moves, ..list });
         } else {
             request.files.extend(std::path::absolute(argument).ok());
         }
@@ -1076,6 +1085,7 @@ pub fn run() -> windows::core::Result<()> {
                 followed: false,
                 mouse: (Instant::now(), (0, 0)),
                 dark: system::is_dark(),
+                has_edge: false,
                 scale,
                 fonts,
                 surface: None,

@@ -53,7 +53,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 También mueve. En el mismo disco es inmediato. Entre dos discos copia todo, lo comprueba y recién al final borra los originales. Si algo no llegó bien, no borra ninguno.
 
-También puede hacer las copias del Explorador: copiás y pegás, o arrastrás, como siempre, y las hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover desde ahí, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
+También puede copiar y mover entre discos por el Explorador: copiás o cortás y pegás, o arrastrás, como siempre, y lo hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover dentro del mismo disco, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
 
 Falta probarla con discos USB, en la red y todos los días.
 
@@ -85,7 +85,7 @@ Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra
 | `crates/core` | El motor de copia |
 | `crates/fiu` | La línea de comandos |
 | `crates/window` | La ventana |
-| `crates/shell` | La extensión que le pasa a Fiu las copias del Explorador |
+| `crates/shell` | La extensión que le pasa a Fiu lo que se copia y se mueve en el Explorador |
 | `crates/lab` | El banco de pruebas: fallas a pedido y discos virtuales. Nunca se distribuye |
 | `installer` | El instalador |
 | `arte` | Logo, animación e icono |

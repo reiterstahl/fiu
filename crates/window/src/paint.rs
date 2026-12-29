@@ -11,6 +11,8 @@ pub struct Theme {
     pub background: Color,
     pub ink: Color,
     pub soft: Color,
+    /// Around the window, so that it is not lost over something of its own color.
+    pub edge: Color,
     /// Where a line has not arrived yet.
     pub rail: Color,
     /// Behind the buttons.
@@ -28,6 +30,7 @@ pub const LIGHT: Theme = Theme {
     background: Color(0xFF_FFFF),
     ink: Color(0x16_181D),
     soft: Color(0x58_5D69),
+    edge: Color(0xB9_BFCA),
     rail: Color(0xE1_E4EA),
     panel: Color(0xF1_F2F5),
     hover: Color(0xD9_DDE5),
@@ -41,6 +44,7 @@ pub const DARK: Theme = Theme {
     background: Color(0x1B_1D23),
     ink: Color(0xF6_F7FA),
     soft: Color(0xB4_B9C4),
+    edge: Color(0x4A_505E),
     rail: Color(0x34_3843),
     panel: Color(0x26_2932),
     hover: Color(0x43_4957),
@@ -55,6 +59,7 @@ pub const OLED: Theme = Theme {
     background: Color(0),
     ink: Color(0xF6_F7FA),
     soft: Color(0xA6_ABB7),
+    edge: Color(0x4A_4E5A),
     rail: Color(0x24_262D),
     panel: Color(0),
     hover: Color(0x2A_2D36),
@@ -135,6 +140,8 @@ pub struct Scene<'a> {
     pub curve: Option<(&'a Pace, u64)>,
     pub touch: Touch,
     pub scale: f32,
+    /// Windows 11 draws the edge by itself, and follows the corners.
+    pub has_edge: bool,
 }
 
 pub fn paint(canvas: &mut Canvas, scene: &Scene) {
@@ -174,6 +181,17 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
     buttons(canvas, scene);
     for sign in &view.signs {
         self::sign(canvas, scene, sign);
+    }
+    if !scene.has_edge {
+        let (w, h, thin) = (canvas.width as f32, canvas.height as f32, scale.floor().max(1.0));
+        for (x, y, w, h) in [
+            (0.0, 0.0, w, thin),
+            (0.0, h - thin, w, thin),
+            (0.0, 0.0, thin, h),
+            (w - thin, 0.0, thin, h),
+        ] {
+            canvas.rect(Rect::new(x, y, w, h), theme.edge, 1.0);
+        }
     }
 }
 

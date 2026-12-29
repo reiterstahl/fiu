@@ -129,6 +129,7 @@ También el 29/12/2026, sobre la segunda maqueta:
 - **Reintentar** uno o todos. Mientras copia, queda anotado para el final.
 - **Posponer** suelta los discos y la memoria, y deja la copia en pendientes. Si había otra en cola, empieza. **Detener** borra lo que quedó por la mitad.
 - **Se cierra sola** a los 4 segundos de terminar, solo si todo salió bien y no queda nada pendiente. Con un problema, una pregunta o alguien usándola, se queda. Se apaga en el menú.
+- **Un borde fino** alrededor, para que no se pierda sobre un fondo del mismo color.
 - **Colores:** claro, oscuro, como Windows u OLED con negro sólido, y ocho colores de acento. En cada tema se oscurecen o aclaran lo justo para que se vean.
 
 Falta: usarla unos días en una PC de verdad.
@@ -139,7 +140,7 @@ Rolo pidió que Fiu haga las copias de Windows «lo más transparente posible»,
 
 Windows arma un menú cada vez que alguien suelta o pega archivos en una carpeta. Con el botón derecho lo muestra. Con el izquierdo, o al pegar, ejecuta la opción predeterminada sin mostrar nada. Una extensión puede agregar opciones a ese menú (`DragDropHandlers`), y Fiu agrega la suya y la pone como predeterminada solo cuando Windows iba a **copiar**. No reemplaza ni modifica nada de Windows.
 
-- **Lo que sigue siendo de Windows:** mover, los accesos directos, duplicar en la misma carpeta, los destinos que piden administrador, lo que no tiene ruta propia (teléfonos, archivos dentro de un ZIP) y lo que otro programa dejó en la carpeta temporal, porque puede borrarlo enseguida.
+- **Lo que sigue siendo de Windows:** mover dentro de un mismo disco, los accesos directos, duplicar en la misma carpeta, los destinos que piden administrador, lo que no tiene ruta propia (teléfonos, archivos dentro de un ZIP) y lo que otro programa dejó en la carpeta temporal, porque puede borrarlo enseguida.
 - **La extensión vive dentro del Explorador**, así que hace lo mínimo: anota qué copiar y abre `fiuw.exe`. Un error suyo no sale de ella, y si Fiu no se puede abrir, copia Windows.
 - **La ventana no aparece** si la copia tarda menos de 0,7 s y no hay nada que preguntar. Si aparece, se cierra sola a los 2,5 s de terminar bien, salvo que se haya apagado esa opción.
 - **Se elige** en el instalador y en el menú de Fiu. Una instalación silenciosa no lo activa.
@@ -148,7 +149,7 @@ Windows arma un menú cada vez que alguien suelta o pega archivos en una carpeta
 Probado el 29/12/2026 en un Windows 11 virtual, contando quién hizo cada copia:
 
 - **Las hace Fiu** ✔: arrastrar a otro disco, Ctrl+V, el menú del botón derecho, el escritorio, 2000 archivos juntos y otra pegada mientras copiaba 3 GB.
-- **Las hace Windows** ✔: cortar y pegar, mover con Shift, duplicar, una carpeta sin permiso, un archivo de un ZIP, con la opción apagada y con `fiuw.exe` dañado a propósito.
+- **Las hace Windows** ✔: duplicar, una carpeta sin permiso, un archivo de un ZIP, con la opción apagada y con `fiuw.exe` dañado a propósito.
 - **El instalador** ✔ actualiza y desinstala aunque el Explorador tenga cargada la extensión, y recuerda si se desmarcó la opción.
 
 Falta: usarla unos días, y convivir con TeraCopy instalado.
@@ -172,7 +173,9 @@ Hecho el 29/12/2026, y probado en un Windows 11 virtual:
 - **Cortes** ✔. Una prueba mata el proceso en cada paso de una movida, en NTFS y en exFAT, y revisa que cada archivo esté entero en alguno de los dos lados. Después la retoma hasta el final.
 - **En la ventana** ✔: «Mover» al lado de «Copiar», soltar con Shift, o pegar con Ctrl+V algo que se cortó. Vale una sola vez: la siguiente vuelve a ser una copia. También está `fiu move`.
 
-Falta: que Fiu haga también las movidas del Explorador entre discos distintos.
+- **En el Explorador** ✔, entre discos distintos: cortar y pegar, arrastrar con Shift y «Mover con Fiu» en el menú del botón derecho. Dentro del mismo disco, o si borrar los originales pide administrador, mueve Windows.
+
+El riesgo propio del Explorador era que borrara los originales por su cuenta, creyendo que ya se habían movido. Se probó cambiando `fiuw.exe` por un programa que no hace nada: con las dos formas de mover, con archivos y con carpetas, los originales quedaron en su lugar. Con `fiuw.exe` dañado o la opción apagada, mueve Windows.
 
 ### 7. Salir a la calle
 

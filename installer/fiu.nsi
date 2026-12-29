@@ -78,7 +78,7 @@ ${PHRASE} WELCOME "A file copier that cares about your files arriving whole.$\r$
 ${PHRASE} READY "Fiu is ready" "Fiu está listo"
 ${PHRASE} FINISH "Copy and paste as always, or drag files onto its window and choose where the copy goes." \
   "Copiá y pegá como siempre, o arrastrá archivos a su ventana y elegí dónde dejar la copia."
-${PHRASE} EXPLORER "Use Fiu for the copies of Explorer" "Usar Fiu al copiar en el Explorador"
+${PHRASE} EXPLORER "Use Fiu to copy and move in Explorer" "Usar Fiu al copiar y mover en el Explorador"
 ${PHRASE} OPEN "Open Fiu" "Abrir Fiu"
 ${PHRASE} STILL_OPEN "Fiu is copying, or it is still open. Close it to continue." "Fiu está copiando o sigue abierto. Cerralo para continuar."
 ${PHRASE} NEEDS "Fiu needs 64-bit Windows 10 or later." "Fiu necesita Windows 10 o posterior, de 64 bits."
