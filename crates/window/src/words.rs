@@ -60,6 +60,7 @@ phrases! {
     frost: "Escarcha", "Frost";
     files_button: "Archivos", "Files";
     latest: "Últimos copiados", "Latest files";
+    none_yet: "Todavía ninguno", "None yet";
     active_waiting: "En espera", "Waiting";
     active_recovering: "Comprobando lo que ya había", "Checking what was there";
     active_copying: "Copiando", "Copying";

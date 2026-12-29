@@ -742,6 +742,9 @@ fn detail(app: &App, b: &mut Builder) {
         if first {
             b.fill(Rect::new(0.0, y, WIDTH, height), Paint::Panel);
         }
+        if first && shot.latest.is_empty() {
+            b.line(words::none_yet(), y + 6.0, RIGHT, Font::Normal, Tone::Soft);
+        }
         if let Some(file) = shot.latest.get(place) {
             let row = y + (height - 18.0) / 2.0;
             let (font, tone) = match place {
