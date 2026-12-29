@@ -23,6 +23,7 @@ pub struct Progress {
     confirmed_files: AtomicU64,
     confirmed_bytes: AtomicU64,
     left_bytes: AtomicU64,
+    away_bytes: AtomicU64,
     kept_bytes: AtomicU64,
     again_files: AtomicU64,
     again_bytes: AtomicU64,
@@ -60,6 +61,8 @@ pub struct Active {
 pub enum Doing {
     /// Big files take turns.
     Waiting,
+    /// It was only in the cloud. How far it is, only Windows knows.
+    Downloading,
     /// Comparing what an earlier run left of it, to go on from there.
     Recovering,
     Copying,
@@ -92,6 +95,8 @@ pub struct Snapshot {
     pub confirmed_bytes: u64,
     /// Of files that were looked at and will not arrive.
     pub left_bytes: u64,
+    /// Of files that still have to be downloaded from the cloud.
+    pub away_bytes: u64,
     /// Of files that an earlier run left halfway: what did not have to be copied again. Neither
     /// `copied_bytes` nor `compared_bytes` count them.
     pub kept_bytes: u64,
@@ -133,6 +138,7 @@ impl Progress {
             confirmed_files: self.confirmed_files.load(Relaxed),
             confirmed_bytes: self.confirmed_bytes.load(Relaxed),
             left_bytes: self.left_bytes.load(Relaxed),
+            away_bytes: self.away_bytes.load(Relaxed),
             kept_bytes: self.kept_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
@@ -177,6 +183,14 @@ impl Progress {
 
     pub(super) fn left(&self, bytes: u64) {
         self.left_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    pub(super) fn away(&self, bytes: u64) {
+        self.away_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    pub(super) fn not_away(&self, bytes: u64) {
+        self.away_bytes.fetch_sub(bytes, Relaxed);
     }
 
     /// An earlier run left this here, but it has to be looked at from the beginning: it is no longer

@@ -114,6 +114,12 @@ Es una máquina virtual y son tres vueltas: sirve para saber que Fiu no se queda
 
 Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y una carpeta de otra computadora.
 
+**Por revisar: baja a mitad de camino en un SSD externo por USB4.** Rolo lo vio el 29/12/2026 al copiar 11 archivos, 158 GB: empezó rápido y, cerca del 65 % (unos 100 GB), la curva cayó y siguió más baja, con 1,4 GB/s de copia. Puede ser la caché rápida del SSD, que al llenarse deja la velocidad real del disco, o el calor. También puede ser Fiu: los archivos grandes van de a dos, así que mientras uno se escribe el otro se relee del mismo disco, y la curva suma las dos cosas. Para distinguirlo, con el disco descansado y el mismo espacio libre:
+
+1. La misma copia con Fiu comprobando, con Fiu sin comprobar y con Robocopy, anotando en qué GB baja cada una. Si las tres bajan cerca del mismo punto, es el disco.
+2. Si solo baja la que comprueba, probar los archivos grandes de a uno.
+3. Repetirla enseguida, sin descanso: si baja mucho antes, es la caché o el calor.
+
 ### 5. La ventana
 
 - Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.

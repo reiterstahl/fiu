@@ -17,6 +17,7 @@
 use super::progress::Follow;
 use super::{Doing, Leftover, Outcome, Rejection, Report, Request, Stage, Verify};
 use crate::checkpoint::Step;
+use crate::cloud;
 use crate::journal::Journal;
 use crate::volume;
 use crate::win32::{self, CopyEvent, Identity, Next};
@@ -160,6 +161,11 @@ pub(super) fn copy_one(
     };
     let size = plan.source.file_size();
     let follow = Mutex::new(request.progress.follow(source_path, size, Doing::Copying));
+    if cloud::is_away(&plan.source.metadata)
+        && let Err(outcome) = download(request, &plan, &follow)
+    {
+        return Report { outcome, leftover: None };
+    }
     let mut temporary = Temporary::of(&plan, request);
     let result = transfer(request, &plan, &mut temporary, &follow);
     let mut follow = lock(&follow);
@@ -175,6 +181,17 @@ pub(super) fn copy_one(
         }
         Err(outcome) => Report { outcome, leftover: temporary.discard() },
     }
+}
+
+/// Before anything is created at the destination, so that there is nothing to clean if it fails.
+fn download(request: &Request, plan: &Plan, follow: &Mutex<Follow>) -> Result<(), Outcome> {
+    lock(follow).now(Doing::Downloading);
+    let is_here = cloud::bring(&plan.source.file, &|| !request.cancelled());
+    if !is_here.map_err(failed(Stage::Downloading, plan.source_path))? {
+        return Err(Outcome::Cancelled);
+    }
+    lock(follow).now(Doing::Copying);
+    Ok(())
 }
 
 /// What an earlier run left there is not there anymore.

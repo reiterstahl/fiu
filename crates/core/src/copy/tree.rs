@@ -69,6 +69,9 @@ pub fn copy(request: &Request) -> Summary {
     } else {
         if let Ok(found) = fs::metadata(request.source) {
             request.progress.found(found.len());
+            if cloud::is_away(&found) {
+                request.progress.away(found.len());
+            }
         }
         request.progress.all_found();
         let report = match file::locate(request) {
@@ -237,6 +240,8 @@ struct Job {
     folder: Arc<Folder>,
     name: OsString,
     size: u64,
+    /// It is only in the cloud.
+    is_away: bool,
 }
 
 /// How many big files at once. More are not faster, and they would all be halfway if the power went
@@ -251,6 +256,15 @@ struct Turns {
 }
 
 struct Turn<'a>(&'a Turns);
+
+/// Something in the cloud that is not going to be waited for anymore, once this goes away.
+struct Away<'a>(&'a Progress, u64);
+
+impl Drop for Away<'_> {
+    fn drop(&mut self) {
+        self.0.not_away(self.1);
+    }
+}
 
 impl Turns {
     fn take(&self) -> Turn<'_> {
@@ -302,6 +316,7 @@ fn work(
     loop {
         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = job else { return };
+        let _away = job.is_away.then(|| Away(request.progress, job.size));
         // After cancelling, the queue still has to be emptied: the walker may be waiting for room.
         if !record.is_over() {
             let relative = job.folder.relative.join(&job.name);
@@ -525,9 +540,13 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
                 enter(child, None, &mut open);
             }
         } else {
-            request.progress.found(found.len());
+            let (size, is_away) = (found.len(), cloud::is_away(&found));
+            request.progress.found(size);
+            if is_away {
+                request.progress.away(size);
+            }
             // It only fails if every worker died, and then the panic is on its way.
-            if jobs.send(Job { folder: Arc::clone(folder), name, size: found.len() }).is_err() {
+            if jobs.send(Job { folder: Arc::clone(folder), name, size, is_away }).is_err() {
                 break;
             }
         }

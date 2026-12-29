@@ -80,6 +80,7 @@ phrases! {
     none_yet: "Todavía ninguno", "None yet";
     active_waiting: "En espera", "Waiting";
     active_recovering: "Comprobando lo que ya había", "Checking what was there";
+    active_downloading: "Descargando de la nube", "Downloading from the cloud";
     active_copying: "Copiando", "Copying";
     active_checking: "Comprobando", "Checking";
     active_halfway: "Por la mitad", "Halfway";
@@ -375,6 +376,10 @@ pub mod trouble {
             Stage::CheckingDestination => {
                 say("no se pudo usar el destino", "the destination could not be used")
             }
+            Stage::Downloading => say(
+                "está solo en la nube y no se pudo descargar",
+                "it is only in the cloud, and it could not be downloaded",
+            ),
             Stage::Copying => say("falló la copia", "copying failed"),
             Stage::Flushing => {
                 say("no se pudo guardar en el disco", "it could not be saved to the drive")
@@ -399,6 +404,10 @@ pub mod trouble {
             Trouble::Exists => say("ya existe", "it already exists").into(),
             Trouble::Unsuitable(reason) => rejection(*reason).into(),
             // Windows explains its own errors in the language of the person.
+            Trouble::Failed { stage: Stage::Downloading, error } => {
+                let why = known(error).map_or_else(|| system(error), Into::into);
+                format!("{}: {why}", stage(Stage::Downloading))
+            }
             Trouble::Failed { stage, error } => match known(error) {
                 Some(reason) => reason.into(),
                 None => format!("{}. {}", self::stage(*stage), system(error)),

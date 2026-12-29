@@ -488,8 +488,10 @@ fn going(app: &App, b: &mut Builder) {
     } else {
         app.pace.seconds_for(all - done).map(words::left).unwrap_or_default()
     };
-    let recovering =
-        !numbers.active.is_empty() && numbers.active.iter().all(|it| it.doing == Doing::Recovering);
+    let all_are = |doing| {
+        let mut busy = numbers.active.iter().filter(|it| it.doing != Doing::Waiting).peekable();
+        busy.peek().is_some() && busy.all(|it| it.doing == doing)
+    };
     let (below, right, right_below) =
         if numbers.leaving && !sight.stopping && !waiting && !sight.paused {
             let gone = words::part_files(numbers.removed_files, numbers.found_files);
@@ -503,7 +505,10 @@ fn going(app: &App, b: &mut Builder) {
             (words::safe_so_far().into(), words::paused().into(), String::new())
         } else if sight.phase == Phase::Starting {
             (words::getting_ready().into(), String::new(), String::new())
-        } else if recovering {
+        } else if all_are(Doing::Downloading) {
+            let left = words::left_to_download(numbers.away_bytes);
+            (name.into_owned(), words::active_downloading().into(), left)
+        } else if all_are(Doing::Recovering) {
             (name.into_owned(), words::active_recovering().into(), String::new())
         } else {
             (name.into_owned(), speed, left)
@@ -827,6 +832,7 @@ fn active(b: &mut Builder, y: f32, file: &Active, alive: bool) {
     let doing = match file.doing {
         _ if !alive && file.copied < file.size => words::active_halfway(),
         Doing::Waiting => words::active_waiting(),
+        Doing::Downloading => words::active_downloading(),
         Doing::Recovering => words::active_recovering(),
         Doing::Copying => words::active_copying(),
         Doing::Checking => words::active_checking(),

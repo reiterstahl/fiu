@@ -96,6 +96,8 @@ pub enum Stage {
     Listing,
     OpeningSource,
     CheckingDestination,
+    /// The source is only in the cloud.
+    Downloading,
     Copying,
     Flushing,
     Comparing,
@@ -113,6 +115,7 @@ impl fmt::Display for Stage {
             Self::Listing => "listing the folder",
             Self::OpeningSource => "opening the source",
             Self::CheckingDestination => "checking the destination",
+            Self::Downloading => "downloading it from the cloud",
             Self::Copying => "copying",
             Self::Flushing => "sending it to the drive",
             Self::Comparing => "comparing the copy with the source",
