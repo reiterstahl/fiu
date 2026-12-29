@@ -1,0 +1,366 @@
+//! Everything the window says, in Spanish and in English, and how it writes numbers.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static SPANISH: AtomicBool = AtomicBool::new(true);
+
+pub fn speak_spanish(yes: bool) {
+    SPANISH.store(yes, Ordering::Relaxed);
+}
+
+fn is_spanish() -> bool {
+    SPANISH.load(Ordering::Relaxed)
+}
+
+fn say<T>(spanish: T, english: T) -> T {
+    if is_spanish() { spanish } else { english }
+}
+
+macro_rules! phrases {
+    ($($name:ident: $spanish:literal, $english:literal;)*) => {
+        $(pub fn $name() -> &'static str { say($spanish, $english) })*
+    };
+}
+
+phrases! {
+    drop_here: "Arrastrá archivos o carpetas hasta acá", "Drag files or folders here";
+    or_paste: "O copialos en el Explorador y pegalos con Ctrl+V", "Or copy them in Explorer and paste them with Ctrl+V";
+    where_to: "¿Dónde dejo la copia?", "Where should the copy go?";
+    copy_here: "Copiar acá", "Copy here";
+    left_halfway: "Quedó una copia por la mitad", "A copy was left halfway";
+    keep_going: "Seguir", "Go on";
+    forget: "Olvidarla", "Forget it";
+    getting_ready: "Preparando la copia", "Getting ready";
+    counting: "Contando archivos", "Counting files";
+    checking_end: "Comprobando el final", "Checking the end";
+    finishing: "Terminando", "Finishing";
+    paused: "En pausa", "Paused";
+    safe_so_far: "Lo que ya llegó está a salvo", "What already arrived is safe";
+    waiting: "Esperando el disco", "Waiting for the drive";
+    plug_it: "Conectá el disco y sigue solo, aunque cambie de letra", "Plug the drive in and it goes on by itself, even with another letter";
+    done: "Listo, y está entero", "Done, and it is all there";
+    done_unchecked: "Listo", "Done";
+    each_checked: "Cada archivo se volvió a leer y es igual al original", "Every file was read back and matches the original";
+    not_checked: "Copiado sin comprobar, como pediste", "Copied without checking, as you asked";
+    stopped: "Copia detenida", "Copy stopped";
+    what_arrived_stays: "Lo que ya llegó, queda", "What already arrived stays";
+    with_problems: "Terminó, con problemas", "Finished, with problems";
+    stop_question: "¿Detener la copia?", "Stop the copy?";
+    stop_detail: "Lo que ya llegó, queda. Podés seguir otro día donde quedó.", "What already arrived stays. You can go on another day from there.";
+    keep_copying: "Seguir copiando", "Keep copying";
+    stop_for_good: "Detener", "Stop";
+    for_later: "Dejar para después", "Leave for later";
+    skip: "Omitir", "Skip";
+    replace: "Reemplazar", "Replace";
+    keep_both: "Conservar los dos", "Keep both";
+    same_for_all: "Igual con los que siguen", "The same for the rest";
+    retry: "Reintentar", "Try again";
+    copy_list: "Copiar la lista", "Copy the list";
+    fine: "Entendido", "Got it";
+    already_running: "Esa copia ya está en marcha en otra ventana.", "That copy is already running in another window.";
+    broke: "Algo falló adentro de Fiu. Lo que ya llegó, queda.", "Something broke inside Fiu. What already arrived stays.";
+    choose_files: "Elegir archivos", "Choose files";
+    choose_folder: "Elegir carpeta", "Choose a folder";
+    verify_menu: "Comprobar las copias", "Check the copies";
+    shutdown: "Fiu está copiando. Si apagás ahora, sigue la próxima vez donde quedó.", "Fiu is copying. If you shut down now, it will go on from there next time.";
+    no_window: "Windows no pudo crear la ventana de Fiu.", "Windows could not create the Fiu window.";
+    minimize: "Minimizar", "Minimize";
+    close: "Cerrar", "Close";
+    menu: "Opciones", "Options";
+    pause: "Pausar", "Pause";
+    stop: "Detener", "Stop";
+    open_folder: "Abrir la carpeta", "Open the folder";
+}
+
+/// `1 234 567`, or with commas in English.
+pub fn count(number: u64) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(say('\u{a0}', ','));
+        }
+        text.push(digit);
+    }
+    text
+}
+
+fn decimal(number: f64, places: usize) -> String {
+    let text = format!("{number:.places$}");
+    if is_spanish() { text.replace('.', ",") } else { text }
+}
+
+const UNITS: [(f64, &str); 5] = [(1e12, "TB"), (1e9, "GB"), (1e6, "MB"), (1e3, "KB"), (1.0, "B")];
+
+fn unit(bytes: u64) -> (f64, &'static str) {
+    *UNITS.iter().find(|(size, _)| bytes as f64 >= *size).unwrap_or(&UNITS[4])
+}
+
+fn in_unit(bytes: u64, (size, _): (f64, &str)) -> String {
+    let number = bytes as f64 / size;
+    decimal(number, usize::from(size > 1e6 && number < 100.0))
+}
+
+pub fn size(bytes: u64) -> String {
+    let unit = unit(bytes);
+    format!("{} {}", in_unit(bytes, unit), unit.1)
+}
+
+/// Both in the unit of the second one: `126 de 300 GB`.
+pub fn size_of(part: u64, whole: u64) -> String {
+    let unit = unit(whole);
+    format!("{} {} {} {}", in_unit(part, unit), say("de", "of"), in_unit(whole, unit), unit.1)
+}
+
+pub fn speed(bytes_per_second: f64) -> String {
+    format!("{}/s", size(bytes_per_second.max(0.0) as u64))
+}
+
+pub fn files(done: u64, found: u64) -> String {
+    let noun = if found == 1 { say("archivo", "file") } else { say("archivos", "files") };
+    format!("{} {} {} {noun}", count(done), say("de", "of"), count(found))
+}
+
+pub fn left(seconds: f64) -> String {
+    let seconds = seconds.round().max(1.0) as u64;
+    let (number, unit) = match seconds {
+        0..90 => (seconds, "s"),
+        90..5400 => ((seconds + 30) / 60, "min"),
+        _ => ((seconds + 1800) / 3600, "h"),
+    };
+    match (is_spanish(), number) {
+        (true, 1) => format!("Queda 1 {unit}"),
+        (true, _) => format!("Quedan {number} {unit}"),
+        (false, _) => format!("{number} {unit} left"),
+    }
+}
+
+/// How a selection is called: by its name, or by how many there are.
+pub fn items(count: usize, from: &str) -> String {
+    match (is_spanish(), from.is_empty()) {
+        (true, true) => format!("{count} elementos"),
+        (true, false) => format!("{count} elementos de {from}"),
+        (false, true) => format!("{count} items"),
+        (false, false) => format!("{count} items from {from}"),
+    }
+}
+
+pub fn queued(count: usize) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "Después sigue 1 copia más".into(),
+        (true, _) => format!("Después siguen {count} copias más"),
+        (false, 1) => "1 more copy after this one".into(),
+        (false, _) => format!("{count} more copies after this one"),
+    }
+}
+
+pub fn exists(name: &str) -> String {
+    say(format!("«{name}» ya existe"), format!("“{name}” already exists"))
+}
+
+pub fn sides(arriving: &str, there: &str) -> String {
+    say(
+        format!("Llega: {arriving}. Ya está: {there}."),
+        format!("Arriving: {arriving}. Already there: {there}."),
+    )
+}
+
+/// Files that the person chose not to copy.
+pub fn skipped(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 archivo quedó como estaba, como pediste".into(),
+        (true, _) => format!("{} archivos quedaron como estaban, como pediste", self::count(count)),
+        (false, 1) => "1 file was left as it was, as you asked".into(),
+        (false, _) => format!("{} files were left as they were, as you asked", self::count(count)),
+    }
+}
+
+pub fn problems(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 archivo no se copió".into(),
+        (true, _) => format!("{} archivos no se copiaron", self::count(count)),
+        (false, 1) => "1 file was not copied".into(),
+        (false, _) => format!("{} files were not copied", self::count(count)),
+    }
+}
+
+pub fn and_more(count: u64) -> String {
+    say(format!("Y {} más", self::count(count)), format!("And {} more", self::count(count)))
+}
+
+pub fn drive(letter: &str) -> String {
+    say(format!("Disco {letter}"), format!("Drive {letter}"))
+}
+
+pub fn about() -> String {
+    format!("Fiu {}", env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(windows)]
+pub mod trouble {
+    //! Why something was not copied.
+
+    use super::say;
+    use fiu_core::copy::{Rejection, Stage, Trouble};
+
+    pub fn rejection(reason: Rejection) -> &'static str {
+        match reason {
+            Rejection::SourceMissing => say("ya no está ahí", "it is not there anymore"),
+            Rejection::SourceIsLink => say(
+                "es un enlace, y Fiu no los sigue",
+                "it is a link, and Fiu does not follow them",
+            ),
+            Rejection::DestinationIsFolder => {
+                say("ya hay una carpeta con ese nombre", "there is a folder with that name")
+            }
+            Rejection::DestinationIsFile => {
+                say("ya hay un archivo con ese nombre", "there is a file with that name")
+            }
+            Rejection::DestinationIsLink => say(
+                "ahí hay un enlace, y Fiu no los sigue",
+                "there is a link there, and Fiu does not follow them",
+            ),
+            Rejection::Overlap => say(
+                "es el mismo lugar, o quedaría dentro de sí misma",
+                "it is the same place, or it would end up inside itself",
+            ),
+            Rejection::SameFile => say("es el mismo archivo", "it is the same file"),
+            Rejection::BadName => say("ese nombre no es válido", "that name is not valid"),
+            Rejection::TooBigForDrive => say(
+                "el disco usa FAT32, que no admite archivos de 4 GB o más",
+                "the drive uses FAT32, which does not hold files of 4 GB or more",
+            ),
+        }
+    }
+
+    pub fn stage(stage: Stage) -> &'static str {
+        match stage {
+            Stage::Listing => say("no se pudo leer la carpeta", "the folder could not be read"),
+            Stage::OpeningSource => say("no se pudo abrir", "it could not be opened"),
+            Stage::CheckingDestination => {
+                say("no se pudo usar el destino", "the destination could not be used")
+            }
+            Stage::Copying => say("falló la copia", "copying failed"),
+            Stage::Flushing => {
+                say("no se pudo guardar en el disco", "it could not be saved to the drive")
+            }
+            Stage::Comparing => say("falló la comprobación", "checking failed"),
+            Stage::Publishing => {
+                say("no se le pudo dar su nombre", "it could not be given its name")
+            }
+            Stage::FinishingFolder => {
+                say("no se pudieron poner las fechas", "the dates could not be set")
+            }
+        }
+    }
+
+    pub fn why(trouble: &Trouble) -> String {
+        match trouble {
+            Trouble::Exists => say("ya existe", "it already exists").into(),
+            Trouble::Unsuitable(reason) => rejection(*reason).into(),
+            // Windows explains its own errors in the language of the person.
+            Trouble::Failed { stage, error } => match known(error) {
+                Some(reason) => reason.into(),
+                None => format!("{}. {}", self::stage(*stage), system(error)),
+            },
+            Trouble::Leftover(error) => format!(
+                "{}. {}",
+                say("quedó un temporal sin borrar", "a temporary file could not be deleted"),
+                system(error)
+            ),
+        }
+    }
+
+    /// The usual reasons, in a few words.
+    fn known(error: &std::io::Error) -> Option<&'static str> {
+        const ACCESS_DENIED: i32 = 5;
+        const SHARING_VIOLATION: i32 = 32;
+        const LOCK_VIOLATION: i32 = 33;
+        const HANDLE_DISK_FULL: i32 = 39;
+        const DISK_FULL: i32 = 112;
+        Some(match error.raw_os_error()? {
+            SHARING_VIOLATION | LOCK_VIOLATION => {
+                say("otro programa lo está usando", "another program is using it")
+            }
+            ACCESS_DENIED => say("no tenés permiso", "you do not have permission"),
+            DISK_FULL | HANDLE_DISK_FULL => {
+                say("no queda espacio en el disco", "there is no space left on the drive")
+            }
+            _ => return None,
+        })
+    }
+
+    /// A date and a time, as this person writes them.
+    pub fn moment(time: std::time::SystemTime) -> Option<String> {
+        use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+        use windows::Win32::Globalization::{
+            DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
+        };
+        use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+        use windows::core::PCWSTR;
+        /// From 1601 to 1970.
+        const BEFORE: u64 = 11_644_473_600;
+        let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let ticks = (since.as_secs() + BEFORE) * 10_000_000;
+        let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        let (mut date, mut hour) = ([0_u16; 80], [0_u16; 80]);
+        // SAFETY: every pointer is to a value that lives through the call, and the slices know
+        // their length.
+        let lengths = unsafe {
+            FileTimeToSystemTime(&file, &mut utc).ok()?;
+            SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+            let none = PCWSTR::null();
+            [
+                GetDateFormatEx(none, DATE_SHORTDATE, Some(&local), none, Some(&mut date), none),
+                GetTimeFormatEx(none, TIME_NOSECONDS, Some(&local), none, Some(&mut hour)),
+            ]
+        };
+        let text = |wide: &[u16], length: i32| {
+            String::from_utf16_lossy(&wide[..(length.max(1) - 1) as usize])
+        };
+        Some(format!("{} {}", text(&date, lengths[0]), text(&hour, lengths[1])))
+    }
+
+    /// Without the number that the standard library adds at the end.
+    pub fn system(error: &std::io::Error) -> String {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            return say(
+                "La copia no es igual al original.",
+                "The copy does not match the original.",
+            )
+            .into();
+        }
+        let text = error.to_string();
+        text.split(" (os error").next().unwrap_or(&text).to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All in one test: the language is the same for the whole program.
+    #[test]
+    fn numbers_read_well_in_both_languages() {
+        speak_spanish(true);
+        assert_eq!(count(1_234_567), "1\u{a0}234\u{a0}567");
+        assert_eq!(size(38_200_000_000), "38,2 GB");
+        assert_eq!(size(300_000_000_000), "300 GB");
+        assert_eq!(size(512), "512 B");
+        assert_eq!(size_of(126_000_000_000, 300_000_000_000), "126 de 300 GB");
+        assert_eq!(size_of(0, 0), "0 de 0 B");
+        assert_eq!(speed(1.8e9), "1,8 GB/s");
+        assert_eq!(files(1, 1), "1 de 1 archivo");
+        assert_eq!(
+            (left(0.2), left(89.0), left(90.0)),
+            ("Queda 1 s".into(), "Quedan 89 s".into(), "Quedan 2 min".into())
+        );
+        assert_eq!(left(7200.0), "Quedan 2 h");
+        speak_spanish(false);
+        assert_eq!(count(1_234_567), "1,234,567");
+        assert_eq!(size(38_200_000_000), "38.2 GB");
+        assert_eq!(left(1.0), "1 s left");
+        speak_spanish(true);
+    }
+}

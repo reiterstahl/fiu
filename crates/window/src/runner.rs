@@ -1,0 +1,403 @@
+//! Takes one copy from beginning to end in the background. The window looks at it whenever it
+//! likes, and the copy never waits for the window, except to know what to do with a file that
+//! already exists.
+
+use crate::words;
+use fiu_core::awake::Awake;
+use fiu_core::checkpoint::Unattended;
+use fiu_core::control::Control;
+use fiu_core::copy::{
+    Clash, Decision, Judge, Progress, Request, Side, Snapshot, Summary, Verify, copy,
+};
+use fiu_core::journal::Order;
+use fiu_core::operation::{Operation, Ran, Store, Unfinished, Wanted, is_running};
+use fiu_core::volume::{self, Place};
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// How many files at once between two drives that do not mind.
+const MANY: usize = 8;
+
+/// What somebody asked to copy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wish {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    /// Only these, out of what is inside the source.
+    pub only: Option<Vec<OsString>>,
+    pub verify: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Job {
+    New(Wish),
+    Resume(Box<Unfinished>),
+}
+
+impl Job {
+    pub fn route(&self) -> Route {
+        match self {
+            Self::New(wish) => {
+                Route::of(&wish.source, "", &wish.destination, "", wish.only.as_deref())
+            }
+            Self::Resume(old) => Route::of_order(&old.order),
+        }
+    }
+
+    pub fn verifies(&self) -> bool {
+        match self {
+            Self::New(wish) => wish.verify,
+            Self::Resume(old) => old.order.verify == Verify::Blake3,
+        }
+    }
+
+    /// Writes it down for another day.
+    pub fn keep(&self, store: &Store) -> io::Result<()> {
+        match self {
+            Self::New(wish) => begin(store, wish).map(drop),
+            Self::Resume(_) => Ok(()),
+        }
+    }
+}
+
+/// Where it comes from and where it goes, as a person would say it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Route {
+    pub from: String,
+    pub to: String,
+    /// The folder that receives it.
+    pub folder: PathBuf,
+}
+
+impl Route {
+    fn of_order(order: &Order) -> Self {
+        let (from, to) = (&order.source, &order.destination);
+        let [from_label, to_label] = [from, to].map(|place| place.label.to_string_lossy());
+        Self::of(&from.shown, &from_label, &to.shown, &to_label, order.only.as_deref())
+    }
+
+    fn of(
+        source: &Path,
+        from_label: &str,
+        destination: &Path,
+        to_label: &str,
+        only: Option<&[OsString]>,
+    ) -> Self {
+        let from = name(source, from_label);
+        let (from, folder) = match only {
+            Some([name]) => (name.to_string_lossy().into_owned(), destination),
+            Some(only) => (words::items(only.len(), &from), destination),
+            None => (from, destination.parent().unwrap_or(destination)),
+        };
+        Self { from, to: name(folder, to_label), folder: folder.to_owned() }
+    }
+}
+
+/// `Videos`, `Backup (E:)` or `E:`.
+fn name(path: &Path, label: &str) -> String {
+    match path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => {
+            let drive = path.to_string_lossy();
+            let drive = drive.trim_end_matches('\\');
+            if label.is_empty() { drive.to_owned() } else { format!("{label} ({drive})") }
+        }
+    }
+}
+
+/// A file that arrives where there is another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub name: String,
+    pub arriving: String,
+    pub there: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Starting,
+    Copying,
+    /// A drive is not here.
+    Waiting,
+}
+
+#[derive(Debug)]
+pub struct End {
+    /// `None` if it could not even begin.
+    pub summary: Option<Summary>,
+    /// Why it could not begin, or why it cannot be picked up later.
+    pub trouble: Option<String>,
+    /// It can be picked up later.
+    pub later: Option<Unfinished>,
+    /// How far it got.
+    pub last: Snapshot,
+}
+
+struct Inside {
+    phase: Phase,
+    route: Route,
+    verifies: bool,
+    progress: Arc<Progress>,
+    question: Option<Question>,
+    answer: Option<Option<Decision>>,
+    /// What to do with all the others that already exist.
+    always: Option<Decision>,
+    forget: bool,
+    end: Option<End>,
+}
+
+pub struct Running {
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    control: Control,
+    inside: Mutex<Inside>,
+    answered: Condvar,
+}
+
+/// What the window needs to know at one moment.
+pub struct Sight {
+    pub phase: Phase,
+    pub route: Route,
+    pub verifies: bool,
+    pub paused: bool,
+    pub stopping: bool,
+    pub now: Snapshot,
+    pub question: Option<Question>,
+}
+
+impl Running {
+    pub fn start(job: Job, store: Option<Store>) -> Self {
+        let shared = Arc::new(Shared {
+            control: Control::new(),
+            inside: Mutex::new(Inside {
+                phase: Phase::Starting,
+                route: job.route(),
+                verifies: job.verifies(),
+                progress: Arc::default(),
+                question: None,
+                answer: None,
+                always: None,
+                forget: false,
+                end: None,
+            }),
+            answered: Condvar::new(),
+        });
+        let worker = shared.clone();
+        let thread = thread::spawn(move || {
+            let end = worker.work(job, store.as_ref());
+            worker.inside().end = Some(end);
+        });
+        Self { shared, thread: Some(thread) }
+    }
+
+    pub fn look(&self) -> Sight {
+        let control = &self.shared.control;
+        let inside = self.shared.inside();
+        Sight {
+            phase: inside.phase,
+            route: inside.route.clone(),
+            verifies: inside.verifies,
+            paused: control.is_paused(),
+            stopping: control.is_cancelled(),
+            now: inside.progress.look(),
+            question: inside.question.clone(),
+        }
+    }
+
+    pub fn pause(&self) {
+        self.shared.control.pause();
+    }
+
+    pub fn go_on(&self) {
+        self.shared.control.go_on();
+    }
+
+    /// Ends as soon as it can. What arrived stays, and the rest is kept for later or forgotten.
+    pub fn stop(&self, forget: bool) {
+        self.shared.inside().forget |= forget;
+        self.shared.control.cancel();
+        self.shared.answered.notify_all();
+    }
+
+    pub fn answer(&self, decision: Decision, always: bool) {
+        let mut inside = self.shared.inside();
+        if inside.question.is_some() {
+            inside.answer = Some(Some(decision));
+            inside.always = always.then_some(decision);
+            self.shared.answered.notify_all();
+        }
+    }
+
+    /// The result, only once.
+    pub fn take_end(&mut self) -> Option<End> {
+        if let Some(end) = self.shared.inside().end.take() {
+            return Some(end);
+        }
+        // It must always leave a result. If it broke, the window cannot wait for it forever.
+        if !self.thread.as_ref()?.is_finished() {
+            return None;
+        }
+        self.thread.take()?.join().err().map(|_| End {
+            summary: None,
+            trouble: Some(words::broke().into()),
+            later: None,
+            last: Snapshot::default(),
+        })
+    }
+}
+
+fn begin(store: &Store, wish: &Wish) -> io::Result<Operation> {
+    let nimble = |path: &Path| {
+        Place::of(path).ok().and_then(|place| place.find()).is_some_and(|it| volume::is_nimble(&it))
+    };
+    let many = nimble(&wish.source) && nimble(&wish.destination);
+    store.begin(&Wanted {
+        source: &wish.source,
+        destination: &wish.destination,
+        only: wish.only.clone(),
+        verify: if wish.verify { Verify::Blake3 } else { Verify::None },
+        jobs: if many { MANY } else { 1 },
+    })
+}
+
+impl Shared {
+    fn inside(&self) -> MutexGuard<'_, Inside> {
+        self.inside.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn work(&self, job: Job, store: Option<&Store>) -> End {
+        let missing = || io::Error::other("there is no folder for this person's data");
+        let begun = match (&job, store) {
+            (_, None) => Err(missing()),
+            (Job::New(wish), Some(store)) => begin(store, wish),
+            (Job::Resume(old), Some(store)) => store.resume(old.id),
+        };
+        match (begun, store, job) {
+            (Ok(operation), Some(store), _) => self.finish(operation, store),
+            (Err(error), _, _) if is_running(&error) => self.failed(words::already_running()),
+            // Without a journal it can be copied all the same. If the paths are wrong, the engine
+            // explains it better.
+            (Err(_), _, Job::New(wish)) => self.without_journal(&wish),
+            (Err(error), _, _) => self.failed(&words::trouble::system(&error)),
+            (Ok(_), None, _) => self.failed(words::broke()),
+        }
+    }
+
+    fn failed(&self, why: &str) -> End {
+        End { summary: None, trouble: Some(why.into()), later: None, last: self.last() }
+    }
+
+    fn last(&self) -> Snapshot {
+        self.inside().progress.look()
+    }
+
+    fn without_journal(&self, wish: &Wish) -> End {
+        let _awake = Awake::new();
+        let progress = self.inside().progress.clone();
+        self.inside().phase = Phase::Copying;
+        let summary = copy(&Request {
+            verify: if wish.verify { Verify::Blake3 } else { Verify::None },
+            only: wish.only.as_deref(),
+            judge: Some(self),
+            ..Request::new(&wish.source, &wish.destination, &self.control, &progress)
+        });
+        End { summary: Some(summary), trouble: None, later: None, last: progress.look() }
+    }
+
+    /// Runs it to the end. If a drive goes away, it waits for that same drive.
+    fn finish(&self, operation: Operation, store: &Store) -> End {
+        let old = Unfinished { id: operation.id(), order: operation.order().clone() };
+        self.inside().route = Route::of_order(&old.order);
+        let mut operation = Some(operation);
+        let mut end =
+            End { summary: None, trouble: None, later: Some(old.clone()), last: self.last() };
+        while let Some(now) = operation.take() {
+            let progress = Arc::<Progress>::default();
+            {
+                let mut inside = self.inside();
+                inside.progress = progress.clone();
+                inside.phase = Phase::Copying;
+            }
+            let side = match now.run(&self.control, &progress, Some(self), &Unattended) {
+                Ran::Finished(summary) => {
+                    return End {
+                        summary: Some(summary),
+                        trouble: None,
+                        later: None,
+                        last: progress.look(),
+                    };
+                }
+                Ran::Halfway(summary, trouble) => {
+                    let lost = summary.lost;
+                    end.last = progress.look();
+                    end.summary = Some(summary);
+                    end.trouble = trouble.map(|error| words::trouble::system(&error));
+                    match lost {
+                        Some(side) if !self.control.is_cancelled() => side,
+                        _ => break,
+                    }
+                }
+                Ran::Missing(side) => side,
+            };
+            self.inside().phase = Phase::Waiting;
+            let place =
+                if side == Side::Source { &old.order.source } else { &old.order.destination };
+            while place.find().is_none() && !self.control.is_cancelled() {
+                thread::sleep(Duration::from_millis(500));
+            }
+            if self.control.may_go_on() {
+                match store.resume(old.id) {
+                    Ok(again) => operation = Some(again),
+                    Err(error) => end.trouble = Some(words::trouble::system(&error)),
+                }
+            }
+        }
+        if self.inside().forget && store.forget(old.id).is_ok() {
+            end.later = None;
+        }
+        end
+    }
+}
+
+impl Judge for Shared {
+    fn decide(&self, clash: &Clash) -> Option<Decision> {
+        let mut inside = self.inside();
+        if let Some(decision) = inside.always {
+            return Some(decision);
+        }
+        let side = |found: &std::fs::Metadata| {
+            let when = found.modified().ok().and_then(words::trouble::moment);
+            let size = words::size(found.len());
+            when.map_or(size.clone(), |when| format!("{size}, {when}"))
+        };
+        inside.answer = None;
+        inside.question = Some(Question {
+            name: clash.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            arriving: side(clash.arriving),
+            there: side(clash.there),
+        });
+        // `stop` does not hold the lock while it notifies, so it could go by unnoticed.
+        let answer = loop {
+            if self.control.is_cancelled() {
+                break None;
+            }
+            if let Some(answer) = inside.answer.take() {
+                break answer;
+            }
+            inside = self
+                .answered
+                .wait_timeout(inside, Duration::from_millis(500))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        };
+        inside.question = None;
+        answer
+    }
+}

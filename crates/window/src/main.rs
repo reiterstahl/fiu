@@ -1,0 +1,28 @@
+//! The window of Fiu.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod canvas;
+#[cfg(windows)]
+mod pace;
+#[cfg(windows)]
+mod paint;
+#[cfg(windows)]
+mod runner;
+#[cfg(windows)]
+mod system;
+#[cfg(windows)]
+mod view;
+#[cfg(windows)]
+mod window;
+#[cfg(windows)]
+mod words;
+
+fn main() {
+    #[cfg(windows)]
+    if let Err(error) = window::run() {
+        window::complain(&error);
+    }
+}
