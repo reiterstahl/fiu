@@ -29,7 +29,10 @@ impl Share {
     }
 
     pub fn open(&self) -> io::Result<()> {
-        net(&[&format!("{}={}", self.name, self.folder.display()), "/grant:everyone,full"])
+        // Only for whoever runs this. Besides, "everyone" has another name in each language.
+        let person = std::env::var("USERNAME").map_err(io::Error::other)?;
+        let folder = format!("{}={}", self.name, self.folder.display());
+        net(&[&folder, &format!("/grant:{person},full")])
     }
 
     /// Like a server that goes away: whoever had files open loses them.

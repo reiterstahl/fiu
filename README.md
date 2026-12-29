@@ -15,7 +15,7 @@ Sibling of **[Zas](https://github.com/reiterstahl/zas)**, the image viewer, and 
 
 </div>
 
-> **There is no program to download yet.** Fiu is being designed. This page describes what it has to do, and the [plan](docs/plan.md) (in Spanish) says in what order.
+> **There is no public version yet.** Fiu already copies, with a window, and is being tried. This page tells what it has to do, and the [plan](docs/plan.md) (in Spanish) says in what order.
 
 ## The goal
 
@@ -49,7 +49,9 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Phase 3 is done: the command line copies files and folders, checks them on the drive and picks up what was left halfway.** USB drives and the network come next.
+**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, queue other copies and decide what to do with what already exists. It still has to be tried with USB drives, on the network and every day.
+
+It works from the command line too:
 
 ```powershell
 fiu copy D:\Videos\trip.mov E:\Backup\trip.mov
@@ -58,7 +60,7 @@ fiu copy D:\Photos E:\Photos --jobs 4
 
 Before giving a copy its final name, Fiu sends it to the drive, reads it back from there and compares it with the original. That takes time, above all with thousands of small files. `--verify none` skips it.
 
-If the copy is cut short, `fiu resume` goes on with it, even if the drive comes back with another letter. A big file that was halfway starts again.
+If the copy is cut short, `fiu resume` goes on with it, even if the drive comes back with another letter. The window offers it by itself. A big file that was halfway starts again.
 
 ## Technology
 
@@ -66,6 +68,7 @@ If the copy is cut short, `fiu resume` goes on with it, even if the drive comes 
 |---|---|
 | [Rust](https://www.rust-lang.org) | The whole program, compiled to native code with no runtime or UI framework |
 | Win32 `CopyFile2` | The first copy engine, with progress and cancellation |
+| Win32 and GDI | The window, drawn by Fiu |
 | [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Checking that the copy matches the original |
 
 ## Project layout
@@ -74,8 +77,10 @@ If the copy is cut short, `fiu resume` goes on with it, even if the drive comes 
 |---|---|
 | `crates/core` | The copy engine |
 | `crates/fiu` | The command line |
+| `crates/window` | The window |
 | `crates/lab` | The test bench: faults on demand and virtual disks. Never shipped |
-| `arte` | Logo and animation |
+| `installer` | The installer |
+| `arte` | Logo, animation and icon |
 | `tools` | Check scripts |
 | `docs` | In Spanish: the [plan](docs/plan.md) and the [original brief](docs/prompt-semilla.md) |
 
@@ -87,6 +92,12 @@ To check the code you only need Linux and Docker:
 
 ```bash
 tools/check.sh   # format, lints for Windows and the tests that don't need it
+```
+
+The installer, with whatever is built:
+
+```bash
+tools/installer.sh folder-with-the-programs
 ```
 
 The tests that count run on real Windows. These create virtual disks, fill them, unplug them and delete them. They need a console opened as administrator:
@@ -103,9 +114,9 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Verification that reads from the drive, not from memory
 - [x] Resume after an interruption
 - [ ] USB drives and network, and a comparison with other copiers
-- [ ] The window: drag, watch, pause
+- [x] The window: drag, watch, pause
 - [ ] Move
-- [ ] Explorer integration, installer and first public version
+- [ ] Explorer integration and first public version
 
 ## License
 

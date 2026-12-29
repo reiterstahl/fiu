@@ -45,8 +45,17 @@ jobs:
           & $fiu resume
           if ($LASTEXITCODE) { throw "resume returned $LASTEXITCODE" }
           (Get-FileHash $fiu).Hash
+      - name: Installer
+        shell: bash
+        run: |
+          choco install nsis -y --no-progress >/dev/null
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          mkdir -p dist
+          "/c/Program Files (x86)/NSIS/makensis.exe" -INPUTCHARSET UTF8 -V2 -WX \
+            -DVERSION="$version" '-DFROM=..\target\release' installer/fiu.nsi
+          sha256sum dist/*.exe
       - uses: actions/upload-artifact@v4
         with:
           name: fiu
-          path: target/release/fiu.exe
+          path: dist/*.exe
           retention-days: 7

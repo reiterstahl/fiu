@@ -14,9 +14,12 @@ pub use report::{
 pub use tree::{QUEUE, copy};
 
 use crate::checkpoint::Checkpoint;
+use crate::checkpoint::Unattended;
+use crate::control::Control;
 use crate::journal::Journal;
+use std::ffi::OsString;
+use std::fs::Metadata;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
@@ -32,19 +35,70 @@ pub struct Request<'a> {
     /// The exact final path, not the folder to put it in. Missing folders are created.
     pub destination: &'a Path,
     pub verify: Verify,
+    /// Only these, out of everything that is directly inside the source, which is a folder. The
+    /// destination is then the folder that receives them.
+    pub only: Option<&'a [OsString]>,
     /// How many files at once, when copying a folder.
     pub jobs: usize,
-    /// Set it to true, from any thread, to stop.
-    pub cancel: &'a AtomicBool,
+    pub control: &'a Control,
     pub progress: &'a Progress,
     /// Where to write down what is done, and where to find what earlier runs did.
     pub journal: Option<&'a Journal>,
+    /// Who decides about what already exists inside a folder. Without anybody, and for a file on its
+    /// own, it stays as it was and is reported.
+    pub judge: Option<&'a dyn Judge>,
     pub checkpoint: &'a dyn Checkpoint,
 }
 
-impl Request<'_> {
+/// Something with the same name is already at the destination.
+pub struct Clash<'a> {
+    /// As the person knows it.
+    pub path: &'a Path,
+    pub arriving: &'a Metadata,
+    pub there: &'a Metadata,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// What is there stays, and nothing arrives.
+    Skip,
+    /// What is there goes away, but only once the new one is complete and checked.
+    Replace,
+    /// The new one gets another name.
+    KeepBoth,
+}
+
+/// Decides about one clash at a time, in a thread of its own: everything else goes on meanwhile.
+pub trait Judge: Sync {
+    /// `None` leaves it for later, and ends the questions.
+    fn decide(&self, clash: &Clash) -> Option<Decision>;
+}
+
+impl<'a> Request<'a> {
+    /// The careful way: everything is verified, one file at a time, and nothing is replaced.
+    pub fn new(
+        source: &'a Path,
+        destination: &'a Path,
+        control: &'a Control,
+        progress: &'a Progress,
+    ) -> Self {
+        Self {
+            source,
+            destination,
+            verify: Verify::Blake3,
+            only: None,
+            jobs: 1,
+            control,
+            progress,
+            journal: None,
+            judge: None,
+            checkpoint: &Unattended,
+        }
+    }
+
+    /// Whether to stop. During a pause it takes as long to answer as the pause lasts.
     fn cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        !self.control.may_go_on()
     }
 
     /// The journal, only if this copy had begun some other time.

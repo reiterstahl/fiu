@@ -2,17 +2,28 @@
 
 use crate::awake::Awake;
 use crate::checkpoint::Checkpoint;
-use crate::copy::{Progress, Request, Side, Summary, Verify, copy, final_name, random};
+use crate::control::Control;
+use crate::copy::{Judge, Progress, Request, Side, Summary, Verify, copy, final_name, random};
 use crate::journal::{self, Journal, Order};
 use crate::volume::Place;
+use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::{env, fs};
 
 /// Where the journals of unfinished copies are kept.
 #[derive(Clone, Debug)]
 pub struct Store(PathBuf);
+
+/// A new copy, as somebody asks for it. The fields are those of [`Request`].
+#[derive(Clone, Debug)]
+pub struct Wanted<'a> {
+    pub source: &'a Path,
+    pub destination: &'a Path,
+    pub only: Option<Vec<OsString>>,
+    pub verify: Verify,
+    pub jobs: usize,
+}
 
 /// A copy that did not get to the end.
 #[derive(Clone, Debug)]
@@ -44,13 +55,8 @@ impl Store {
     }
 
     /// Goes on with the copy between those two places if it was left halfway, or begins a new one.
-    pub fn begin(
-        &self,
-        source: &Path,
-        destination: &Path,
-        verify: Verify,
-        jobs: usize,
-    ) -> io::Result<Operation> {
+    pub fn begin(&self, wanted: &Wanted) -> io::Result<Operation> {
+        let Wanted { source, destination, ref only, verify, jobs } = *wanted;
         // For a file, `folder\` is not a name, and a place would not remember that ending.
         if !fs::symlink_metadata(source).is_ok_and(|found| found.is_dir())
             && final_name(destination).is_err()
@@ -59,7 +65,9 @@ impl Store {
         }
         let (source, destination) = (Place::of(source)?, Place::of(destination)?);
         let same = |old: &Unfinished| {
-            old.order.source.is(&source) && old.order.destination.is(&destination)
+            old.order.source.is(&source)
+                && old.order.destination.is(&destination)
+                && old.order.only == *only
         };
         if let Some(old) = self.unfinished()?.into_iter().find(same) {
             let mut operation = self.resume(old.id)?;
@@ -67,7 +75,14 @@ impl Store {
             return Ok(operation);
         }
         fs::create_dir_all(&self.0)?;
-        let order = Order { source, destination, verify, jobs, started: journal::now() };
+        let order = Order {
+            source,
+            destination,
+            only: only.clone(),
+            verify,
+            jobs,
+            started: journal::now(),
+        };
         Journal::create(&self.0, random(), order).map(Operation)
     }
 
@@ -110,22 +125,27 @@ impl Operation {
     }
 
     /// Copies what is missing. The computer does not go to sleep in the meantime.
-    pub fn run(self, cancel: &AtomicBool, progress: &Progress, checkpoint: &dyn Checkpoint) -> Ran {
-        let Order { source, destination, verify, jobs, .. } = self.0.order();
+    pub fn run(
+        self,
+        control: &Control,
+        progress: &Progress,
+        judge: Option<&dyn Judge>,
+        checkpoint: &dyn Checkpoint,
+    ) -> Ran {
+        let Order { source, destination, only, verify, jobs, .. } = self.0.order();
         let Some(source) = source.find() else { return Ran::Missing(Side::Source) };
         let Some(destination) = destination.find() else {
             return Ran::Missing(Side::Destination);
         };
         let _awake = Awake::new();
         let summary = copy(&Request {
-            source: &source,
-            destination: &destination,
             verify: *verify,
+            only: only.as_deref(),
             jobs: *jobs,
-            cancel,
-            progress,
             journal: Some(&self.0),
+            judge,
             checkpoint,
+            ..Request::new(&source, &destination, control, progress)
         });
         // A rejection may be about a source that is gone, but only if it was there before.
         let later = summary.is_halfway()

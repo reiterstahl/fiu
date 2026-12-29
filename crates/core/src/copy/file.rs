@@ -8,6 +8,10 @@
 //!    final name, which fails if the name is taken. There is no moment in between when somebody
 //!    could swap it.
 //!
+//! Small files take a shorter way. Fiu creates the temporary itself and never lets go of it until it
+//! has its final name. It is also much faster: an antivirus looks at a file every time that somebody
+//! opens it to read it, and here nobody opens it again.
+//!
 //! If anything goes wrong, the temporary is deleted only after confirming that it is ours.
 
 use super::progress::Follow;
@@ -31,7 +35,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES,
 };
 
 /// Every temporary starts with this, so that one left behind by a power cut can be recognised.
@@ -51,7 +56,7 @@ pub fn copy_file(request: &Request) -> Report {
 
 /// The same, once its real paths are known.
 pub(super) fn copy_located(request: &Request, source: &Path, destination: &Path) -> Report {
-    let mut report = copy_one(request, source, destination, Path::new(""), true);
+    let mut report = copy_one(request, source, destination, Path::new(""), true, None);
     let compared = matches!(
         report.outcome,
         Outcome::Published { compared: true, .. } | Outcome::Confirmed { .. }
@@ -122,15 +127,17 @@ pub(super) fn copy_one(
     destination: &Path,
     relative: &Path,
     may_exist: bool,
+    over: Option<&Seen>,
 ) -> Report {
     request.progress.started(source_path);
     if may_exist
+        && over.is_none()
         && let Some(journal) = request.resumed()
         && let Some(outcome) = confirm(request, journal, source_path, destination, relative)
     {
         return Report { outcome, leftover: None };
     }
-    let plan = match plan(source_path, destination, relative, may_exist) {
+    let plan = match plan(source_path, destination, relative, may_exist, over) {
         Ok(plan) => plan,
         Err(outcome) => return Report { outcome, leftover: None },
     };
@@ -232,11 +239,15 @@ fn plan<'a>(
     destination: &'a Path,
     relative: &'a Path,
     may_exist: bool,
+    over: Option<&'a Seen>,
 ) -> Result<Plan<'a>, Outcome> {
-    if may_exist && let Some(outcome) = existing(destination)? {
+    if may_exist
+        && over.is_none()
+        && let Some(outcome) = existing(destination)?
+    {
         return Err(outcome);
     }
-    Ok(Plan { source: Source::open(source_path)?, source_path, destination, relative })
+    Ok(Plan { source: Source::open(source_path)?, source_path, destination, relative, over })
 }
 
 struct Plan<'a> {
@@ -244,6 +255,48 @@ struct Plan<'a> {
     source_path: &'a Path,
     destination: &'a Path,
     relative: &'a Path,
+    /// What somebody agreed to replace.
+    over: Option<&'a Seen>,
+}
+
+/// A file as it was when somebody looked at it.
+pub(super) struct Seen {
+    identity: Identity,
+    pub metadata: Metadata,
+}
+
+impl Seen {
+    /// `None` if there is nothing with that name.
+    pub fn at(path: &Path) -> Result<Option<Self>, Outcome> {
+        let looked = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .and_then(|file| {
+                Ok(Self { identity: win32::identity(&file)?, metadata: file.metadata()? })
+            });
+        match looked {
+            Ok(seen) => Ok(Some(seen)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failed(Stage::CheckingDestination, path)(e)),
+        }
+    }
+
+    fn is_as_it_was(&self, path: &Path) -> bool {
+        matches!(Self::at(path), Ok(Some(now)) if now.identity == self.identity
+            && now.metadata.len() == self.metadata.len()
+            && now.metadata.last_write_time() == self.metadata.last_write_time())
+    }
+
+    pub fn is_link(&self) -> bool {
+        self.metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+}
+
+/// What is arriving, and whether it is the very same file that is already there.
+pub(super) fn look(path: &Path, there: &Seen) -> Result<(Metadata, bool), Outcome> {
+    let source = Source::open(path)?;
+    Ok((source.metadata, source.identity == there.identity))
 }
 
 /// A file that cannot change while this exists.
@@ -300,6 +353,19 @@ fn transfer(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result
     let total = plan.source.metadata.len();
     let verify = request.verify == Verify::Blake3;
     let follow = Mutex::new(request.progress.follow(total));
+    if total <= BLOCK as u64 && win32::is_plain(&plan.source.file, &plan.source.metadata) {
+        transfer_small(request, plan, temporary, &follow)?;
+        let source = &plan.source.metadata;
+        let attributes = Some(win32::plain_attributes(source));
+        return publish(
+            request,
+            plan,
+            temporary,
+            &follow,
+            Some(source.last_write_time()),
+            attributes,
+        );
+    }
     let original = if verify {
         Some(fill_and_hash(request, plan, temporary, &follow)?)
     } else {
@@ -327,20 +393,80 @@ fn transfer(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result
     }
     step(request, Step::Verified, Stage::Comparing, plan)?;
 
-    let publishing = failed(Stage::Publishing, plan.destination);
-    // `CopyFile2` keeps every date but this one. The attribute was only taken away to be able to
-    // send the file to the drive.
-    let created = Some(plan.source.metadata.creation_time());
+    // `CopyFile2` keeps the date and the attributes. The one about reading was only taken away to be
+    // able to send the file to the drive.
     let attributes = read_only.then(|| win32::plain_attributes(&plan.source.metadata));
-    win32::dress(copy, created, None, attributes).map_err(&publishing)?;
-    win32::rename_new(copy, plan.destination).map_err(|e| {
-        if is_taken(&e) {
-            Outcome::Conflict { path: plan.destination.to_owned() }
-        } else {
-            publishing(e)
+    publish(request, plan, temporary, &follow, None, attributes)
+}
+
+/// A file that fits in memory at once, and that is only its content.
+fn transfer_small(
+    request: &Request,
+    plan: &Plan,
+    temporary: &mut Temporary,
+    follow: &Mutex<Follow>,
+) -> Result<(), Outcome> {
+    let total = plan.source.metadata.len() as usize;
+    let verify = request.verify == Verify::Blake3;
+    let mut content = Pages::new(total);
+    read_whole(&plan.source.file, content.bytes(), total)
+        .map_err(failed(Stage::Copying, plan.source_path))?;
+
+    let copying = failed(Stage::Copying, plan.destination);
+    let copy = loop {
+        match temporary.create(if verify { FILE_FLAG_NO_BUFFERING } else { 0 }) {
+            // Somebody has a file with that name. It is not ours: try another name.
+            Err(e) if is_taken(&e) => {
+                *temporary = Temporary::beside(plan.destination, request.journal);
+            }
+            result => break result.map_err(&copying)?,
         }
-    })?;
-    lock(&follow).finish();
+    };
+    step(request, Step::TemporaryCreated, Stage::Copying, plan)?;
+    // Straight to the drive it can only be written in whole pages. What is left over is cut after.
+    let written = if verify { content.bytes().len() } else { total };
+    write_whole(copy, &content.bytes()[..written])
+        .and_then(|()| if written == total { Ok(()) } else { copy.set_len(total as u64) })
+        .map_err(&copying)?;
+    lock(follow).copied(total as u64);
+    step(request, Step::Copied, Stage::Copying, plan)?;
+    if verify {
+        copy.sync_all().map_err(failed(Stage::Flushing, plan.destination))?;
+        let comparing = failed(Stage::Comparing, plan.destination);
+        let mut there = Pages::new(total);
+        read_whole(copy, there.bytes(), total).map_err(&comparing)?;
+        if there.bytes()[..total] != content.bytes()[..total] {
+            return Err(comparing(differs("the copy is not the same as the source".into())));
+        }
+        lock(follow).compared(total as u64);
+    }
+    step(request, Step::Verified, Stage::Comparing, plan)
+}
+
+/// Gives the temporary its final dates, attributes and name.
+fn publish(
+    request: &Request,
+    plan: &Plan,
+    temporary: &Temporary,
+    follow: &Mutex<Follow>,
+    written: Option<u64>,
+    attributes: Option<u32>,
+) -> Result<Outcome, Outcome> {
+    let publishing = failed(Stage::Publishing, plan.destination);
+    let conflict = || Outcome::Conflict { path: plan.destination.to_owned() };
+    let copy = temporary.file.as_ref().ok_or_else(|| publishing(ErrorKind::NotFound.into()))?;
+    let created = Some(plan.source.metadata.creation_time());
+    win32::dress(copy, created, written, attributes).map_err(&publishing)?;
+    match plan.over {
+        None => win32::rename_new(copy, plan.destination),
+        // Somebody agreed to replace what they saw, not what may be there now.
+        Some(seen) if !seen.is_as_it_was(plan.destination) => return Err(conflict()),
+        Some(_) => win32::rename_over(copy, plan.destination),
+    }
+    .map_err(|e| if is_taken(&e) { conflict() } else { publishing(e) })?;
+
+    let (total, verify) = (plan.source.metadata.len(), request.verify == Verify::Blake3);
+    lock(follow).finish();
     request.progress.published(total);
     // The file is already published: whatever the listener says, that is what happened.
     let _ = request.checkpoint.reached(Step::Published, plan.destination);
@@ -364,7 +490,7 @@ fn fill_and_hash(
     follow: &Mutex<Follow>,
 ) -> Result<Hash, Outcome> {
     let total = plan.source.metadata.len();
-    let read = |bytes| lock(follow).compared(bytes);
+    let read = |_| {};
     let at_source = failed(Stage::Comparing, plan.source_path);
     // A thread costs more than reading a small file again from memory.
     if total < WORTH_A_THREAD {
@@ -502,7 +628,8 @@ impl Temporary {
         let (access, flags) = if from_drive {
             (GENERIC_READ | GENERIC_WRITE | DELETE, FILE_FLAG_NO_BUFFERING)
         } else {
-            (GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES, 0)
+            // Without asking to read it, no antivirus makes us wait.
+            (FILE_READ_ATTRIBUTES | DELETE | FILE_WRITE_ATTRIBUTES, 0)
         };
         if from_drive && read_only {
             // Windows does not let anybody send a read-only file to the drive.
@@ -527,6 +654,27 @@ impl Temporary {
             }
         };
         let file = file.map_err(failed(Stage::Comparing, &self.path))?;
+        Ok(self.file.insert(file))
+    }
+
+    /// Creates it empty, and nobody else can write, rename or delete it from the first moment.
+    fn create(&mut self, flags: u32) -> io::Result<&File> {
+        let file = File::options()
+            .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE)
+            // The standard library only checks this one to know that creating makes sense.
+            .write(true)
+            .create_new(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(flags)
+            .open(&self.path)?;
+        match win32::identity(&file) {
+            Ok(identity) => self.identity = Some(identity),
+            Err(error) => {
+                // Nobody would know that it is ours later on.
+                let _ = win32::delete(&file);
+                return Err(error);
+            }
+        }
         Ok(self.file.insert(file))
     }
 
@@ -565,7 +713,49 @@ impl Temporary {
 /// Memory where a drive can write directly: that is what reading without Windows' cache asks for.
 #[derive(Clone)]
 #[repr(align(4096))]
-struct Page(#[expect(dead_code, reason = "read through the slice in `hash`")] [u8; PAGE]);
+struct Page(#[expect(dead_code, reason = "read through the slice in `Pages`")] [u8; PAGE]);
+
+/// Room for so many bytes, rounded up to whole pages.
+struct Pages(Vec<Page>);
+
+impl Pages {
+    fn new(bytes: usize) -> Self {
+        Self(vec![Page([0; PAGE]); bytes.div_ceil(PAGE)])
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: a `Page` is exactly its bytes, with no padding, and they are all initialized. The
+        // slice borrows the pages, so nobody can use them in any other way.
+        unsafe { slice::from_raw_parts_mut(self.0.as_mut_ptr().cast(), self.0.len() * PAGE) }
+    }
+}
+
+/// Reads exactly `size` bytes from the start, into a buffer of whole pages.
+fn read_whole(file: &File, buffer: &mut [u8], size: usize) -> io::Result<()> {
+    let mut place = 0;
+    while place < size {
+        let bytes = file.seek_read(&mut buffer[place..], place as u64)?;
+        // Reading straight from the drive, only the end can stop in the middle of a page.
+        if bytes == 0 || (place + bytes < size && bytes % PAGE != 0) {
+            return Err(differs(format!("it ended after {} bytes", place + bytes)));
+        }
+        place += bytes;
+    }
+    if place == size { Ok(()) } else { Err(differs(format!("it has more than {size} bytes"))) }
+}
+
+fn write_whole(file: &File, mut bytes: &[u8]) -> io::Result<()> {
+    let mut place = 0;
+    while !bytes.is_empty() {
+        let written = file.seek_write(bytes, place)?;
+        if written == 0 {
+            return Err(ErrorKind::WriteZero.into());
+        }
+        place += written as u64;
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
 
 /// Reads the whole file, block by block. Before each one, `ready` waits until it can be read up to
 /// that point, and says whether to go on. `None` if it said no.
@@ -575,12 +765,8 @@ fn hash(
     ready: &dyn Fn(u64) -> bool,
     read: &dyn Fn(u64),
 ) -> io::Result<Option<Hash>> {
-    let block = size.div_ceil(PAGE as u64).min((BLOCK / PAGE) as u64) as usize;
-    let mut pages = vec![Page([0; PAGE]); block];
-    // SAFETY: a `Page` is exactly its bytes, with no padding, and they are all initialized. The slice
-    // borrows `pages`, which is not used in any other way.
-    let buffer =
-        unsafe { slice::from_raw_parts_mut(pages.as_mut_ptr().cast::<u8>(), block * PAGE) };
+    let mut pages = Pages::new(size.min(BLOCK as u64) as usize);
+    let buffer = pages.bytes();
     let mut hasher = Hasher::new();
     let mut place = 0;
     while place < size {

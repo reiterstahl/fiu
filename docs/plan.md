@@ -100,6 +100,19 @@ Falta, y necesita equipos de verdad: medir en la PC de Rolo, probar un USB y una
 
 **Se cierra cuando** se puede usar todos los días en lugar del Explorador para copiar.
 
+Hecho el 29/12/2026, y probado en un Windows 11 virtual:
+
+- **La ventana** ✔ (`fiuw.exe`, 0,8 MB), con todo lo de la lista. También acepta archivos pegados con Ctrl+V y desde «Enviar a». Lo que se suelta mientras copia queda en cola.
+- **Un disco que se va a media copia** ✔. La ventana espera, y sigue sola cuando vuelve.
+- **Cerrar o apagar a media copia** ✔. Pregunta antes de cerrar, frena el apagado mientras copia y ofrece la copia la próxima vez. El aviso de apagado de Windows se simuló: falta apagar un equipo de verdad.
+- **El instalador** ✔, por usuario y sin permisos de administrador.
+- **Archivos chicos tres veces más rápidos** ✔. El antivirus de Windows revisa cada archivo cuando alguien lo abre para leerlo. Fiu ya no suelta los archivos de hasta 1 MiB hasta que tienen su nombre final: de 6,3 a 1,9 ms cada uno.
+- **Cuántos archivos a la vez** ✔. Ocho entre discos que no pierden tiempo saltando de un archivo a otro (SSD internos), y uno en los demás. Los de 16 MiB o más, de a dos: más no fue más rápido, y todos quedarían por la mitad en un corte.
+
+De paso apareció un error, ya corregido: si se iba un disco exFAT de **origen**, Fiu creía que alguien había borrado los archivos y daba la copia por terminada.
+
+Falta: usarla unos días en una PC de verdad.
+
 ### 6. Mover
 
 Es la única función que borra originales, así que llega cuando el motor ya tiene uso real.
@@ -123,6 +136,9 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 - En la red, Windows no permite pedirle al servidor que asegure los nombres de una carpeta. El contenido de cada archivo sí se manda y se vuelve a leer, pero no se puede saber si el servidor contestó desde su memoria.
 - NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian, pero no se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Fiu tiene que informarlo antes de la fase 6, que borra originales.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
+- Al reemplazar en exFAT, un corte de luz en el instante exacto del cambio de nombre puede dejar el disco sin ninguno de los dos nombres. NTFS lleva un registro que lo evita; exFAT, no.
+- Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
+- Un lector de pantalla solo se entera del estado por el título de la ventana. Los botones se usan con el teclado, pero no se anuncian.
 
 ## Dónde este plan se aparta del encargo
 

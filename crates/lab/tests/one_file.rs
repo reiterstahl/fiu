@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 use fiu_core::checkpoint::{Step, Unattended};
+use fiu_core::control::Control;
 use fiu_core::copy::{Outcome, Rejection, Stage, Verify};
 use fiu_lab::faults::{CrashAt, DoAt, FailAt};
 use fiu_lab::folder::{Folder, copy, copy_until, sample, temporaries};
@@ -9,8 +10,10 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{env, os::windows::fs::OpenOptionsExt};
+
+/// Too big to take the short way, where nobody can even open the temporary to write.
+const BIG: usize = (1 << 20) + 5;
 
 const BEFORE_PUBLISHING: [Step; 3] = [Step::TemporaryCreated, Step::Copied, Step::Verified];
 
@@ -23,7 +26,7 @@ fn assert_untouched(folder: &Folder, content: &[u8]) {
 
 #[test]
 fn a_file_arrives_whole() {
-    for bytes in [0, 1, 4096, (3 << 20) + 17] {
+    for bytes in [0, 1, 4095, 4096, 5000, 1 << 20, BIG, (9 << 20) + 17] {
         for verify in [Verify::Blake3, Verify::None] {
             let folder = Folder::new();
             let content = sample(bytes);
@@ -100,11 +103,11 @@ fn one_altered_byte_is_caught() {
 #[test]
 fn a_different_size_is_caught_even_without_comparing() {
     let folder = Folder::new();
-    let content = sample(5000);
+    let content = sample(BIG);
     fs::write(folder.join("from"), &content).unwrap();
     let cut = DoAt(Step::Copied, |to: &Path| {
         let path = &temporaries(to.parent().unwrap())[0];
-        File::options().write(true).open(path).unwrap().set_len(4999).unwrap();
+        File::options().write(true).open(path).unwrap().set_len(BIG as u64 - 1).unwrap();
     });
     let report = copy(&folder.join("from"), &folder.join("to"), Verify::None, &cut);
     assert!(
@@ -117,7 +120,7 @@ fn a_different_size_is_caught_even_without_comparing() {
 #[test]
 fn a_temporary_swapped_by_somebody_else_is_neither_published_nor_deleted() {
     let folder = Folder::new();
-    fs::write(folder.join("from"), "content").unwrap();
+    fs::write(folder.join("from"), sample(BIG)).unwrap();
     let swap = DoAt(Step::Copied, |to: &Path| {
         let path = &temporaries(to.parent().unwrap())[0];
         fs::rename(path, to.with_file_name("moved")).unwrap();
@@ -137,10 +140,10 @@ fn cancelling_leaves_nothing_behind() {
         let folder = Folder::new();
         let content = sample(3 << 20);
         fs::write(folder.join("from"), &content).unwrap();
-        let cancel = AtomicBool::new(false);
-        let press = DoAt(step, |_: &Path| cancel.store(true, Ordering::Relaxed));
+        let control = Control::new();
+        let press = DoAt(step, |_: &Path| control.cancel());
         let report =
-            copy_until(&folder.join("from"), &folder.join("to"), Verify::Blake3, &press, &cancel);
+            copy_until(&folder.join("from"), &folder.join("to"), Verify::Blake3, &press, &control);
         assert!(matches!(report.outcome, Outcome::Cancelled), "{step:?}: {report:?}");
         assert!(report.leftover.is_none());
         assert_untouched(&folder, &content);
@@ -229,11 +232,30 @@ fn the_source_cannot_change_during_the_copy() {
     }
 }
 
+#[test]
+fn nobody_can_touch_the_temporary_of_a_small_file() {
+    let folder = Folder::new();
+    fs::write(folder.join("from"), "content").unwrap();
+    let meddle = |to: &Path| {
+        let path = &temporaries(to.parent().unwrap())[0];
+        assert!(fs::write(path, "altered").is_err(), "it could be written");
+        assert!(fs::remove_file(path).is_err(), "it could be deleted");
+        assert!(fs::rename(path, to.with_file_name("moved")).is_err(), "it could be renamed");
+    };
+    for step in BEFORE_PUBLISHING {
+        let _ = fs::remove_file(folder.join("to"));
+        let meddle = DoAt(step, meddle);
+        let report = copy(&folder.join("from"), &folder.join("to"), Verify::Blake3, &meddle);
+        assert!(matches!(report.outcome, Outcome::Published { .. }), "{report:?}");
+        assert_eq!(fs::read_to_string(folder.join("to")).unwrap(), "content");
+    }
+}
+
 /// An antivirus that keeps the new file to itself for a moment.
 #[test]
 fn a_busy_temporary_is_waited_for() {
     let folder = Folder::new();
-    fs::write(folder.join("from"), "content").unwrap();
+    fs::write(folder.join("from"), sample(BIG)).unwrap();
     std::thread::scope(|scope| {
         let scan = DoAt(Step::Copied, |to: &Path| {
             let path = &temporaries(to.parent().unwrap())[0];

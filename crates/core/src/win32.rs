@@ -11,22 +11,26 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr;
+use windows_sys::Wdk::Storage::FileSystem::{FileEaInformation, NtQueryInformationFile};
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION,
+    ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
     COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
     COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL, COPYFILE2_PROGRESS_CONTINUE, CopyFile2,
-    FILE_ADD_FILE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
-    FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_ADD_FILE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED,
+    FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
-    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
+    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo, FileStreamInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
@@ -130,6 +134,15 @@ unsafe extern "system" fn on_message(
 
 /// Renames an open file, failing if the name is taken. The handle needs `DELETE` access.
 pub fn rename_new(file: &File, to: &Path) -> io::Result<()> {
+    rename(file, to, false)
+}
+
+/// Renames an open file and, in the same step, deletes the one that had that name.
+pub fn rename_over(file: &File, to: &Path) -> io::Result<()> {
+    rename(file, to, true)
+}
+
+fn rename(file: &File, to: &Path, replace: bool) -> io::Result<()> {
     let name = wide(to);
     let name_bytes = size_of_val(name.as_slice());
     let size = offset_of!(FILE_RENAME_INFO, FileName) + name_bytes;
@@ -137,9 +150,10 @@ pub fn rename_new(file: &File, to: &Path) -> io::Result<()> {
     let mut buffer = vec![0_u64; size.max(size_of::<FILE_RENAME_INFO>()).div_ceil(8)];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     // SAFETY: `buffer` is aligned, zeroed and large enough for the structure followed by the whole
-    // name with its terminator. Zero already means "do not replace" and "no root directory". It
+    // name with its terminator. Zero already means "no root directory". It
     // outlives the call, and `file` keeps the handle open.
     check(unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace.into();
         (*info).FileNameLength = (name_bytes - 2) as u32;
         ptr::copy_nonoverlapping(
             name.as_ptr(),
@@ -148,6 +162,55 @@ pub fn rename_new(file: &File, to: &Path) -> io::Result<()> {
         );
         SetFileInformationByHandle(file.as_raw_handle(), FileRenameInfo, info.cast(), size as u32)
     })
+}
+
+/// Whether a file is only its content, dates and simple attributes. If it has something else, such as
+/// another stream inside, `CopyFile2` knows how to copy it.
+pub fn is_plain(file: &File, metadata: &Metadata) -> bool {
+    let special = FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED;
+    metadata.file_attributes() & special == 0 && !has_streams(file) && !has_extended(file)
+}
+
+/// Whether it has more than its main stream.
+fn has_streams(file: &File) -> bool {
+    // Room for the main one and a little more. If there are others and they do not fit, it fails.
+    let mut buffer = [0_u64; 16];
+    // SAFETY: the pointer and the size describe `buffer`, which is aligned and outlives the call.
+    let result = check(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStreamInfo,
+            buffer.as_mut_ptr().cast(),
+            size_of_val(&buffer) as u32,
+        )
+    });
+    match result {
+        // The first field says where the next one is, if there is one.
+        Ok(()) => buffer[0] as u32 != 0,
+        // File systems without streams say that they do not know what this is.
+        Err(e) => !matches!(
+            e.raw_os_error().map(|code| code as u32),
+            Some(ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+        ),
+    }
+}
+
+/// Whether it has extended attributes, such as the ones that Linux on Windows adds.
+fn has_extended(file: &File) -> bool {
+    let mut status = IO_STATUS_BLOCK::default();
+    let mut size = 0_u32;
+    // SAFETY: the pointer and the size describe `size`, which is all that this kind of information
+    // is, and both outlive the call.
+    let result = unsafe {
+        NtQueryInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            ptr::from_mut(&mut size).cast(),
+            size_of_val(&size) as u32,
+            FileEaInformation,
+        )
+    };
+    result >= 0 && size != 0
 }
 
 /// Deletes an open file even if it is read-only. The handle needs `DELETE` access.
