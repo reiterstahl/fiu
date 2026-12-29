@@ -15,9 +15,17 @@ fn version_is_printed() {
 }
 
 #[test]
-fn copying_is_refused_until_it_exists() {
-    let out = fiu(&["copy", "a", "b"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot copy anything yet"));
+fn wrong_arguments_are_explained() {
+    for args in [&[][..], &["move", "a", "b"], &["copy", "a"], &["copy", "a", "b", "--fast"]] {
+        let out = fiu(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: fiu copy"));
+    }
+}
+
+#[test]
+fn the_help_tells_the_defaults() {
+    let help = String::from_utf8(fiu(&["--help"]).stdout).unwrap();
+    assert!(help.contains("compares them (default)"));
 }
