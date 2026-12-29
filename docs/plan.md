@@ -57,15 +57,27 @@ La primera columna engaña: esos programas terminan cuando los datos todavía es
 - Reconocer el disco por su identidad y no por su letra.
 - Al volver, revisar lo confirmado antes de confiar en ello.
 - Que la PC no se duerma a mitad de una copia, y avisar si alguien la apaga.
-- Después, retomar dentro de un archivo grande.
 
-**Se cierra cuando** se mata el proceso en cada paso del motor, cientos de veces, y siempre retoma sin perder, duplicar ni dañar nada.
+**Se cierra cuando** se mata el proceso en cada paso del motor, cientos de veces, y siempre retoma sin perder, duplicar ni dañar nada. ✔ 29/12/2026: más de 200 veces en cada corrida, la mitad en momentos al azar.
+
+Cómo quedó:
+
+- **El registro ayuda, pero no manda.** Solo ahorra volver a leer lo que se sabe bien copiado. Lo que falta, está dañado o genera dudas se compara de nuevo, byte por byte. Por eso puede perderse entero sin poner en riesgo un archivo.
+- **Después de un corte, el último minuto queda en duda.** Un disco puede decir que guardó algo y perderlo en un apagón.
+- **Si alguien cambió un archivo entre medio, se respeta.** Se informa y no se toca.
+- **Un disco se reconoce por su identidad.** La prueba le da su letra a otro disco que tiene una carpeta con el mismo nombre: Fiu no escribe ahí, y sigue cuando vuelve el correcto con otra letra.
+- **Los temporales llevan el número de su copia,** así que al retomar se borran solo los propios.
+
+Se guarda en `%LOCALAPPDATA%\Fiu\unfinished`, con la ruta del origen y del destino, y se borra al terminar.
+
+**Falta:** avisar si alguien apaga la PC a mitad de una copia, que necesita una ventana (fase 5), y retomar dentro de un archivo grande (fase 4).
 
 ### 4. USB, red y velocidad
 
 - Discos exFAT y carpetas de red, con sus límites explicados a quien los usa.
 - Comparación con TeraCopy, FastCopy, Robocopy y el Explorador.
 - Cuántos archivos a la vez conviene en cada tipo de disco.
+- Retomar dentro de un archivo grande. `CopyFile2` no alcanza para esto: hace falta un motor propio, y se decide con las mediciones.
 
 **Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
 
@@ -98,7 +110,8 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 
 - Con `--verify none`, un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.
 - Aun comprobando, queda la memoria interna del propio disco. Fiu le pide que guarde todo antes de releer, pero no puede confirmar que lo haya hecho.
-- Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se reconoce por el nombre, y no estorba para volver a copiar.
+- Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se borra al retomar esa copia, y no estorba si no se retoma.
+- Un archivo grande que quedó por la mitad empieza de nuevo.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
 
 ## Dónde este plan se aparta del encargo

@@ -42,14 +42,14 @@ These are the promises the design is built around. Each one gets checked off whe
 - [x] **Never overwrites on its own.** If something with that name already exists, it stays as it was and Fiu reports it, even if it appeared during the copy.
 - [x] **The original is not touched** while copying.
 - [x] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
-- [ ] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
-- [ ] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
+- [x] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
+- [x] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
 - [ ] **Moving deletes last.** The original goes only after the copy is checked and safely written.
-- [ ] **Clear errors.** Which file, at what point and why.
+- [x] **Clear errors.** Which file, at what point and why.
 
 ## Status
 
-**Phase 2 is done: the command line copies files and folders, and checks them on the drive.** Resuming comes next.
+**Phase 3 is done: the command line copies files and folders, checks them on the drive and picks up what was left halfway.** USB drives and the network come next.
 
 ```powershell
 fiu copy D:\Videos\trip.mov E:\Backup\trip.mov
@@ -57,6 +57,8 @@ fiu copy D:\Photos E:\Photos --jobs 4
 ```
 
 Before giving a copy its final name, Fiu sends it to the drive, reads it back from there and compares it with the original. That takes time, above all with thousands of small files. `--verify none` skips it.
+
+If the copy is cut short, `fiu resume` goes on with it, even if the drive comes back with another letter. A big file that was halfway starts again.
 
 ## Technology
 
@@ -99,7 +101,7 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Foundations and a test bench on real Windows
 - [x] Safe local copy, from the command line
 - [x] Verification that reads from the drive, not from memory
-- [ ] Resume after an interruption
+- [x] Resume after an interruption
 - [ ] USB drives and network, and a comparison with other copiers
 - [ ] The window: drag, watch, pause
 - [ ] Move

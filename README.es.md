@@ -42,14 +42,14 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 - [x] **Nunca sobrescribe por su cuenta.** Si ya existe algo con ese nombre, queda como estaba y Fiu te lo dice, aunque haya aparecido durante la copia.
 - [x] **El original no se toca** mientras se copia.
 - [x] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
-- [ ] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
-- [ ] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
+- [x] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
+- [x] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
 - [ ] **Al mover, borrar es lo último.** El original se va solo cuando la copia está comprobada y bien guardada.
-- [ ] **Errores claros.** Qué archivo, en qué momento y por qué.
+- [x] **Errores claros.** Qué archivo, en qué momento y por qué.
 
 ## Estado
 
-**La fase 2 está lista: la línea de comandos copia archivos y carpetas, y los comprueba en el disco.** Sigue retomar.
+**La fase 3 está lista: la línea de comandos copia archivos y carpetas, los comprueba en el disco y retoma lo que quedó por la mitad.** Siguen los discos USB y la red.
 
 ```powershell
 fiu copy D:\Videos\viaje.mov E:\Respaldo\viaje.mov
@@ -57,6 +57,8 @@ fiu copy D:\Fotos E:\Fotos --jobs 4
 ```
 
 Antes de darle a una copia su nombre final, Fiu la manda al disco, la vuelve a leer desde ahí y la compara con el original. Eso lleva tiempo, sobre todo con miles de archivos chicos. `--verify none` se lo salta.
+
+Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra letra. Un archivo grande que quedó por la mitad empieza de nuevo.
 
 ## Tecnología
 
@@ -99,7 +101,7 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Cimientos y banco de pruebas en un Windows real
 - [x] Copia local segura, desde la línea de comandos
 - [x] Comprobación que lee del disco y no de la memoria
-- [ ] Retomar después de una interrupción
+- [x] Retomar después de una interrupción
 - [ ] Discos USB y red, y comparación con otros copiadores
 - [ ] La ventana: arrastrar, mirar, pausar
 - [ ] Mover
