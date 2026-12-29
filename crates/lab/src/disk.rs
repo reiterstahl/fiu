@@ -105,9 +105,9 @@ impl VirtualDisk {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the disk has no letter"))
     }
 
-    /// How many bytes were read from the drive itself since it was plugged in. What Windows answers
-    /// from its memory does not count.
-    pub fn bytes_read(&self) -> io::Result<u64> {
+    /// The drive below the file system, such as `\\.\PhysicalDrive2`. Reading it does not make Windows
+    /// write down what it had only in its memory.
+    pub fn below(&self) -> io::Result<PathBuf> {
         let disk = self.attached.as_ref().ok_or_else(|| io::Error::other("it is unplugged"))?;
         let mut path = [0_u16; 64];
         let mut size = size_of_val(&path) as u32;
@@ -116,8 +116,14 @@ impl VirtualDisk {
             GetVirtualDiskPhysicalPath(disk.as_raw_handle(), &mut size, path.as_mut_ptr())
         })?;
         let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+        Ok(OsString::from_wide(&path[..end]).into())
+    }
+
+    /// How many bytes were read from the drive itself since it was plugged in. What Windows answers
+    /// from its memory does not count.
+    pub fn bytes_read(&self) -> io::Result<u64> {
         // Asking for no access at all is enough to look at the counters.
-        let drive = File::options().access_mode(0).open(OsString::from_wide(&path[..end]))?;
+        let drive = File::options().access_mode(0).open(self.below()?)?;
         let mut counters = DISK_PERFORMANCE::default();
         let mut returned = 0;
         // SAFETY: the pointer and the size describe `counters`, which outlives the call, and there is

@@ -1,5 +1,6 @@
 //! Tells drives apart by what they are and not by the letter Windows gave them today.
 
+use crate::win32;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind};
@@ -8,7 +9,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
     GetDiskFreeSpaceExW, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeInformationW,
@@ -69,6 +72,22 @@ fn path_of(file: &File, kind: u32) -> io::Result<PathBuf> {
 /// The start of a real path: `\\?\Volume{…}\` or `\\?\UNC\server\folder\`.
 pub fn root(real: &Path) -> &Path {
     real.ancestors().last().unwrap_or(real)
+}
+
+/// Sends to a drive every name that it still has pending, given a real path inside it.
+///
+/// On NTFS it is enough to flush the folder where each name is. exFAT says that it did it, but it only
+/// writes the names down when what is flushed is a file or the root. A server decides on its own.
+pub fn settle(real: &Path) -> io::Result<()> {
+    let root = root(real);
+    if root.as_os_str().as_encoded_bytes().starts_with(br"\\?\UNC\") {
+        return Ok(());
+    }
+    match win32::open_folder(root).and_then(|root| win32::flush_folder(&root)) {
+        // Only a drive with permissions can say this, and those keep the names of each folder.
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(()),
+        result => result,
+    }
 }
 
 /// For Windows the root of a shared folder also ends in `\`, and without it, it says that the name is

@@ -247,9 +247,20 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 |---|---|
 | Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
-| Que lo guardado sobreviva a un apagón | Falta: cortar de golpe un Windows virtual entero, no solo el proceso |
+| Que lo guardado sobreviva a un apagón | ✔ En una máquina virtual, tirando abajo Windows entero (ver «Apagones»). Falta en una PC de verdad, con un disco de verdad |
 | Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 556 copias y movidas con al menos 479 cortes por la mitad, sin perder nada ✔ 29/12/2026. Falta dejarla horas seguidas |
 | Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
+
+### Apagones
+
+Se hizo caer un Windows virtual entero, con una pantalla azul provocada, mientras Fiu copiaba o movía 3003 archivos. Fueron 21 caídas, en NTFS y en exFAT: a la mitad, mientras borraba los originales y justo al terminar. **No se perdió ni se dañó ningún archivo**, y lo que quedó pendiente se retomó hasta el final ✔ 29/12/2026.
+
+La copia que se cortó justo al terminar, en exFAT, mostró un error de Fiu: 7 archivos quedaron con el nombre temporal y sin registro para retomarlos. Los originales estaban intactos. La causa: **en exFAT, pedirle a Windows que guarde una carpeta contesta que sí y no escribe los nombres**. Los escribe si se guarda la raíz del disco o cualquier archivo. En NTFS alcanza con la carpeta.
+
+- **Copiar** ✔ desde la 0.0.10: antes de dar la copia por terminada, Fiu guarda también la raíz.
+- **Mover** ✔ no estuvo expuesto: ya guardaba la raíz antes de borrar el primer original.
+- **La prueba** ✔ (`names.rs`), en exFAT, NTFS y FAT32, lee el disco por debajo del sistema de archivos, apenas termina la copia. Desenchufar un disco virtual no sirve para esto, porque Windows escribe lo pendiente antes de soltarlo. Sin el arreglo falla: faltan 8 nombres de 40.
+- **Las caídas no alcanzan para probarlo**: después del hallazgo, dos más con la 0.0.9, justo al terminar, salieron bien. Depende de un instante, y por eso hace falta la prueba que lee el disco.
 
 ## Pruebas y costos
 
