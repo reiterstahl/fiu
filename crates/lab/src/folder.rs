@@ -1,10 +1,11 @@
 //! A folder for one test, and shortcuts to run the engine in it.
 
 use fiu_core::checkpoint::Checkpoint;
+use fiu_core::control::Control;
 use fiu_core::copy::{Progress, Report, Request, Summary, TEMPORARY_PREFIX, Verify, copy_file};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{env, fs, process};
 
 pub use crate::random::sample;
@@ -44,7 +45,7 @@ impl Drop for Folder {
 }
 
 pub fn copy(from: &Path, to: &Path, verify: Verify, checkpoint: &dyn Checkpoint) -> Report {
-    copy_until(from, to, verify, checkpoint, &AtomicBool::new(false))
+    copy_until(from, to, verify, checkpoint, &Control::new())
 }
 
 pub fn copy_until(
@@ -52,18 +53,13 @@ pub fn copy_until(
     destination: &Path,
     verify: Verify,
     checkpoint: &dyn Checkpoint,
-    cancel: &AtomicBool,
+    control: &Control,
 ) -> Report {
     let progress = &Progress::default();
     copy_file(&Request {
-        source,
-        destination,
         verify,
-        jobs: 1,
-        cancel,
-        progress,
-        journal: None,
         checkpoint,
+        ..Request::new(source, destination, control, progress)
     })
 }
 
@@ -74,15 +70,11 @@ pub fn copy_tree(
     jobs: usize,
     checkpoint: &dyn Checkpoint,
 ) -> Summary {
+    let (control, progress) = (Control::new(), Progress::default());
     fiu_core::copy::copy(&Request {
-        source,
-        destination,
-        verify: Verify::Blake3,
         jobs,
-        cancel: &AtomicBool::new(false),
-        progress: &Progress::default(),
-        journal: None,
         checkpoint,
+        ..Request::new(source, destination, &control, &progress)
     })
 }
 

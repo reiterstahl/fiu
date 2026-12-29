@@ -7,19 +7,20 @@
 //! Every folder stays open, without permission to rename or delete it, until its last file is done.
 //! Nobody can replace it with a link that leads somewhere else in the meantime.
 
-use super::file::{self, copy_located, copy_one, failed, final_name};
+use super::file::{self, Seen, copy_located, copy_one, failed, final_name};
 use super::report::{MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Summary, Trouble};
-use super::{Leftover, Outcome, Request, Verify};
+use super::{Clash, Decision, Judge, Leftover, Outcome, Request, Verify};
+use crate::journal::Resolved;
 use crate::volume::{self, is_present, real_path};
 use crate::win32::{self, Identity};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, ReadDir};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -132,14 +133,31 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
     if !fs::metadata(&base).map_err(&at_destination)?.is_dir() {
         return Err(reject(&base, Rejection::DestinationIsFile));
     }
-    if is_inside(&base, source_identity).map_err(&at_destination)? {
-        return Err(reject(&wanted, Rejection::Overlap));
-    }
-    if missing.is_empty() {
-        let identity = identity_of(&base).map_err(&at_destination)?;
-        if is_inside(&source_path, identity).map_err(&at_source)? {
-            return Err(reject(&wanted, Rejection::Overlap));
+    let overlaps = match request.only {
+        None => {
+            is_inside(&base, source_identity).map_err(&at_destination)?
+                || missing.is_empty() && {
+                    let identity = identity_of(&base).map_err(&at_destination)?;
+                    is_inside(&source_path, identity).map_err(&at_source)?
+                }
         }
+        // The rest of the source does not matter: it is fine to copy one folder next to another.
+        Some(only) => {
+            let mut overlaps = missing.is_empty()
+                && identity_of(&base).map_err(&at_destination)? == source_identity;
+            for path in only.iter().map(|name| source_path.join(name)) {
+                // What is not a folder, or cannot be opened, is reported when its turn comes.
+                if fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir() && !is_link(&found))
+                    && let Ok(identity) = identity_of(&path)
+                {
+                    overlaps |= is_inside(&base, identity).map_err(&at_destination)?;
+                }
+            }
+            overlaps
+        }
+    };
+    if overlaps {
+        return Err(reject(&wanted, Rejection::Overlap));
     }
     let created = !missing.is_empty();
     let mut destination_path = base;
@@ -153,7 +171,9 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
         .map_err(&at_destination)?;
     // The root of a drive is hidden and belongs to the system. An ordinary folder should not be.
     let ours = created || request.resumed().is_some_and(|j| j.knows_folder(Path::new("")));
-    let dress = (ours && source_path.file_name().is_some()).then_some(metadata);
+    // And the folder that receives a selection has nothing to do with the one it comes from.
+    let whole = request.only.is_none() && source_path.file_name().is_some();
+    let dress = (ours && whole).then_some(metadata);
     Ok(Folder {
         source_path,
         destination_path,
@@ -192,6 +212,38 @@ struct Folder {
 struct Job {
     folder: Arc<Folder>,
     name: OsString,
+    size: u64,
+}
+
+/// From this size on, a file is a job for the drive and not for the processor.
+const BIG: u64 = 16 << 20;
+/// How many of those at once. More are not faster, and they would all be halfway if the power went
+/// out.
+const BIG_AT_ONCE: usize = 2;
+
+/// Where big files wait for their turn, while the small ones go on.
+#[derive(Default)]
+struct Turns {
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    fn take(&self) -> Turn<'_> {
+        let taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        let full = |taken: &mut usize| *taken >= BIG_AT_ONCE;
+        *self.freed.wait_while(taken, full).unwrap_or_else(PoisonError::into_inner) += 1;
+        Turn(self)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        self.0.freed.notify_one();
+    }
 }
 
 fn copy_tree(request: &Request, root: Folder, record: &Record) {
@@ -199,47 +251,188 @@ fn copy_tree(request: &Request, root: Folder, record: &Record) {
     // Only the workers keep the receiver. If they all died, sending would fail instead of waiting
     // forever.
     let receiver = Arc::new(Mutex::new(receiver));
+    let (ask, asked) = channel();
+    let turns = Turns::default();
+    let turns = &turns;
     thread::scope(|scope| {
+        // It has no limit: while somebody makes up their mind, the rest has to go on.
+        if let Some(judge) = request.judge {
+            scope.spawn(move || settle(request, judge, &asked, record));
+        }
         for _ in 0..request.jobs.max(1) {
             let receiver = Arc::clone(&receiver);
-            scope.spawn(move || work(request, &receiver, record));
+            let ask = request.judge.map(|_| ask.clone());
+            scope.spawn(move || work(request, &receiver, turns, ask, record));
         }
-        drop(receiver);
+        drop((receiver, ask));
         walk(request, root, &sender, record);
         drop(sender);
     });
 }
 
-fn work(request: &Request, jobs: &Mutex<Receiver<Job>>, record: &Record) {
+fn work(
+    request: &Request,
+    jobs: &Mutex<Receiver<Job>>,
+    turns: &Turns,
+    ask: Option<Sender<Job>>,
+    record: &Record,
+) {
     loop {
         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(Job { folder, name }) = job else { return };
+        let Ok(job) = job else { return };
         // After cancelling, the queue still has to be emptied: the walker may be waiting for room.
         if !record.is_over() {
-            let source = folder.source_path.join(&name);
-            let destination = folder.destination_path.join(&name);
-            let report = copy_one(
-                request,
-                &source,
-                &destination,
-                &folder.relative.join(&name),
-                !folder.is_new,
-            );
-            if matches!(report.outcome, Outcome::Published { .. }) {
-                folder.touched.store(true, Ordering::Relaxed);
+            let relative = job.folder.relative.join(&job.name);
+            // Somebody already decided about this one, in an earlier run.
+            let resolved = request.resumed().and_then(|journal| journal.resolved(&relative));
+            if let Some(Resolved::Skipped) = resolved {
+                record.skipped(job.size);
+            } else {
+                let name = match &resolved {
+                    Some(Resolved::Kept(name)) => name,
+                    _ => &job.name,
+                };
+                let source = job.folder.source_path.join(&job.name);
+                let destination = job.folder.destination_path.join(name);
+                let may_exist = !job.folder.is_new;
+                let _turn = (job.size >= BIG).then(|| turns.take());
+                let report = copy_one(request, &source, &destination, &relative, may_exist, None);
+                if let (Outcome::Conflict { .. }, Some(ask)) = (&report.outcome, &ask) {
+                    // It only fails if that thread died, and then the panic is on its way.
+                    let _ = ask.send(job);
+                    continue;
+                }
+                record.of(&job, report);
             }
-            record.file(report);
         }
-        finish(folder, record);
+        finish(job.folder, record);
     }
+}
+
+/// Asks about each clash, one by one, and does as told.
+fn settle(request: &Request, judge: &dyn Judge, clashes: &Receiver<Job>, record: &Record) {
+    let mut asking = true;
+    for job in clashes {
+        if asking && !record.is_over() {
+            asking = resolve(request, judge, &job, record);
+        }
+        if !asking {
+            // Nobody answered. It is not a refusal, so it will be asked again.
+            record.lock().cancelled = true;
+        }
+        finish(job.folder, record);
+    }
+}
+
+/// Returns whether to go on asking.
+fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> bool {
+    let relative = job.folder.relative.join(&job.name);
+    let source = job.folder.source_path.join(&job.name);
+    let destination = job.folder.destination_path.join(&job.name);
+    let copy_to =
+        |to: &Path, seen: Option<&Seen>| copy_one(request, &source, to, &relative, true, seen);
+    let done = |report: Report| {
+        record.of(job, report);
+        true
+    };
+    // It goes around again only if somebody changes things in the meantime.
+    loop {
+        let seen = match Seen::at(&destination) {
+            Ok(Some(seen)) if seen.is_link() => {
+                record.unsuitable(&destination, Rejection::DestinationIsLink);
+                request.progress.left(job.size);
+                return true;
+            }
+            Ok(Some(seen)) => seen,
+            Ok(None) => match copy_to(&destination, None) {
+                Report { outcome: Outcome::Conflict { .. }, leftover: None } => continue,
+                report => return done(report),
+            },
+            Err(outcome) => return done(Report { outcome, leftover: None }),
+        };
+        let arriving = match file::look(&source, &seen) {
+            Ok((_, true)) => Err(file::rejected(&destination, Rejection::SameFile)),
+            Ok((metadata, false)) => Ok(metadata),
+            Err(outcome) => Err(outcome),
+        };
+        let arriving = match arriving {
+            Ok(metadata) => metadata,
+            Err(outcome) => return done(Report { outcome, leftover: None }),
+        };
+        let path = record.shown(&destination);
+        let clash = Clash { path: &path, arriving: &arriving, there: &seen.metadata };
+        match judge.decide(&clash) {
+            None => return false,
+            Some(Decision::Skip) => {
+                if let Some(journal) = request.journal {
+                    journal.skipped(&relative);
+                }
+                record.skipped(job.size);
+                return true;
+            }
+            Some(Decision::Replace) => match copy_to(&destination, Some(&seen)) {
+                Report { outcome: Outcome::Conflict { .. }, leftover: None } => {}
+                report => return done(report),
+            },
+            Some(Decision::KeepBoth) => {
+                for number in 2.. {
+                    let name = numbered(&job.name, number);
+                    let free = job.folder.destination_path.join(&name);
+                    if !matches!(Seen::at(&free), Ok(None)) {
+                        continue;
+                    }
+                    // Written down before, or a cut right after publishing would end in a third one.
+                    if let Some(journal) = request.journal {
+                        journal.kept(&relative, &name);
+                    }
+                    match copy_to(&free, None) {
+                        Report { outcome: Outcome::Conflict { .. }, leftover: None } => {}
+                        report => return done(report),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `photo.jpg` becomes `photo (2).jpg`.
+fn numbered(name: &OsStr, number: u64) -> OsString {
+    let path = Path::new(name);
+    let mut new = path.file_stem().unwrap_or(name).to_owned();
+    new.push(format!(" ({number})"));
+    if let Some(extension) = path.extension() {
+        new.push(".");
+        new.push(extension);
+    }
+    new
+}
+
+/// What is inside a folder: each name with what it is. An error between names means that the rest is
+/// unknown.
+type Entries = Box<dyn Iterator<Item = io::Result<(OsString, io::Result<Metadata>)>>>;
+
+fn everything(entries: ReadDir) -> Entries {
+    Box::new(entries.map(|entry| entry.map(|entry| (entry.file_name(), entry.metadata()))))
+}
+
+fn chosen(folder: &Path, only: &[OsString]) -> Entries {
+    let found: Vec<_> = only
+        .iter()
+        .map(|name| Ok((name.clone(), fs::symlink_metadata(folder.join(name)))))
+        .collect();
+    Box::new(found.into_iter())
 }
 
 /// Goes through the source, one folder open per level.
 fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record) {
-    let mut open: Vec<(Arc<Folder>, ReadDir)> = Vec::new();
-    let enter = |folder: Folder, open: &mut Vec<_>| {
+    let mut open: Vec<(Arc<Folder>, Entries)> = Vec::new();
+    let enter = |folder: Folder, only: Option<&[OsString]>, open: &mut Vec<_>| {
         let folder = Arc::new(folder);
-        match fs::read_dir(&folder.source_path) {
+        let entries = match only {
+            Some(only) => Ok(chosen(&folder.source_path, only)),
+            None => fs::read_dir(&folder.source_path).map(everything),
+        };
+        match entries {
             Ok(entries) => open.push((folder, entries)),
             Err(error) => {
                 record.failed(&folder.source_path, Stage::Listing, error);
@@ -247,12 +440,12 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
             }
         }
     };
-    enter(root, &mut open);
+    enter(root, request.only, &mut open);
     while let Some((folder, entries)) = open.last_mut() {
         if record.is_over() {
             break;
         }
-        let entry = match entries.next() {
+        let (name, found) = match entries.next() {
             Some(Ok(entry)) => entry,
             other => {
                 if let Some(Err(error)) = other {
@@ -265,9 +458,8 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
                 continue;
             }
         };
-        let name = entry.file_name();
         let path = folder.source_path.join(&name);
-        let found = match entry.metadata() {
+        let found = match found {
             Ok(found) => found,
             Err(error) => {
                 record.failed(&path, Stage::Listing, error);
@@ -285,12 +477,12 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
             }
             let folder = Arc::clone(folder);
             if let Some(child) = create(&folder, &path, &name, record) {
-                enter(child, &mut open);
+                enter(child, None, &mut open);
             }
         } else {
             request.progress.found(found.len());
             // It only fails if every worker died, and then the panic is on its way.
-            if jobs.send(Job { folder: Arc::clone(folder), name }).is_err() {
+            if jobs.send(Job { folder: Arc::clone(folder), name, size: found.len() }).is_err() {
                 break;
             }
         }
@@ -512,6 +704,28 @@ impl Record<'_> {
         self.error(&left.path, Trouble::Leftover(left.error));
     }
 
+    /// The end of a file that came from the walk.
+    fn of(&self, job: &Job, report: Report) {
+        let arrives = match report.outcome {
+            Outcome::Published { .. } => {
+                job.folder.touched.store(true, Ordering::Relaxed);
+                true
+            }
+            Outcome::Confirmed { .. } | Outcome::Cancelled => true,
+            _ => false,
+        };
+        self.file(report);
+        // If its drive went away, it is still to be copied.
+        if !arrives && !self.lost.load(Ordering::Relaxed) {
+            self.request.progress.left(job.size);
+        }
+    }
+
+    fn skipped(&self, size: u64) {
+        self.request.progress.left(size);
+        self.lock().skipped += 1;
+    }
+
     fn file(&self, report: Report) {
         match report.outcome {
             Outcome::Published { bytes, compared } => {
@@ -543,6 +757,10 @@ impl Record<'_> {
     }
 
     fn unsuitable(&self, path: &Path, reason: Rejection) {
+        // Without its drive, a file looks just like one that somebody deleted.
+        if self.is_lost() {
+            return;
+        }
         let trouble = Trouble::Unsuitable(reason);
         match reason {
             Rejection::DestinationIsFolder

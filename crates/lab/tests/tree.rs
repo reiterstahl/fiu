@@ -2,8 +2,9 @@
 #![cfg(windows)]
 
 use fiu_core::checkpoint::{Step, Unattended};
+use fiu_core::control::Control;
 use fiu_core::copy::{
-    MAX_PROBLEMS, Progress, QUEUE, Rejection, Request, Stage, Summary, Trouble, Verify, copy,
+    MAX_PROBLEMS, Progress, QUEUE, Rejection, Request, Stage, Summary, Trouble, copy,
 };
 use fiu_lab::disk::{FileSystem, VirtualDisk};
 use fiu_lab::faults::{DoAt, pause_at};
@@ -12,7 +13,6 @@ use std::fs::{self, File, FileTimes};
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
@@ -70,22 +70,15 @@ fn the_numbers_add_up() {
     let folder = Folder::new();
     plant(&folder.join("from"));
     let progress = Progress::default();
-    let summary = copy(&Request {
-        source: &folder.join("from"),
-        destination: &folder.join("to"),
-        verify: Verify::Blake3,
-        jobs: 4,
-        cancel: &AtomicBool::new(false),
-        progress: &progress,
-        journal: None,
-        checkpoint: &Unattended,
-    });
+    let control = Control::new();
+    let (from, to) = (folder.join("from"), folder.join("to"));
+    let summary = copy(&Request { jobs: 4, ..Request::new(&from, &to, &control, &progress) });
     assert_complete(&summary);
     let now = progress.look();
     assert!(now.all_found);
     assert_eq!((now.found_files, now.published_files), (42, 42));
     assert_eq!((now.found_bytes, now.published_bytes), (summary.bytes, summary.bytes));
-    assert_eq!((now.copied_bytes, now.compared_bytes), (summary.bytes, summary.bytes * 2));
+    assert_eq!((now.copied_bytes, now.compared_bytes), (summary.bytes, summary.bytes));
 }
 
 #[test]
@@ -226,18 +219,12 @@ fn cancelling_with_a_full_queue_does_not_hang() {
         fs::write(from.join(number.to_string()), "content").unwrap();
     }
     let (checkpoint, held) = pause_at(Step::Copied);
-    let (cancel, progress) = (AtomicBool::new(false), Progress::default());
+    let (control, progress) = (Control::new(), Progress::default());
     let summary = thread::scope(|scope| {
         let engine = scope.spawn(|| {
             copy(&Request {
-                source: &from,
-                destination: &to,
-                verify: Verify::Blake3,
-                jobs: 1,
-                cancel: &cancel,
-                progress: &progress,
-                journal: None,
                 checkpoint: &checkpoint,
+                ..Request::new(&from, &to, &control, &progress)
             })
         });
         held.wait(Duration::from_secs(30)).unwrap();
@@ -247,7 +234,7 @@ fn cancelling_with_a_full_queue_does_not_hang() {
             assert!(start.elapsed() < Duration::from_secs(30), "the queue never filled");
             thread::sleep(Duration::from_millis(5));
         }
-        cancel.store(true, Ordering::Relaxed);
+        control.cancel();
         held.resume();
         engine.join().unwrap()
     });

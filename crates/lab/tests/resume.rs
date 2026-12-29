@@ -2,8 +2,9 @@
 #![cfg(windows)]
 
 use fiu_core::checkpoint::{Checkpoint, Step, Unattended};
+use fiu_core::control::Control;
 use fiu_core::copy::{Progress, Side, Summary, Trouble, Verify};
-use fiu_core::operation::{Operation, Ran, Store, is_running};
+use fiu_core::operation::{Operation, Ran, Store, Wanted, is_running};
 use fiu_lab::disk::{FileSystem, VirtualDisk};
 use fiu_lab::faults::{CrashAfter, DoAt};
 use fiu_lab::folder::{Folder, contents, sample, temporaries};
@@ -15,6 +16,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{env, io, thread};
+
+fn wanted<'a>(source: &'a Path, destination: &'a Path, jobs: usize) -> Wanted<'a> {
+    Wanted { source, destination, only: None, verify: Verify::Blake3, jobs }
+}
 
 const FILES: usize = 10;
 
@@ -69,7 +74,7 @@ impl Scene {
     }
 
     fn begin(&self, jobs: usize) -> Operation {
-        self.store().begin(&self.from, &self.to, Verify::Blake3, jobs).unwrap()
+        self.store().begin(&wanted(&self.from, &self.to, jobs)).unwrap()
     }
 
     /// Picks up the only one there is.
@@ -79,13 +84,13 @@ impl Scene {
 
     /// Copies until a step has gone by so many times, and stops in an orderly way.
     fn stopped_after(&self, files: usize) -> Summary {
-        let (cancel, left) = (AtomicBool::new(false), AtomicUsize::new(files));
+        let (control, left) = (Control::new(), AtomicUsize::new(files));
         let press = DoAt(Step::Published, |_: &Path| {
             if left.fetch_sub(1, Ordering::Relaxed) == 1 {
-                cancel.store(true, Ordering::Relaxed);
+                control.cancel();
             }
         });
-        let ran = self.begin(1).run(&cancel, &Progress::default(), &press);
+        let ran = self.begin(1).run(&control, &Progress::default(), None, &press);
         let Ran::Halfway(summary, None) = ran else { panic!("{ran:?}") };
         assert!(summary.cancelled);
         summary
@@ -109,7 +114,7 @@ fn pick_up(store: &Store) -> Operation {
 }
 
 fn run(operation: Operation) -> Ran {
-    operation.run(&AtomicBool::new(false), &Progress::default(), &Unattended)
+    operation.run(&Control::new(), &Progress::default(), None, &Unattended)
 }
 
 #[track_caller]
@@ -158,10 +163,10 @@ fn child() {
     let number = |name| env::var(name).unwrap().parse().unwrap();
     let folder = PathBuf::from(folder);
     let operation = store(&folder)
-        .begin(&folder.join("from"), &folder.join("to"), Verify::Blake3, number(JOBS))
+        .begin(&wanted(&folder.join("from"), &folder.join("to"), number(JOBS)))
         .unwrap();
     let crash = CrashAfter(AtomicUsize::new(number(STEPS)));
-    finished(operation.run(&AtomicBool::new(false), &Progress::default(), &crash));
+    finished(operation.run(&Control::new(), &Progress::default(), None, &crash));
 }
 
 fn in_another_process(scene: &Scene, jobs: usize, steps: usize) -> Command {
@@ -194,7 +199,8 @@ fn die_at_every_step(jobs: usize) {
         assert!(scene.store().unfinished().unwrap().is_empty());
     }
     println!("{jobs} at a time: it died {deaths} times");
-    assert!(deaths > 50);
+    // At least once for each step. How often it also dies the second time depends on the machine.
+    assert!(deaths >= FILES * Step::ALL.len());
 }
 
 #[test]
@@ -323,13 +329,14 @@ fn what_failed_is_tried_again() {
 fn two_at_the_same_time_do_not_touch_the_same_copy() {
     let scene = Scene::new();
     let first = scene.begin(1);
-    let second = scene.store().begin(&scene.from, &scene.to, Verify::Blake3, 1);
+    let second = scene.store().begin(&wanted(&scene.from, &scene.to, 1));
     assert!(is_running(&second.err().unwrap()));
     assert!(is_running(&scene.store().forget(first.id()).unwrap_err()));
     finished(run(first));
 }
 
-/// Pulls a disk once so many files have been published.
+/// Pulls a disk once so many files have been published. Meanwhile everybody else waits, or they could
+/// finish the rest before it is gone.
 struct Pull<'a> {
     disk: &'a Mutex<VirtualDisk>,
     left: AtomicUsize,
@@ -337,8 +344,9 @@ struct Pull<'a> {
 
 impl Checkpoint for Pull<'_> {
     fn reached(&self, step: Step, _: &Path) -> io::Result<()> {
+        let mut disk = self.disk.lock().unwrap();
         if step == Step::Published && self.left.fetch_sub(1, Ordering::Relaxed) == 1 {
-            self.disk.lock().unwrap().unplug()?;
+            disk.unplug()?;
         }
         Ok(())
     }
@@ -359,9 +367,11 @@ fn the_right_disk_is_waited_for_whatever_its_letter() {
             let disk = Mutex::new(disk);
             let pull = Pull { disk: &disk, left: AtomicUsize::new(4) };
             let store = store(folder.path());
-            let operation = store.begin(&from, &to, Verify::Blake3, 2).unwrap();
-            let ran = operation.run(&AtomicBool::new(false), &Progress::default(), &pull);
+            let operation = store.begin(&wanted(&from, &to, 2)).unwrap();
+            let progress = Progress::default();
+            let ran = operation.run(&Control::new(), &progress, None, &pull);
             println!("{file_system:?}, {side:?}: {ran:?}");
+            assert_eq!(progress.look().left_bytes, 0, "it gave up on what was missing");
             let Ran::Halfway(summary, None) = ran else { panic!() };
             assert_eq!(summary.lost, Some(side));
             assert!(summary.problems.is_empty(), "it blamed the files");
@@ -405,7 +415,7 @@ fn the_computer_stays_awake_only_while_copying() {
     let scene = Scene::new();
     let during = AtomicBool::new(false);
     let look = DoAt(Step::Copied, |_: &Path| during.store(ours(), Ordering::Relaxed));
-    finished(scene.begin(1).run(&AtomicBool::new(false), &Progress::default(), &look));
+    finished(scene.begin(1).run(&Control::new(), &Progress::default(), None, &look));
     assert!(during.into_inner());
     assert!(!ours());
 }

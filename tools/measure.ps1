@@ -13,6 +13,8 @@ param(
     [string]$Bin = "$PSScriptRoot\..\target\release"
 )
 $ErrorActionPreference = "Stop"
+# So that numbers are written the same way whatever the language of Windows is.
+[Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $fiu = (Resolve-Path "$Bin\fiu.exe").Path
 $aid = (Resolve-Path "$Bin\measure-aid.exe").Path
 $id = "fiu-measure-$PID"

@@ -131,6 +131,8 @@ pub struct Summary {
     /// How many of those were read back and compared.
     pub compared: u64,
     pub bytes: u64,
+    /// Files that the person chose to leave as they were.
+    pub skipped: u64,
     pub conflicts: u64,
     pub errors: u64,
     /// At least one of the errors may not happen the next time, such as a file that was in use.

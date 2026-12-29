@@ -2,16 +2,21 @@
 #![cfg(windows)]
 
 use fiu_core::checkpoint::{Step, Unattended};
+use fiu_core::control::Control;
 use fiu_core::copy::{Outcome, Progress, Rejection, Side, Trouble, Verify};
-use fiu_core::operation::{Ran, Store};
+use fiu_core::operation::{Ran, Store, Wanted};
 use fiu_lab::faults::DoAt;
 use fiu_lab::folder::{Folder, contents, copy, copy_tree, sample, temporaries};
 use fiu_lab::share::Share;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const WHY: &str = "shares folders: FIU_LAB=1, elevated, -- --ignored";
+
+fn wanted<'a>(source: &'a Path, destination: &'a Path, jobs: usize) -> Wanted<'a> {
+    Wanted { source, destination, only: None, verify: Verify::Blake3, jobs }
+}
 
 fn plant(from: &Path) {
     fs::create_dir_all(from.join("inner/deeper")).unwrap();
@@ -86,8 +91,8 @@ fn a_server_that_goes_away_is_waited_for() {
         }
     });
     let run = |checkpoint| {
-        let operation = store.begin(&from, &share.path().join("to"), Verify::Blake3, 2).unwrap();
-        operation.run(&AtomicBool::new(false), &Progress::default(), checkpoint)
+        let operation = store.begin(&wanted(&from, &share.path().join("to"), 2)).unwrap();
+        operation.run(&Control::new(), &Progress::default(), None, checkpoint)
     };
     let ran = run(&close);
     println!("{ran:?}");
@@ -98,7 +103,7 @@ fn a_server_that_goes_away_is_waited_for() {
     let id = store.unfinished().unwrap()[0].id;
     let again = || {
         let operation = store.resume(id).unwrap();
-        operation.run(&AtomicBool::new(false), &Progress::default(), &Unattended)
+        operation.run(&Control::new(), &Progress::default(), None, &Unattended)
     };
     assert!(matches!(again(), Ran::Missing(Side::Destination)));
     share.open().unwrap();

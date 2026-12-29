@@ -3,9 +3,10 @@
 use crate::{Command, USAGE};
 use fiu_core::awake::Awake;
 use fiu_core::checkpoint::Unattended;
+use fiu_core::control::Control;
 use fiu_core::copy::{Problem, Progress, Request, Side, Snapshot, Summary, Trouble, Verify, copy};
 use fiu_core::journal::Order;
-use fiu_core::operation::{Operation, Ran, Store, is_running};
+use fiu_core::operation::{Operation, Ran, Store, Wanted, is_running};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -17,13 +18,13 @@ use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetCon
 
 const CANCELLED: u8 = 130;
 
-static CANCEL: AtomicBool = AtomicBool::new(false);
+static CONTROL: Control = Control::new();
 /// The copy ended, and everything is written down.
 static ENDED: AtomicBool = AtomicBool::new(false);
 
 /// Runs on a thread that Windows creates for it.
 unsafe extern "system" fn on_control(event: u32) -> i32 {
-    CANCEL.store(true, Ordering::Relaxed);
+    CONTROL.cancel();
     if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
         // The window is being closed or the computer is shutting down. Windows gives five seconds,
         // and ends the program as soon as this returns.
@@ -50,9 +51,8 @@ pub fn run(command: &Command) -> ExitCode {
     let operation = Store::of_this_person()
         .ok_or_else(|| io::Error::other("there is no folder for this person's data"))
         .and_then(|store| {
-            store
-                .begin(source, destination, verify, command.jobs)
-                .map(|operation| (store, operation))
+            let wanted = Wanted { source, destination, only: None, verify, jobs: command.jobs };
+            store.begin(&wanted).map(|operation| (store, operation))
         });
     let code = match operation {
         Ok((store, operation)) => {
@@ -73,14 +73,9 @@ pub fn run(command: &Command) -> ExitCode {
             let progress = Progress::default();
             let summary = watched(&progress, || {
                 copy(&Request {
-                    source,
-                    destination,
                     verify,
                     jobs: command.jobs,
-                    cancel: &CANCEL,
-                    progress: &progress,
-                    journal: None,
-                    checkpoint: &Unattended,
+                    ..Request::new(source, destination, &CONTROL, &progress)
                 })
             });
             if summary.rejected.is_none() {
@@ -169,7 +164,7 @@ fn finish(store: &Store, operation: Operation) -> u8 {
     while let Some(now) = operation.take() {
         let start = Instant::now();
         let progress = Progress::default();
-        let ran = watched(&progress, || now.run(&CANCEL, &progress, &Unattended));
+        let ran = watched(&progress, || now.run(&CONTROL, &progress, None, &Unattended));
         let side = match ran {
             Ran::Finished(summary) => return tell(&summary, start.elapsed()),
             Ran::Halfway(summary, trouble) => {
@@ -191,10 +186,10 @@ fn finish(store: &Store, operation: Operation) -> u8 {
         eprintln!("The drive with {} is not here.", place.shown.display());
         if io::stderr().is_terminal() {
             eprintln!("Waiting for it. Ctrl+C leaves the rest for later.");
-            while place.find().is_none() && !CANCEL.load(Ordering::Relaxed) {
+            while place.find().is_none() && !CONTROL.is_cancelled() {
                 thread::sleep(Duration::from_millis(500));
             }
-            if !CANCEL.load(Ordering::Relaxed) {
+            if !CONTROL.is_cancelled() {
                 match store.resume(id) {
                     Ok(again) => operation = Some(again),
                     Err(error) => eprintln!("It could not be picked up: {error}"),

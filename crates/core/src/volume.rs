@@ -11,10 +11,15 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
-    GetDiskFreeSpaceExW, GetFinalPathNameByHandleW, GetVolumeInformationW,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeInformationW,
     GetVolumePathNamesForVolumeNameW, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+};
 
 /// How the name of every local volume starts. It goes on with an identifier that Windows remembers.
 const VOLUME: &str = r"\\?\Volume{";
@@ -158,6 +163,42 @@ pub fn is_too_big(root: &Path, size: u64) -> bool {
     });
     // FAT and FAT32 write the size with 32 bits. exFAT is another thing.
     found.is_ok() && size > u64::from(u32::MAX) && text(&name).to_string_lossy().starts_with("FAT")
+}
+
+/// Whether a drive says that jumping from one file to another costs it nothing, as an SSD inside the
+/// computer does. Any doubt counts as a no: one file at a time suits them all.
+pub fn is_nimble(real: &Path) -> bool {
+    const FIXED: u32 = 3;
+    let root = root(real);
+    let name = wide(root.as_os_str());
+    // SAFETY: `name` is null-terminated.
+    if unsafe { GetDriveTypeW(name.as_ptr()) } != FIXED {
+        return false;
+    }
+    // Without its last `\` it is the drive itself, and not its first folder.
+    let drive = OsString::from_wide(&name[..name.len() - 2]);
+    let Ok(drive) = File::options().access_mode(0).open(drive) else { return false };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR { Version: 0, Size: 0, IncursSeekPenalty: 1 };
+    let mut length = 0;
+    // SAFETY: the handle is open, and each length passed is that of the structure next to it.
+    let found = check(unsafe {
+        DeviceIoControl(
+            drive.as_raw_handle(),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of_val(&query) as u32,
+            (&raw mut answer).cast(),
+            size_of_val(&answer) as u32,
+            &mut length,
+            ptr::null_mut(),
+        )
+    });
+    found.is_ok() && length as usize >= size_of_val(&answer) && answer.IncursSeekPenalty == 0
 }
 
 fn capacity(root: &Path) -> io::Result<u64> {

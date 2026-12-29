@@ -28,8 +28,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// The last byte is the version of the format.
 const HEADER: [u8; 8] = *b"FiuJrnl\x01";
 const SUM: usize = 8;
-/// No record gets close. A longer one is garbage.
-const LONGEST: usize = 1 << 20;
+/// A longer record is garbage. The only one that can get long is an order with many names.
+const LONGEST: usize = 64 << 20;
 
 /// How often the journal itself is sent to the drive. Losing the end only means comparing again.
 const FLUSH_EVERY: Duration = Duration::from_secs(5);
@@ -56,6 +56,8 @@ fn key(relative: &Path) -> Key {
 pub struct Order {
     pub source: Place,
     pub destination: Place,
+    /// Only these, out of what is inside the source.
+    pub only: Option<Vec<OsString>>,
     pub verify: Verify,
     pub jobs: usize,
     /// Seconds since 1970.
@@ -80,6 +82,17 @@ enum Record {
     File(Key, Done),
     /// The copy stopped in an orderly way: nothing before this is in doubt.
     Settled,
+    /// Somebody chose to leave this one as it was.
+    Skipped(Key),
+    /// Somebody chose to keep both, and this is the name of the one that arrives.
+    Kept(Key, OsString),
+}
+
+/// What somebody decided about a name that was taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Resolved {
+    Skipped,
+    Kept(OsString),
 }
 
 pub struct Journal {
@@ -88,6 +101,7 @@ pub struct Journal {
     /// What earlier runs did. This one only adds to the file.
     folders: HashSet<Key>,
     files: HashMap<Key, Done>,
+    resolved: HashMap<Key, Resolved>,
     /// Files published after this moment are in doubt.
     doubt_from: u64,
     resumed: bool,
@@ -126,6 +140,7 @@ impl Journal {
             order,
             folders: HashSet::new(),
             files: HashMap::new(),
+            resolved: HashMap::new(),
             doubt_from: 0,
             resumed: false,
             temporaries: AtomicU64::new(0),
@@ -139,6 +154,7 @@ impl Journal {
         let mut reader = BufReader::new(&mut file);
         let (mut order, mut end) = read_order(&mut reader)?;
         let (mut folders, mut files) = (HashSet::new(), HashMap::new());
+        let mut resolved = HashMap::new();
         let (mut last, mut settled) = (0, true);
         while let Some((record, bytes)) = read(&mut reader)? {
             match record {
@@ -151,6 +167,8 @@ impl Journal {
                     files.insert(key, done);
                 }
                 Record::Settled => settled = true,
+                Record::Skipped(key) => drop(resolved.insert(key, Resolved::Skipped)),
+                Record::Kept(key, name) => drop(resolved.insert(key, Resolved::Kept(name))),
             }
             end += bytes;
         }
@@ -158,7 +176,14 @@ impl Journal {
         file.set_len(end)?;
         file.seek(SeekFrom::Start(end))?;
         let doubt_from = if settled { u64::MAX } else { last.saturating_sub(IN_DOUBT) };
-        Ok(Self { folders, files, doubt_from, resumed: true, ..Self::new(id, order, file) })
+        Ok(Self {
+            folders,
+            files,
+            resolved,
+            doubt_from,
+            resumed: true,
+            ..Self::new(id, order, file)
+        })
     }
 
     pub fn id(&self) -> u64 {
@@ -206,6 +231,18 @@ impl Journal {
                 && done.source_written == source.last_write_time()
                 && done.written == there.last_write_time()
         })
+    }
+
+    pub(crate) fn resolved(&self, relative: &Path) -> Option<Resolved> {
+        self.resolved.get(&key(relative)).cloned()
+    }
+
+    pub(crate) fn skipped(&self, relative: &Path) {
+        self.append(&Record::Skipped(key(relative)));
+    }
+
+    pub(crate) fn kept(&self, relative: &Path, name: &OsStr) {
+        self.append(&Record::Kept(key(relative), name.to_owned()));
     }
 
     pub(crate) fn folder(&self, relative: &Path) {
@@ -343,6 +380,9 @@ fn frame(record: &Record) -> Vec<u8> {
                     put_text(&mut bytes, text);
                 }
             }
+            // Everything and nothing are not the same.
+            put(&mut bytes, &[order.only.as_ref().map_or(0, |only| only.len() as u64 + 1)]);
+            order.only.iter().flatten().for_each(|name| put_text(&mut bytes, name));
         }
         Record::Folder(key) => {
             bytes.push(b'D');
@@ -355,6 +395,15 @@ fn frame(record: &Record) -> Vec<u8> {
             put(&mut bytes, &[done.size, done.source_written, done.written, done.at, compared]);
         }
         Record::Settled => bytes.push(b'S'),
+        Record::Skipped(key) => {
+            bytes.push(b'N');
+            bytes.extend(key);
+        }
+        Record::Kept(key, name) => {
+            bytes.push(b'K');
+            bytes.extend(key);
+            put_text(&mut bytes, name);
+        }
     }
     let length = (bytes.len() - 4) as u32;
     bytes[..4].copy_from_slice(&length.to_le_bytes());
@@ -399,6 +448,10 @@ impl Pieces<'_> {
                 started: self.number()?,
                 source: self.place()?,
                 destination: self.place()?,
+                only: match self.number()? {
+                    0 => None,
+                    names => Some((1..names).map(|_| self.text()).collect::<Option<_>>()?),
+                },
             })),
             [b'D'] => Record::Folder(self.take()?),
             [b'F'] => {
@@ -413,6 +466,8 @@ impl Pieces<'_> {
                 Record::File(key, done)
             }
             [b'S'] => Record::Settled,
+            [b'N'] => Record::Skipped(self.take()?),
+            [b'K'] => Record::Kept(self.take()?, self.text()?),
             _ => return None,
         };
         self.0.is_empty().then_some(record)
@@ -476,7 +531,14 @@ mod tests {
         let network = PathBuf::from(r"\\?\UNC\server\folder\to");
         let destination =
             Place { volume: None, path: network.clone(), shown: network, label: "".into() };
-        Order { source, destination, verify: Verify::Blake3, jobs: 4, started: now() }
+        Order {
+            source,
+            destination,
+            only: Some(vec!["one".into(), "".into()]),
+            verify: Verify::Blake3,
+            jobs: 4,
+            started: now(),
+        }
     }
 
     struct Folder(PathBuf);
@@ -507,6 +569,8 @@ mod tests {
         journal.file(Path::new("a/not"), &metadata, &metadata, false);
         assert_eq!(peek(&folder.0, 9).unwrap(), order_at(&journal));
         assert_eq!(Journal::open(&folder.0, 9).err().unwrap().kind(), ErrorKind::ResourceBusy);
+        journal.skipped(Path::new("a/skipped"));
+        journal.kept(Path::new("a/kept"), OsStr::new("kept (2)"));
         journal.settle().unwrap();
         drop(journal);
 
@@ -517,6 +581,11 @@ mod tests {
         let is_done =
             |journal: &Journal, name| journal.is_done(Path::new(name), &metadata, &metadata);
         assert!(is_done(&journal, "a/compared"));
+        assert_eq!(*journal.order(), peek(&folder.0, 9).unwrap());
+        assert_eq!(journal.resolved(Path::new("a/skipped")), Some(Resolved::Skipped));
+        let kept = Some(Resolved::Kept("kept (2)".into()));
+        assert_eq!(journal.resolved(Path::new("a/kept")), kept);
+        assert_eq!(journal.resolved(Path::new("a/compared")), None);
         assert!(!is_done(&journal, "a/not") && !is_done(&journal, "a/unknown"));
         // An abrupt end puts the last moments in doubt.
         journal.file(Path::new("late"), &metadata, &metadata, true);
