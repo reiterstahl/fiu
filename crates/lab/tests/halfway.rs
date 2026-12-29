@@ -250,6 +250,20 @@ fn it_can_stop_many_times() {
     assert!(scene.finish().kept_bytes >= 48 * MEGA);
 }
 
+#[test]
+fn garbage_with_the_same_number_in_another_folder_is_deleted() {
+    let scene = Scene::new();
+    scene.postponed_at(8 * MEGA);
+    // Each run counts its temporaries from the beginning, so an abrupt end can leave this.
+    let kept = temporaries(&scene.inner()).remove(0);
+    fs::write(scene.to.join(kept.file_name().unwrap()), "garbage").unwrap();
+    let now = scene.finish();
+    assert!(now.kept_bytes >= 8 * MEGA, "the good one was still of use: {now:?}");
+    for folder in [&scene.to, &scene.inner()] {
+        assert!(temporaries(folder).is_empty());
+    }
+}
+
 fn change(path: &Path, place: u64, bytes: &[u8]) {
     let mut file = File::options().write(true).open(path).unwrap();
     file.seek(SeekFrom::Start(place)).unwrap();

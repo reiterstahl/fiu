@@ -309,9 +309,14 @@ impl Journal {
         Some(self.halfways().remove(&key(relative))?.1)
     }
 
-    /// Whether there may still be a use for a temporary, given its name.
-    pub(crate) fn may_need(&self, name: &OsStr) -> bool {
-        self.halfways().values().any(|&(_, number)| *name == *self.temporary(number))
+    /// Whether there may still be a use for a temporary, given its name and its folder, from the root
+    /// of the copy. `None` if a file is copied on its own.
+    ///
+    /// Each run counts from the beginning, so in another folder that name may be garbage.
+    pub(crate) fn may_need(&self, folder: Option<&Path>, name: &OsStr) -> bool {
+        self.halfways().values().any(|(relative, number)| {
+            relative.parent() == folder && *name == *self.temporary(*number)
+        })
     }
 
     /// The ones that nobody asked for: where they are, from the root of the copy, and their number.
@@ -775,8 +780,12 @@ mod tests {
         assert!(is_done(&journal, "a/compared"));
         assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), Some(reached)));
         assert_eq!(journal.unclaimed(), [(PathBuf::from("a/halfway"), 3)]);
-        assert!(journal.may_need(OsStr::new(".fiu-0000000000000009-3.tmp")));
-        assert!(!journal.may_need(OsStr::new(".fiu-0000000000000009-4.tmp")));
+        let may_need = |folder: Option<&str>, number| {
+            let name = format!(".fiu-0000000000000009-{number}.tmp");
+            journal.may_need(folder.map(Path::new), OsStr::new(&name))
+        };
+        assert!(may_need(Some("a"), 3) && !may_need(Some("a"), 4));
+        assert!(!may_need(Some(""), 3) && !may_need(None, 3));
         assert_eq!(journal.take_halfway(Path::new("a/halfway")), Some(3));
         assert_eq!(journal.take_halfway(Path::new("a/halfway")), None);
         assert_eq!(journal.resolved(Path::new("a/skipped")), Some(Resolved::Skipped));

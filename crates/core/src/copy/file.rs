@@ -255,15 +255,16 @@ fn has_same_content(
 }
 
 /// Deletes the temporaries that earlier runs of this copy could not. Nobody else uses that prefix,
-/// and nobody else is running this copy: its journal is ours.
-pub(super) fn sweep(folder: &Path, journal: &Journal) -> Vec<Leftover> {
+/// and nobody else is running this copy: its journal is ours. `relative` is the same folder from the
+/// root of the copy, or `None` if a file is copied on its own.
+pub(super) fn sweep(folder: &Path, relative: Option<&Path>, journal: &Journal) -> Vec<Leftover> {
     let prefix = journal.prefix();
     let ours = |path: &Path| {
         path.file_name().is_some_and(|name| {
             name.as_encoded_bytes().starts_with(prefix.as_bytes())
                 && name.as_encoded_bytes().ends_with(b".tmp")
                 // The ones that are halfway wait for their file.
-                && !journal.may_need(name)
+                && !journal.may_need(relative, name)
         })
     };
     let entries = match folder.read_dir() {

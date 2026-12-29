@@ -52,7 +52,7 @@ pub fn copy(request: &Request) -> Summary {
                     let _ = record.destination.set(identity);
                 }
                 if !root.is_new {
-                    record.sweep(&root.destination_path);
+                    record.sweep(&root.destination_path, Some(Path::new("")));
                 }
                 copy_tree(request, root, &record);
             }
@@ -68,7 +68,7 @@ pub fn copy(request: &Request) -> Summary {
             Ok((source, destination)) => {
                 record.drives(&source, &destination);
                 if let Some(folder) = destination.parent() {
-                    record.sweep(folder);
+                    record.sweep(folder, None);
                 }
                 copy_located(request, &source, &destination)
             }
@@ -599,7 +599,7 @@ fn create(
         }
     };
     if !is_new {
-        record.sweep(&destination_path);
+        record.sweep(&destination_path, Some(&relative));
     }
     let resumed = record.request.resumed();
     let ours = is_new || is_ours(record.request, &relative);
@@ -791,9 +791,9 @@ impl<'a> Record<'a> {
     }
 
     /// Cleans what an abrupt end left in a folder of the destination.
-    fn sweep(&self, folder: &Path) {
+    fn sweep(&self, folder: &Path, relative: Option<&Path>) {
         if let Some(journal) = self.request.resumed() {
-            for left in file::sweep(folder, journal) {
+            for left in file::sweep(folder, relative, journal) {
                 self.leftover(left);
             }
         }
