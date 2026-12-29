@@ -175,6 +175,7 @@ pub struct End {
 }
 
 struct Inside {
+    id: Option<u64>,
     phase: Phase,
     route: Route,
     verifies: bool,
@@ -202,6 +203,8 @@ struct Shared {
 
 /// What the window needs to know at one moment.
 pub struct Sight {
+    /// The number of its journal.
+    pub id: Option<u64>,
     pub phase: Phase,
     pub route: Route,
     pub verifies: bool,
@@ -221,6 +224,7 @@ impl Running {
         let shared = Arc::new(Shared {
             control: Control::new(),
             inside: Mutex::new(Inside {
+                id: None,
                 phase: Phase::Starting,
                 route: job.route(),
                 verifies: job.verifies(),
@@ -246,6 +250,7 @@ impl Running {
         let control = &self.shared.control;
         let inside = self.shared.inside();
         Sight {
+            id: inside.id,
             phase: inside.phase,
             route: inside.route.clone(),
             verifies: inside.verifies,
@@ -379,6 +384,7 @@ impl Shared {
             let mut inside = self.inside();
             inside.route = Route::of_order(&old.order);
             inside.can_wait = true;
+            inside.id = Some(old.id);
         }
         let mut operation = Some(operation);
         let mut end =

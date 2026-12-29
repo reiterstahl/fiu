@@ -312,6 +312,11 @@ fn work(
                     let _waiting = request.progress.follow(&source, job.size, Doing::Waiting);
                     turns.take()
                 });
+                if job.size >= BIG && record.is_over() {
+                    // It ended while this one was waiting.
+                    finish(job.folder, record);
+                    continue;
+                }
                 let report = copy_one(request, &source, &destination, &relative, may_exist, None);
                 if let (Outcome::Conflict { .. }, Some(ask)) = (&report.outcome, &ask) {
                     // It only fails if that thread died, and then the panic is on its way.

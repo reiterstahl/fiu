@@ -24,6 +24,8 @@ pub struct Progress {
     confirmed_bytes: AtomicU64,
     left_bytes: AtomicU64,
     kept_bytes: AtomicU64,
+    again_files: AtomicU64,
+    again_bytes: AtomicU64,
     conflicts: AtomicU64,
     errors: AtomicU64,
     files: Mutex<Files>,
@@ -168,6 +170,18 @@ impl Progress {
 
     pub(super) fn left(&self, bytes: u64) {
         self.left_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    /// An earlier run left this here, but it has to be looked at from the beginning: it is no longer
+    /// there, or it was halfway. If it is still good, it will be counted as something new.
+    pub(super) fn again(&self, files: u64, bytes: u64) {
+        self.again_files.fetch_add(files, Relaxed);
+        self.again_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    /// How much of what earlier runs did is counted anew, in files and in bytes.
+    pub(crate) fn counted_again(&self) -> (u64, u64) {
+        (self.again_files.load(Relaxed), self.again_bytes.load(Relaxed))
     }
 
     pub(super) fn conflict(&self) {

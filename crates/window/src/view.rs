@@ -220,8 +220,10 @@ impl Builder<'_> {
             let mut from = x + PAD;
             if let Some(icon) = icon {
                 let tone = Tone::Ink;
-                let (y, button) = (y + 10.0, Some(button));
-                self.view.signs.push(Sign { icon, x: from, y, size: 12.0, tone, button });
+                // The cross is drawn for the bar on top, in a smaller square.
+                let nudge = if icon == Icon::Close { 2.0 } else { 0.0 };
+                let (left, y, button) = (from + nudge, y + 10.0 + nudge, Some(button));
+                self.view.signs.push(Sign { icon, x: left, y, size: 12.0, tone, button });
                 from += 18.0;
             }
             let words = Rect::new(from, y + 7.0, x + width - PAD - from, 18.0);
@@ -260,7 +262,7 @@ impl Builder<'_> {
         const Y: f32 = 83.0;
         let mut x = MARGIN;
         if ok {
-            self.sign(Icon::Check, x, Y + 3.0, 12.0, Tone::Accent);
+            self.sign(Icon::Check, x, Y + 4.0, 12.0, Tone::Accent);
             x += 18.0;
         }
         let width = self.width(&files, Font::Normal) + 1.0;
@@ -378,7 +380,8 @@ fn top(app: &App, b: &mut Builder) {
     ] {
         let at = Rect::new(x, 0.0, 40.0, BAR);
         b.view.controls.push(Control { button, at, kind: Kind::Flat, name });
-        let sign = Sign { icon, x: x + 15.0, y: 11.0, size: 14.0, tone: Tone::Soft, button: None };
+        let lit = Some(button);
+        let sign = Sign { icon, x: x + 15.0, y: 11.0, size: 14.0, tone: Tone::Soft, button: lit };
         b.view.signs.push(sign);
     }
 }
@@ -747,7 +750,7 @@ fn detail(app: &App, b: &mut Builder) {
                 _ => (Font::Normal, Tone::Soft),
             };
             let sign = if first { Tone::Accent } else { Tone::Soft };
-            b.sign(Icon::Check, MARGIN, row + 3.0, 12.0, sign);
+            b.sign(Icon::Check, MARGIN, row + 4.0, 12.0, sign);
             let ago = words::ago(app.now.saturating_duration_since(file.at).as_secs());
             let at = Rect::new(RIGHT - 90.0, row, 90.0, 18.0);
             b.text(ago, at, Font::Small, Tone::Soft, Align::Right);

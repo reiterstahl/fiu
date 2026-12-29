@@ -394,6 +394,8 @@ impl App {
             let new = sight.problems.iter().map(|problem| Failure::from(&**problem));
             self.failures = carried.iter().cloned().chain(new).collect();
         }
+        // Whoever asks again for a copy that was waiting is going on with that one.
+        self.pending.retain(|pending| Some(pending.old.id) != sight.id);
         let (route, verifies) = (sight.route.clone(), sight.verifies);
         self.sight = Some(sight);
         if let Some(end) = end {
@@ -959,6 +961,20 @@ mod tests {
         assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
         assert!(scene.folder.join("backup/1.jpg").exists());
         assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn asking_again_for_a_pending_copy_goes_on_with_it() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        for _ in 0..2 {
+            scene.drop_on_backup(&["loose.txt"]);
+            scene.until(is_asking);
+            scene.press(Button::Postpone);
+            scene.until(|app| !app.is_busy());
+            assert_ended(&scene.app, Ending::Postponed);
+            assert_eq!(scene.app.pending.len(), 1);
+        }
     }
 
     #[test]

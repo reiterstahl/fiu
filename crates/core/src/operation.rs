@@ -4,8 +4,8 @@ use crate::awake::Awake;
 use crate::checkpoint::Checkpoint;
 use crate::control::Control;
 use crate::copy::{
-    Judge, Problem, Progress, Request, Side, Snapshot, Summary, Trouble, Verify, clean, copy,
-    final_name, random,
+    Judge, Problem, Progress, Request, Side, Summary, Trouble, Verify, clean, copy, final_name,
+    random,
 };
 use crate::journal::{self, Journal, Order, Reached};
 use crate::volume::Place;
@@ -199,25 +199,29 @@ impl Operation {
             return Ran::Finished(summary);
         }
         // If the drive went away, the last files are in doubt, and so they must stay.
-        let settled = self.0.settle(self.reached(&progress.look()), summary.lost.is_none());
+        let settled = self.0.settle(self.reached(progress), summary.lost.is_none());
         Ran::Halfway(summary, settled.err())
     }
 
-    fn reached(&self, now: &Snapshot) -> Reached {
+    fn reached(&self, progress: &Progress) -> Reached {
+        let now = progress.look();
         let mut reached = Reached {
             done: now.safe_bytes(),
             total: if now.all_found { now.found_bytes } else { 0 },
             files: now.published_files + now.confirmed_files,
             at: journal::now(),
         };
-        // If it stopped before going through everything that earlier runs had done, it did not lose
-        // any of it.
+        // It may have stopped before going through everything that earlier runs had done. The rest is
+        // still there, as far as anybody knows.
         if let Some(before) = self.0.reached()
             && (reached.total == 0 || reached.total == before.total)
         {
             reached.total = before.total;
-            reached.done = reached.done.max(before.done);
-            reached.files = reached.files.max(before.files);
+            let (files, bytes) = progress.counted_again();
+            let new = reached.done - now.confirmed_bytes;
+            reached.done = reached.done.max(before.done.saturating_sub(bytes) + new);
+            reached.files =
+                reached.files.max(before.files.saturating_sub(files) + now.published_files);
         }
         reached
     }

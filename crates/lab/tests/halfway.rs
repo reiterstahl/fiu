@@ -14,8 +14,12 @@ use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, thread};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+};
 
 const MEGA: u64 = 1 << 20;
 const SIZE: u64 = 60 * MEGA + 1234;
@@ -79,14 +83,21 @@ impl Scene {
             jobs: 2,
         };
         let operation = self.store().begin(&wanted).unwrap();
+        let has_ended = AtomicBool::new(false);
         let ran = thread::scope(|scope| {
             scope.spawn(|| {
+                be_quick();
                 while !progress.look().active.iter().any(|file| file.copied >= bytes) {
+                    if has_ended.load(Ordering::Relaxed) {
+                        return;
+                    }
                     thread::yield_now();
                 }
                 stop(&control);
             });
-            operation.run(&control, &progress, None, &Unattended)
+            let ran = operation.run(&control, &progress, None, &Unattended);
+            has_ended.store(true, Ordering::Relaxed);
+            ran
         });
         let Ran::Halfway(summary, None) = ran else { panic!("{ran:?}") };
         (summary, progress.look())
@@ -123,6 +134,47 @@ impl Scene {
             assert_eq!(before.file_attributes(), after.file_attributes(), "{name}");
         }
     }
+}
+
+/// Whoever stops a copy in the middle has to see it go by, however busy the computer is.
+fn be_quick() {
+    // SAFETY: it only changes the thread that calls it.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+}
+
+#[test]
+fn those_waiting_for_their_turn_do_not_begin() {
+    let scene = Scene::new();
+    for number in 0..5 {
+        fs::copy(scene.big(), scene.from.join(format!("inner/other {number}"))).unwrap();
+    }
+    let (summary, now) = scene.stopped_at(5 * MEGA, Control::postpone);
+    assert!(summary.cancelled && summary.problems.is_empty(), "{summary:?}");
+    let left = temporaries(&scene.inner());
+    assert_eq!(left.len(), now.halfway.len(), "{left:?}");
+    assert!(left.len() <= 2, "{left:?}");
+    scene.finish();
+}
+
+/// It must not say that something is there because it was there once.
+#[test]
+fn how_far_it_got_does_not_count_what_somebody_deleted() {
+    let scene = Scene::new();
+    let done = || scene.store().unfinished().unwrap()[0].reached.unwrap();
+    fs::write(scene.from.join("held"), "held").unwrap();
+    let held = File::options().read(true).share_mode(0).open(scene.from.join("held")).unwrap();
+    let run = || assert!(matches!(scene.run_with(&Control::new(), None).0, Ran::Halfway(..)));
+    run();
+    assert_eq!((done().done, done().files), (SIZE + 7, 2));
+    run();
+    assert_eq!((done().done, done().files), (SIZE + 7, 2));
+    fs::remove_dir_all(&scene.to).unwrap();
+    let now = scene.stopped_at(MEGA, Control::postpone).1;
+    // It may have stopped without having looked at the small one yet.
+    assert!(done().done <= now.safe_bytes() + 7, "{:?} {now:?}", done());
+    assert!(done().files <= now.published_files + 1, "{:?} {now:?}", done());
+    drop(held);
+    scene.finish();
 }
 
 #[test]

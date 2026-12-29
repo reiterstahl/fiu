@@ -40,7 +40,7 @@ phrases! {
     forget_question: "¿Quitarla? El archivo que quedó por la mitad se borra", "Remove it? The file left halfway is deleted";
     forget_it: "Quitar", "Remove";
     no: "No", "No";
-    safe_whenever: "Lo que ya llegó está a salvo. Retomalas cuando quieras.", "What already arrived is safe. Resume them whenever you want.";
+    safe_whenever: "Lo que ya llegó está a salvo. Seguí cuando quieras.", "What already arrived is safe. Go on whenever you want.";
     no_drive: "Falta el disco", "The drive is not here";
     cut_short: "Se cortó de golpe. Sigue donde quedó.", "It was cut short. It goes on from there.";
     looks: "Apariencia…", "Appearance…";

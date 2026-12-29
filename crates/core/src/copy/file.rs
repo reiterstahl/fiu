@@ -145,7 +145,13 @@ pub(super) fn copy_one(
         && let Some(journal) = request.resumed()
         && let Some(outcome) = confirm(request, journal, source_path, destination, relative)
     {
+        if !matches!(outcome, Outcome::Confirmed { .. } | Outcome::Cancelled) {
+            count_again(request, relative);
+        }
         return Report { outcome, leftover: None };
+    }
+    if over.is_none() {
+        count_again(request, relative);
     }
     let plan = match plan(source_path, destination, relative, may_exist, over) {
         Ok(plan) => plan,
@@ -167,6 +173,13 @@ pub(super) fn copy_one(
             Report { outcome, leftover: None }
         }
         Err(outcome) => Report { outcome, leftover: temporary.discard() },
+    }
+}
+
+/// What an earlier run left there is not there anymore.
+fn count_again(request: &Request, relative: &Path) {
+    if let Some(bytes) = request.resumed().and_then(|journal| journal.published(relative)) {
+        request.progress.again(1, bytes);
     }
 }
 
@@ -910,15 +923,18 @@ impl Temporary {
             .resumed()
             .and_then(|journal| Some((journal, journal.take_halfway(plan.relative)?)));
         match left {
-            Some((journal, number)) => Self {
-                path: plan.destination.with_file_name(journal.temporary(number)),
-                number,
-                is_known: true,
-                identity: None,
-                file: None,
-                head: None,
-                abandoned: None,
-            },
+            Some((journal, number)) => {
+                request.progress.again(0, plan.source.file_size());
+                Self {
+                    path: plan.destination.with_file_name(journal.temporary(number)),
+                    number,
+                    is_known: true,
+                    identity: None,
+                    file: None,
+                    head: None,
+                    abandoned: None,
+                }
+            }
             None => Self::beside(plan.destination, request.journal),
         }
     }

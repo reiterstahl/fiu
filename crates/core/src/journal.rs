@@ -312,6 +312,11 @@ impl Journal {
         self.files.contains_key(&key(relative))
     }
 
+    /// How big was the file that an earlier run published there.
+    pub(crate) fn published(&self, relative: &Path) -> Option<u64> {
+        self.files.get(&key(relative)).map(|done| done.size)
+    }
+
     pub(crate) fn resolved(&self, relative: &Path) -> Option<Resolved> {
         self.resolved.get(&key(relative)).cloned()
     }
