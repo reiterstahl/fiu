@@ -44,14 +44,16 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 - [x] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
 - [x] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
 - [x] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
-- [ ] **Al mover, borrar es lo último.** El original se va solo cuando la copia está comprobada y bien guardada.
+- [x] **Al mover, borrar es lo último.** El original se va solo cuando todo llegó, está comprobado y bien guardado.
 - [x] **Errores claros.** Qué archivo, en qué momento y por qué.
 
 ## Estado
 
-**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer, poner otras copias en cola y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los últimos que llegaron y los que fallaron, para reintentarlos. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
+**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer, poner otras copias en cola y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los últimos que llegaron y los que fallaron, para reintentarlos. Cuando todo sale bien se cierra sola, y eso también se puede apagar. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
 
-También puede hacer las copias del Explorador: copiás y pegás, o arrastrás, como siempre, y las hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
+También mueve. En el mismo disco es inmediato. Entre dos discos copia todo, lo comprueba y recién al final borra los originales. Si algo no llegó bien, no borra ninguno.
+
+También puede hacer las copias del Explorador: copiás y pegás, o arrastrás, como siempre, y las hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover desde ahí, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
 
 Falta probarla con discos USB, en la red y todos los días.
 
@@ -60,6 +62,7 @@ Además funciona desde la línea de comandos:
 ```powershell
 fiu copy D:\Videos\viaje.mov E:\Respaldo\viaje.mov
 fiu copy D:\Fotos E:\Fotos --jobs 4
+fiu move D:\Videos\2025 E:\Videos\2025
 ```
 
 Antes de darle a una copia su nombre final, Fiu la manda al disco, la vuelve a leer desde ahí y la compara con el original. Eso lleva tiempo, sobre todo con miles de archivos chicos. `--verify none` se lo salta.
@@ -120,7 +123,7 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Retomar después de una interrupción
 - [ ] Discos USB y red, y comparación con otros copiadores
 - [x] La ventana: arrastrar, mirar, pausar
-- [ ] Mover
+- [x] Mover
 - [x] Integración con el Explorador
 - [ ] Primera versión pública
 

@@ -58,6 +58,8 @@ pub struct Order {
     pub destination: Place,
     /// Only these, out of what is inside the source.
     pub only: Option<Vec<OsString>>,
+    /// The originals go away once everything is safe at the destination.
+    pub moves: bool,
     pub verify: Verify,
     pub jobs: usize,
     /// Seconds since 1970.
@@ -90,6 +92,8 @@ enum Record {
     Halfway(PathBuf, u64),
     /// How far it was when it stopped.
     Reached(Reached),
+    /// Everything had arrived, and it began to take the originals away.
+    Leaving,
 }
 
 /// How far a copy was when it stopped, in bytes.
@@ -124,6 +128,7 @@ pub struct Journal {
     /// Files published after this moment are in doubt.
     doubt_from: u64,
     resumed: bool,
+    leaving: bool,
     temporaries: AtomicU64,
     writer: Mutex<Writer>,
 }
@@ -165,6 +170,7 @@ impl Journal {
             reached: None,
             doubt_from: doubt_from.unwrap_or(u64::MAX),
             resumed: false,
+            leaving: false,
             temporaries: AtomicU64::new(0),
             writer: Mutex::new(Writer {
                 file,
@@ -177,12 +183,27 @@ impl Journal {
 
     /// Picks one up. It fails with [`ErrorKind::ResourceBusy`] if another copy is using it.
     pub fn open(folder: &Path, id: u64) -> io::Result<Self> {
-        let mut file = open(&folder.join(name(id)), false)?;
+        Self::load(id, open(&folder.join(name(id)), false)?)
+    }
+
+    /// The same journal, knowing now what this run did too.
+    pub(crate) fn reread(self) -> io::Result<Self> {
+        let id = self.id;
+        let writer = self.writer.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = writer.error {
+            return Err(error);
+        }
+        let mut file = writer.file;
+        file.seek(SeekFrom::Start(0))?;
+        Self::load(id, file)
+    }
+
+    fn load(id: u64, mut file: File) -> io::Result<Self> {
         let mut reader = BufReader::new(&mut file);
         let (mut order, mut end) = read_order(&mut reader)?;
         let (mut folders, mut files) = (HashSet::new(), HashMap::new());
         let (mut resolved, mut halfway) = (HashMap::new(), HashMap::new());
-        let mut reached = None;
+        let (mut reached, mut leaving) = (None, false);
         let (mut last, mut settled) = (0, true);
         while let Some((record, bytes)) = read(&mut reader)? {
             match record {
@@ -204,6 +225,7 @@ impl Journal {
                     halfway.insert(key(&relative), (relative, number));
                 }
                 Record::Reached(how_far) => reached = Some(how_far),
+                Record::Leaving => leaving = true,
             }
             end += bytes;
         }
@@ -218,6 +240,7 @@ impl Journal {
             halfway: Mutex::new(halfway),
             reached,
             resumed: true,
+            leaving,
             ..Self::new(id, order, file, doubt_from)
         })
     }
@@ -243,6 +266,16 @@ impl Journal {
         self.resumed
     }
 
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving
+    }
+
+    /// From now on, an original that is not there is one that already went.
+    pub(crate) fn leave(&self) {
+        self.append(&Record::Leaving);
+        self.sync();
+    }
+
     /// Every temporary of this copy starts with this, in this run and in all the others.
     pub(crate) fn prefix(&self) -> String {
         prefix(self.id)
@@ -260,6 +293,10 @@ impl Journal {
     /// in a big file, nobody would know what that temporary was.
     pub(crate) fn began(&self, relative: &Path, number: u64) {
         self.append(&Record::Halfway(relative.to_owned(), number));
+        self.sync();
+    }
+
+    fn sync(&self) {
         let mut writer = self.lock();
         if writer.error.is_none() {
             writer.error = writer.file.sync_all().err();
@@ -272,9 +309,14 @@ impl Journal {
         Some(self.halfways().remove(&key(relative))?.1)
     }
 
-    /// Whether there may still be a use for a temporary, given its name.
-    pub(crate) fn may_need(&self, name: &OsStr) -> bool {
-        self.halfways().values().any(|&(_, number)| *name == *self.temporary(number))
+    /// Whether there may still be a use for a temporary, given its name and its folder, from the root
+    /// of the copy. `None` if a file is copied on its own.
+    ///
+    /// Each run counts from the beginning, so in another folder that name may be garbage.
+    pub(crate) fn may_need(&self, folder: Option<&Path>, name: &OsStr) -> bool {
+        self.halfways().values().any(|(relative, number)| {
+            relative.parent() == folder && *name == *self.temporary(*number)
+        })
     }
 
     /// The ones that nobody asked for: where they are, from the root of the copy, and their number.
@@ -493,7 +535,9 @@ fn frame(record: &Record) -> Vec<u8> {
         Record::Order(order) => {
             bytes.push(b'O');
             let verify = u64::from(order.verify == Verify::Blake3);
-            put(&mut bytes, &[verify, order.jobs as u64, order.started]);
+            // An older version does not know what the second bit is, and only copies.
+            let how = verify | u64::from(order.moves) << 1;
+            put(&mut bytes, &[how, order.jobs as u64, order.started]);
             for place in [&order.source, &order.destination] {
                 let volume = place.volume.as_ref();
                 let numbers = volume.map_or([0, 0], |v| [u64::from(v.serial), v.capacity]);
@@ -518,6 +562,7 @@ fn frame(record: &Record) -> Vec<u8> {
             put(&mut bytes, &[done.size, done.source_written, done.written, done.at, compared]);
         }
         Record::Settled => bytes.push(b'S'),
+        Record::Leaving => bytes.push(b'L'),
         Record::Skipped(key) => {
             bytes.push(b'N');
             bytes.extend(key);
@@ -574,17 +619,21 @@ impl Pieces<'_> {
 
     fn record(&mut self) -> Option<Record> {
         let record = match self.take()? {
-            [b'O'] => Record::Order(Box::new(Order {
-                verify: if self.number()? == 1 { Verify::Blake3 } else { Verify::None },
-                jobs: self.number()? as usize,
-                started: self.number()?,
-                source: self.place()?,
-                destination: self.place()?,
-                only: match self.number()? {
-                    0 => None,
-                    names => Some((1..names).map(|_| self.text()).collect::<Option<_>>()?),
-                },
-            })),
+            [b'O'] => {
+                let how = self.number()?;
+                Record::Order(Box::new(Order {
+                    moves: how & 2 != 0,
+                    verify: if how & 1 != 0 { Verify::Blake3 } else { Verify::None },
+                    jobs: self.number()? as usize,
+                    started: self.number()?,
+                    source: self.place()?,
+                    destination: self.place()?,
+                    only: match self.number()? {
+                        0 => None,
+                        names => Some((1..names).map(|_| self.text()).collect::<Option<_>>()?),
+                    },
+                }))
+            }
             [b'D'] => Record::Folder(self.take()?),
             [b'F'] => {
                 let key = self.take()?;
@@ -598,6 +647,7 @@ impl Pieces<'_> {
                 Record::File(key, done)
             }
             [b'S'] => Record::Settled,
+            [b'L'] => Record::Leaving,
             [b'N'] => Record::Skipped(self.take()?),
             [b'K'] => Record::Kept(self.take()?, self.text()?),
             [b'H'] => {
@@ -677,6 +727,7 @@ mod tests {
             source,
             destination,
             only: Some(vec!["one".into(), "".into()]),
+            moves: true,
             verify: Verify::Blake3,
             jobs: 4,
             started: now(),
@@ -729,8 +780,12 @@ mod tests {
         assert!(is_done(&journal, "a/compared"));
         assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), Some(reached)));
         assert_eq!(journal.unclaimed(), [(PathBuf::from("a/halfway"), 3)]);
-        assert!(journal.may_need(OsStr::new(".fiu-0000000000000009-3.tmp")));
-        assert!(!journal.may_need(OsStr::new(".fiu-0000000000000009-4.tmp")));
+        let may_need = |folder: Option<&str>, number| {
+            let name = format!(".fiu-0000000000000009-{number}.tmp");
+            journal.may_need(folder.map(Path::new), OsStr::new(&name))
+        };
+        assert!(may_need(Some("a"), 3) && !may_need(Some("a"), 4));
+        assert!(!may_need(Some(""), 3) && !may_need(None, 3));
         assert_eq!(journal.take_halfway(Path::new("a/halfway")), Some(3));
         assert_eq!(journal.take_halfway(Path::new("a/halfway")), None);
         assert_eq!(journal.resolved(Path::new("a/skipped")), Some(Resolved::Skipped));

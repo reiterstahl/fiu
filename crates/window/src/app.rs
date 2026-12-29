@@ -30,6 +30,8 @@ pub enum Button {
     Close,
     ChooseFiles,
     ChooseFolder,
+    /// What to do with what arrives: copy it, or move it.
+    ToMove(bool),
     Pause,
     GoOn,
     Postpone,
@@ -65,8 +67,11 @@ pub enum Effect {
     Choose {
         folder: bool,
     },
-    /// Ask where to copy those.
-    AskDestination(Vec<PathBuf>),
+    /// Ask where to copy those, or where to move them.
+    AskDestination {
+        files: Vec<PathBuf>,
+        moves: bool,
+    },
     Menu,
     Minimize,
     Open(PathBuf),
@@ -136,6 +141,9 @@ pub struct Done {
     pub route: Route,
     pub last: Snapshot,
     pub verifies: bool,
+    pub moves: bool,
+    /// It was a move inside one drive.
+    pub renamed: bool,
     /// Which one it is among the pending ones.
     pub id: Option<u64>,
 }
@@ -158,6 +166,10 @@ pub struct App {
     store: Option<Store>,
     pub verify: bool,
     pub looks: Looks,
+    /// Whether the window closes by itself when everything went well.
+    pub leaves: bool,
+    /// Whether what arrives next is to be moved. It only lasts for one time.
+    pub moves: bool,
     running: Option<(Job, Running)>,
     pub queue: VecDeque<Job>,
     /// From the oldest to the newest.
@@ -197,6 +209,8 @@ impl App {
             store,
             verify,
             looks,
+            leaves: true,
+            moves: false,
             running: None,
             queue: VecDeque::new(),
             pending: old.into_iter().map(Pending::new).collect(),
@@ -253,6 +267,20 @@ impl App {
         sight.is_some_and(|it| it.phase == Phase::Waiting || it.question.is_some())
             || self.asking() != Asking::Nothing
             || !self.troubles.is_empty()
+    }
+
+    /// Whether everything ended without any problem, and there is nothing left to do here.
+    pub fn is_settled(&self) -> bool {
+        let well = |done: &Done| {
+            matches!(done.ending, Ending::Whole | Ending::Unchecked | Ending::Skipped(_))
+        };
+        !self.is_busy()
+            && self.queue.is_empty()
+            && self.pending.is_empty()
+            && !self.is_dressing
+            && !self.speaks()
+            && self.troubles().all == 0
+            && self.done.as_ref().is_some_and(well)
     }
 
     pub fn panel(&self) -> Panel<'_> {
@@ -321,8 +349,12 @@ impl App {
         Troubles { list, all, retry_all }
     }
 
-    /// The person chose where to copy those.
-    pub fn copy(&mut self, sources: Vec<PathBuf>, folder: &Path) {
+    pub fn is_moving_away(&self) -> bool {
+        self.running.as_ref().is_some_and(|(job, _)| job.moves())
+    }
+
+    /// The person chose where to copy those, or where to move them.
+    pub fn bring(&mut self, sources: Vec<PathBuf>, folder: &Path, moves: bool) {
         if self.closing.is_some() {
             return;
         }
@@ -333,8 +365,9 @@ impl App {
             }
             self.is_open = false;
         }
+        self.moves = false;
         for wish in wishes(sources, folder, self.verify) {
-            self.enqueue(Job::New(wish));
+            self.enqueue(Job::New(Wish { moves, ..wish }));
         }
     }
 
@@ -433,7 +466,9 @@ impl App {
         };
         let id = end.later.as_ref().map(|old| old.id);
         self.numbers = end.last.clone();
-        self.done = Some(Done { ending, route, last: end.last, verifies, id });
+        let moves = job.as_ref().is_some_and(Job::moves);
+        let renamed = end.summary.as_ref().is_some_and(|summary| summary.renamed);
+        self.done = Some(Done { ending, route, last: end.last, verifies, moves, renamed, id });
         match (stopped, end.later, self.again.take()) {
             (true, later, _) => {
                 self.pending.extend(later.map(Pending::new));
@@ -468,6 +503,7 @@ impl App {
                 self.asking_to_stop = true;
                 self.closing_after = true;
             }
+            (Button::ToMove(moves), _) => self.moves = moves,
             (Button::ChooseFiles, _) => return vec![Effect::Choose { folder: false }],
             (Button::ChooseFolder, _) => return vec![Effect::Choose { folder: true }],
             (Button::Pause, Some(running)) => running.pause(),
@@ -779,7 +815,7 @@ fn wishes(sources: Vec<PathBuf>, folder: &Path, verify: bool) -> Vec<Wish> {
             _ => {
                 let label = Place::of(&source).map(|place| place.label).unwrap_or_default();
                 let destination = folder.join(drive_name(&source, &label.to_string_lossy()));
-                wishes.push(Wish { source, destination, only: None, verify });
+                wishes.push(Wish { source, destination, only: None, moves: false, verify });
             }
         }
     }
@@ -788,6 +824,7 @@ fn wishes(sources: Vec<PathBuf>, folder: &Path, verify: bool) -> Vec<Wish> {
         source,
         destination: folder.to_owned(),
         only: Some(names),
+        moves: false,
         verify,
     }));
     wishes
@@ -836,7 +873,7 @@ mod tests {
 
         fn drop_on_backup(&mut self, names: &[&str]) {
             let sources = names.iter().map(|name| self.folder.join(name)).collect();
-            self.app.copy(sources, &self.folder.join("backup"));
+            self.app.bring(sources, &self.folder.join("backup"), false);
         }
 
         fn press(&mut self, button: Button) -> Vec<Effect> {
@@ -884,6 +921,52 @@ mod tests {
         let [Effect::Open(folder)] = &scene.press(Button::OpenFolder)[..] else { panic!() };
         assert!(folder.ends_with("backup") && folder.is_dir(), "{folder:?}");
         assert_eq!(scene.press(Button::Close), [Effect::Exit]);
+    }
+
+    #[test]
+    fn moving_takes_the_originals_away_and_only_lasts_once() {
+        let mut scene = Scene::new();
+        scene.press(Button::ToMove(true));
+        assert!(scene.app.moves);
+        let sources = ["photos", "loose.txt"].map(|name| scene.folder.join(name)).to_vec();
+        scene.app.bring(sources, &scene.folder.join("backup"), true);
+        assert!(!scene.app.moves, "the next one is a copy again");
+        assert!(scene.app.is_moving_away());
+        scene.until(|app| !app.is_busy());
+        let done = scene.app.done.as_ref().unwrap();
+        assert!(done.moves && done.renamed && done.id.is_none(), "it is the same drive");
+        assert_eq!(scene.reads("photos/trip/3.jpg"), "photos/trip/3.jpg".repeat(1000));
+        assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
+        assert!(!scene.folder.join("photos").exists());
+        assert!(!scene.folder.join("loose.txt").exists());
+        assert!(scene.app.pending.is_empty());
+    }
+
+    #[test]
+    fn moving_over_another_file_asks_and_skipping_keeps_the_original() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        let source = scene.folder.join("loose.txt");
+        scene.app.bring(vec![source.clone()], &scene.folder.join("backup"), true);
+        scene.until(is_asking);
+        assert!(source.exists());
+        scene.press(Button::Skip);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Skipped(1));
+        assert_eq!(scene.reads("loose.txt"), "mine");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "loose.txt".repeat(1000));
+    }
+
+    #[test]
+    fn nothing_is_moved_without_a_journal() {
+        let mut scene = Scene::new();
+        scene.app = App::new(None, true, Looks::default());
+        let source = scene.folder.join("loose.txt");
+        scene.app.bring(vec![source.clone()], &scene.folder.join("backup"), true);
+        scene.until(|app| !app.is_busy());
+        assert!(scene.app.troubles().all > 0);
+        assert!(source.exists());
+        assert!(!scene.folder.join("backup/loose.txt").exists());
     }
 
     #[test]
@@ -1125,7 +1208,7 @@ mod tests {
         let mut scene = Scene::new();
         let sources = vec![scene.folder.join("loose.txt")];
         let folder = scene.folder.path().to_owned();
-        scene.app.copy(sources, &folder);
+        scene.app.bring(sources, &folder, false);
         scene.until(|app| !app.is_busy());
         assert_ended(&scene.app, Ending::WithTrouble);
         assert_eq!(scene.app.troubles().retry_all, Retry::No);

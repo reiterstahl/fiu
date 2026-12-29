@@ -27,6 +27,20 @@ phrases! {
     or_paste: "O copialos en el Explorador y pegalos con Ctrl+V", "Or copy them in Explorer and paste them with Ctrl+V";
     where_to: "¿Dónde dejo la copia?", "Where should the copy go?";
     copy_here: "Copiar acá", "Copy here";
+    where_to_move: "¿A dónde lo muevo?", "Where should it go?";
+    move_here: "Mover acá", "Move here";
+    to_copy: "Copiar", "Copy";
+    to_move: "Mover", "Move";
+    originals_go_last: "Los originales se borran al final, si todo llegó bien", "The originals are deleted at the end, if everything arrived well";
+    moving: "Moviendo", "Moving";
+    removing: "Borrando los originales", "Deleting the originals";
+    all_arrived: "Todo llegó y está comprobado", "Everything arrived and was checked";
+    moved: "Movido", "Moved";
+    moved_and_checked: "Movido, y está entero", "Moved, and it is all there";
+    checked_before: "Cada copia se comprobó antes de borrar su original", "Every copy was checked before deleting its original";
+    same_drive: "Es el mismo disco: no hizo falta copiar nada", "It is the same drive: there was nothing to copy";
+    originals_stay: "No se borró ningún original", "No original was deleted";
+    some_originals_stay: "Lo que llegó, queda. Faltan originales por borrar", "What arrived stays. Some originals are still there";
     keep_going: "Seguir", "Go on";
     take_up: "Retomar", "Resume";
     take_up_all: "Retomar todas", "Resume all";
@@ -97,6 +111,7 @@ phrases! {
     choose_files: "Elegir archivos", "Choose files";
     choose_folder: "Elegir carpeta", "Choose a folder";
     verify_menu: "Comprobar las copias", "Check the copies";
+    leave_menu: "Cerrar al terminar, si todo salió bien", "Close when done, if everything went well";
     explorer_menu: "Copiar con Fiu en el Explorador", "Copy with Fiu in Explorer";
     lost_list: "Fiu no pudo leer qué había que copiar. No se copió nada: volvé a pegarlo.", "Fiu could not read what to copy. Nothing was copied: paste it again.";
     shutdown: "Fiu está copiando. Si apagás ahora, sigue la próxima vez donde quedó.", "Fiu is copying. If you shut down now, it will go on from there next time.";
@@ -162,6 +177,17 @@ pub fn speed(bytes_per_second: f64) -> String {
     format!("{}/s", size(bytes_per_second.max(0.0) as u64))
 }
 
+/// Files or folders.
+pub fn some_items(number: u64) -> String {
+    let noun = if number == 1 { say("elemento", "item") } else { say("elementos", "items") };
+    format!("{} {noun}", count(number))
+}
+
+/// `12 de 300`.
+pub fn part_files(part: u64, whole: u64) -> String {
+    format!("{} {} {}", count(part), say("de", "of"), count(whole))
+}
+
 pub fn files(done: u64, found: u64) -> String {
     let noun = if found == 1 { say("archivo", "file") } else { say("archivos", "files") };
     format!("{} {} {} {noun}", count(done), say("de", "of"), count(found))
@@ -219,6 +245,13 @@ pub fn skipped(count: u64) -> String {
         (false, 1) => "1 file was left as it was, as you asked".into(),
         (false, _) => format!("{} files were left as they were, as you asked", self::count(count)),
     }
+}
+
+/// When moving, not everything that went wrong was a copy.
+pub fn problems_moving(count: u64) -> String {
+    let noun = if count == 1 { say("archivo", "file") } else { say("archivos", "files") };
+    let count = self::count(count);
+    say(format!("{count} {noun} con problemas"), format!("{count} {noun} with problems"))
 }
 
 pub fn problems(count: u64) -> String {
@@ -286,7 +319,7 @@ pub mod trouble {
     //! Why something was not copied.
 
     use super::say;
-    use fiu_core::copy::{Rejection, Stage, Trouble};
+    use fiu_core::copy::{Rejection, Stage, Stay, Trouble};
 
     pub fn rejection(reason: Rejection) -> &'static str {
         match reason {
@@ -333,6 +366,11 @@ pub mod trouble {
             Stage::Publishing => {
                 say("no se le pudo dar su nombre", "it could not be given its name")
             }
+            Stage::Moving => say("no se pudo mover", "it could not be moved"),
+            Stage::Removing => say(
+                "la copia llegó, pero no se pudo borrar el original",
+                "the copy arrived, but the original could not be deleted",
+            ),
             Stage::FinishingFolder => {
                 say("no se pudieron poner las fechas", "the dates could not be set")
             }
@@ -348,6 +386,16 @@ pub mod trouble {
                 Some(reason) => reason.into(),
                 None => format!("{}. {}", self::stage(*stage), system(error)),
             },
+            Trouble::Stays(Stay::Changed) => say(
+                "la copia llegó, pero algo cambió mientras tanto: el original se queda",
+                "the copy arrived, but something changed in the meantime: the original stays",
+            )
+            .into(),
+            Trouble::Stays(Stay::HasMore) => say(
+                "la copia llegó, pero ese disco no guarda sus datos adicionales: el original se queda",
+                "the copy arrived, but that drive cannot keep its additional data: the original stays",
+            )
+            .into(),
             Trouble::Leftover(error) => format!(
                 "{}. {}",
                 say("quedó un temporal sin borrar", "a temporary file could not be deleted"),

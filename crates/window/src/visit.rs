@@ -1,3 +1,5 @@
+//! When the window leaves on its own.
+//!
 //! When the Explorer calls Fiu nobody opened a window: they pasted some files. It only shows up if
 //! the copy takes a while or there is something to say, and leaves on its own.
 
@@ -8,6 +10,25 @@ use std::time::{Duration, Instant};
 const BRIEF: Duration = Duration::from_millis(700);
 /// How long the ending stays on the screen.
 const GOODBYE: Duration = Duration::from_millis(2500);
+/// The same, if the window was opened by the person.
+const LONG_GOODBYE: Duration = Duration::from_millis(4000);
+
+/// For a window that somebody opened: it closes when everything went well, unless they do not want.
+#[derive(Default)]
+pub struct Goodbye {
+    since: Option<Instant>,
+}
+
+impl Goodbye {
+    /// Whether it is time to leave. `in_use`: somebody is doing something with the window.
+    pub fn is_over(&mut self, app: &App, in_use: bool, at: Instant) -> bool {
+        if !app.leaves || in_use || !app.is_settled() {
+            self.since = None;
+            return false;
+        }
+        at.duration_since(*self.since.get_or_insert(at)) >= LONG_GOODBYE
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -40,7 +61,7 @@ impl Visit {
             self.ended = None;
         } else {
             let ended = *self.ended.get_or_insert(at);
-            if !self.shown || at.duration_since(ended) >= GOODBYE {
+            if !self.shown || app.leaves && at.duration_since(ended) >= GOODBYE {
                 return Step::Leave;
             }
         }
@@ -74,13 +95,13 @@ mod tests {
         fs::create_dir(folder.join("to")).unwrap();
         let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
         let mut visit = Visit::new(start);
-        app.copy(vec![folder.join("a.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
         assert_eq!(visit.step(&app, false, start), Step::Stay);
         until_idle(&mut app);
         assert_eq!(visit.step(&app, false, start), Step::Leave);
         assert!(visit.is_hidden());
 
-        app.copy(vec![folder.join("a.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
         until_idle(&mut app);
         assert_eq!(visit.step(&app, false, start), Step::Show, "it already exists");
         let later = start + GOODBYE * 10;
@@ -96,17 +117,46 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_was_opened_closes_only_if_everything_went_well() {
+        let folder = Folder::new();
+        fs::write(folder.join("a.txt"), "hello").unwrap();
+        fs::create_dir(folder.join("to")).unwrap();
+        let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
+        let mut goodbye = Goodbye::default();
+        let late = start + LONG_GOODBYE * 10;
+        let ends = |goodbye: &mut Goodbye, app: &App| {
+            goodbye.since = None;
+            !goodbye.is_over(app, false, late) && goodbye.is_over(app, false, late + LONG_GOODBYE)
+        };
+        assert!(!ends(&mut goodbye, &app), "nothing was copied yet");
+
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
+        assert!(!ends(&mut goodbye, &app), "it is copying");
+        until_idle(&mut app);
+        assert!(ends(&mut goodbye, &app));
+        assert!(!goodbye.is_over(&app, true, late + LONG_GOODBYE * 2), "somebody is using it");
+        assert!(!goodbye.is_over(&app, false, late + LONG_GOODBYE * 2), "it counts again");
+        app.leaves = false;
+        assert!(!ends(&mut goodbye, &app), "the person wants it to stay");
+        app.leaves = true;
+
+        app.bring(vec![folder.join("not there.txt")], &folder.join("to"), false);
+        until_idle(&mut app);
+        assert!(!ends(&mut goodbye, &app), "there is something to read");
+    }
+
+    #[test]
     fn a_long_copy_shows_up_and_trouble_stays() {
         let folder = Folder::new();
         fs::write(folder.join("a.txt"), "hello").unwrap();
         fs::create_dir(folder.join("to")).unwrap();
         let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
         let mut visit = Visit::new(start);
-        app.copy(vec![folder.join("a.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("a.txt")], &folder.join("to"), false);
         assert_eq!(visit.step(&app, false, start + BRIEF), Step::Show);
         until_idle(&mut app);
 
-        app.copy(vec![folder.join("not there.txt")], &folder.join("to"));
+        app.bring(vec![folder.join("not there.txt")], &folder.join("to"), false);
         until_idle(&mut app);
         assert!(app.troubles().all > 0);
         assert_eq!(visit.step(&app, false, start + GOODBYE * 10), Step::Stay);

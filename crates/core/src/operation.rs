@@ -5,7 +5,7 @@ use crate::checkpoint::Checkpoint;
 use crate::control::Control;
 use crate::copy::{
     Judge, Problem, Progress, Request, Side, Summary, Trouble, Verify, clean, copy, final_name,
-    random,
+    moving, random,
 };
 use crate::journal::{self, Journal, Order, Reached};
 use crate::volume::Place;
@@ -24,6 +24,9 @@ pub struct Wanted<'a> {
     pub source: &'a Path,
     pub destination: &'a Path,
     pub only: Option<Vec<OsString>>,
+    /// To take the originals away once everything is safe at the destination. Between two drives it
+    /// is always verified.
+    pub moves: bool,
     pub verify: Verify,
     pub jobs: usize,
 }
@@ -64,7 +67,8 @@ impl Store {
 
     /// Goes on with the copy between those two places if it was left halfway, or begins a new one.
     pub fn begin(&self, wanted: &Wanted) -> io::Result<Operation> {
-        let Wanted { source, destination, ref only, verify, jobs } = *wanted;
+        let Wanted { source, destination, ref only, moves, verify, jobs } = *wanted;
+        let verify = if moves { Verify::Blake3 } else { verify };
         // For a file, `folder\` is not a name, and a place would not remember that ending.
         if !fs::symlink_metadata(source).is_ok_and(|found| found.is_dir())
             && final_name(destination).is_err()
@@ -76,6 +80,7 @@ impl Store {
             old.order.source.is(&source)
                 && old.order.destination.is(&destination)
                 && old.order.only == *only
+                && old.order.moves == moves
         };
         if let Some(old) = self.unfinished()?.into_iter().find(same) {
             let mut operation = self.resume(old.id)?;
@@ -87,6 +92,7 @@ impl Store {
             source,
             destination,
             only: only.clone(),
+            moves,
             verify,
             jobs,
             started: journal::now(),
@@ -153,35 +159,44 @@ impl Operation {
     /// The same, but trying only these out of what is missing. They are given from the root of the
     /// copy, as in [`Problem::relative`].
     pub fn run_among(
-        self,
+        mut self,
         among: Option<&[PathBuf]>,
         control: &Control,
         progress: &Progress,
         judge: Option<&dyn Judge>,
         checkpoint: &dyn Checkpoint,
     ) -> Ran {
-        let Order { source, destination, only, verify, jobs, .. } = self.0.order();
+        let Order { source, destination, only, moves, verify, jobs, .. } = self.0.order().clone();
         let Some(source) = source.find() else { return Ran::Missing(Side::Source) };
         let Some(destination) = destination.find() else {
             return Ran::Missing(Side::Destination);
         };
+        if self.0.is_leaving() && moving::is_gone(&source) {
+            // It was cut right at the end.
+            let _ = self.0.remove();
+            return Ran::Finished(Summary::default());
+        }
         let _awake = Awake::new();
-        let mut summary = copy(&Request {
+        let request = Request {
             among,
-            verify: *verify,
+            verify,
             only: only.as_deref(),
-            jobs: *jobs,
-            journal: Some(&self.0),
+            jobs,
             judge,
             checkpoint,
             ..Request::new(&source, &destination, control, progress)
-        });
+        };
+        let was_resumed = self.0.is_resumed();
+        let mut summary = {
+            let request = Request { journal: Some(&self.0), ..request };
+            moves.then(|| moving::rename(&request)).flatten().unwrap_or_else(|| copy(&request))
+        };
         // A rejection may be about a source that is gone, but only if it was there before.
         let is_later = |summary: &Summary| {
             summary.is_halfway()
                 || summary.worth_retrying
                 || summary.untried > 0
-                || summary.rejected.is_some() && self.0.is_resumed()
+                || summary.rejected.is_some() && was_resumed
         };
         if !is_later(&summary) {
             // Nobody will come back for what was being kept, so it cannot stay there unnoticed.
@@ -192,6 +207,18 @@ impl Operation {
                 let problem = Problem { path: left.path, relative: None, trouble };
                 summary.problems.push(problem.into());
             }
+        }
+        if moves && !summary.renamed && summary.is_all_there() {
+            // Nothing is deleted without having written down what for.
+            self.0.leave();
+            if let Err(error) = self.0.settle(self.reached(progress), true) {
+                return Ran::Halfway(summary, Some(error));
+            }
+            self.0 = match self.0.reread() {
+                Ok(journal) => journal,
+                Err(error) => return Ran::Halfway(summary, Some(error)),
+            };
+            summary = moving::take_away(&request, &self.0, summary);
         }
         if !is_later(&summary) {
             // At worst it will be offered again, and there will be nothing to do.

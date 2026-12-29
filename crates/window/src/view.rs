@@ -334,7 +334,8 @@ pub fn view(app: &App, measure: Measure) -> View {
             Tone::Ink,
             Align::Left,
         );
-        b.line(words::or_paste(), 55.0, RIGHT, Font::Normal, Tone::Soft);
+        let below = if app.moves { words::originals_go_last() } else { words::or_paste() };
+        b.line(below, 55.0, RIGHT, Font::Normal, Tone::Soft);
         actions(
             app,
             &mut b,
@@ -344,6 +345,16 @@ pub fn view(app: &App, measure: Measure) -> View {
                 (Button::ChooseFolder, Some(Icon::Folder), words::choose_folder(), false),
             ],
         );
+        let ways = [(false, words::to_copy()), (true, words::to_move())];
+        let ways =
+            ways.map(|(moves, name)| (Button::ToMove(moves), None, name, app.moves == moves));
+        b.buttons(LINE, Side::Right, &ways);
+        // Which one it is does not depend on noticing which letters are thicker.
+        for control in &mut b.view.controls {
+            if control.button == Button::ToMove(app.moves) {
+                control.kind = Kind::Chosen;
+            }
+        }
     }
     match app.panel() {
         Panel::Nothing => {}
@@ -358,6 +369,12 @@ pub fn view(app: &App, measure: Measure) -> View {
 /// The bar on top. At the end, so that Tab begins with what matters.
 fn top(app: &App, b: &mut Builder) {
     let mut x = 56.0;
+    if app.is_moving_away() {
+        let width = b.width(words::moving(), Font::SmallStrong) + 1.0;
+        let at = Rect::new(x, 7.0, width, 18.0);
+        b.text(words::moving(), at, Font::SmallStrong, Tone::Accent, Align::Left);
+        x += width + 14.0;
+    }
     if !app.pending.is_empty() && (app.sight.is_some() || app.done.is_some()) {
         let text = words::pending(app.pending.len());
         let width = b.width(&text, Font::Small) + 1.0;
@@ -460,20 +477,24 @@ fn going(app: &App, b: &mut Builder) {
     };
     let recovering =
         !numbers.active.is_empty() && numbers.active.iter().all(|it| it.doing == Doing::Recovering);
-    let (below, right, right_below) = if sight.stopping {
-        let how = if sight.postponing { words::postponing() } else { words::finishing() };
-        (words::what_arrived_stays().into(), how.into(), String::new())
-    } else if waiting {
-        (words::plug_it().into(), words::waiting().into(), String::new())
-    } else if sight.paused {
-        (words::safe_so_far().into(), words::paused().into(), String::new())
-    } else if sight.phase == Phase::Starting {
-        (words::getting_ready().into(), String::new(), String::new())
-    } else if recovering {
-        (name.into_owned(), words::active_recovering().into(), String::new())
-    } else {
-        (name.into_owned(), speed, left)
-    };
+    let (below, right, right_below) =
+        if numbers.leaving && !sight.stopping && !waiting && !sight.paused {
+            let gone = words::part_files(numbers.removed_files, numbers.found_files);
+            (words::all_arrived().into(), words::removing().into(), gone)
+        } else if sight.stopping {
+            let how = if sight.postponing { words::postponing() } else { words::finishing() };
+            (words::what_arrived_stays().into(), how.into(), String::new())
+        } else if waiting {
+            (words::plug_it().into(), words::waiting().into(), String::new())
+        } else if sight.paused {
+            (words::safe_so_far().into(), words::paused().into(), String::new())
+        } else if sight.phase == Phase::Starting {
+            (words::getting_ready().into(), String::new(), String::new())
+        } else if recovering {
+            (name.into_owned(), words::active_recovering().into(), String::new())
+        } else {
+            (name.into_owned(), speed, left)
+        };
     b.header(&below, &right, &right_below, Some(route));
     b.numbers(
         words::files(numbers.published_files + numbers.confirmed_files, numbers.found_files),
@@ -526,6 +547,21 @@ fn done(app: &App, b: &mut Builder) {
     let index = app.pending.iter().position(|it| Some(it.old.id) == done.id);
     let reached = index.and_then(|index| app.pending[index].old.reached);
     let (right, below, right_below) = match done.ending {
+        Ending::Whole | Ending::Unchecked if done.renamed => {
+            (words::moved(), words::same_drive().into(), "")
+        }
+        Ending::Whole if done.moves => {
+            (words::moved_and_checked(), words::checked_before().into(), "")
+        }
+        Ending::Stopped | Ending::WithTrouble if done.moves && !done.renamed => {
+            let below = if last.removed_files == 0 {
+                words::originals_stay()
+            } else {
+                words::some_originals_stay()
+            };
+            let stopped = done.ending == Ending::Stopped;
+            (if stopped { words::stopped() } else { words::with_problems() }, below.into(), "")
+        }
         Ending::Whole => (words::done(), words::each_checked().into(), ""),
         Ending::Unchecked => (words::done_unchecked(), words::not_checked().into(), ""),
         Ending::Skipped(count) => (words::done_unchecked(), words::skipped(count), ""),
@@ -550,8 +586,13 @@ fn done(app: &App, b: &mut Builder) {
         finished = copied;
         readable = Some(copied);
     }
-    let checked = done.verifies && files > 0;
-    b.numbers(words::files(files, last.found_files), troubles.all, bytes, readable, checked);
+    let checked = done.verifies && files > 0 && !done.renamed;
+    let (mut files, mut bytes) = (words::files(files, last.found_files), bytes);
+    if done.renamed {
+        // Nobody looked inside of the folders.
+        (files, bytes) = (words::some_items(last.published_files), String::new());
+    }
+    b.numbers(files, troubles.all, bytes, readable, checked);
     let open = (Button::OpenFolder, Some(Icon::Folder), words::open_folder(), false);
     let mut items = vec![open];
     if let (Some(index), Ending::Postponed) = (index, done.ending) {
@@ -634,6 +675,9 @@ fn pending_row(b: &mut Builder, y: f32, index: usize, pending: &Pending, now: u6
             b.text(percent(far), at, Font::Small, Tone::Soft, Align::Right);
             right -= 52.0;
         }
+    }
+    if pending.old.order.moves {
+        detail = format!("{}. {detail}", words::to_move());
     }
     b.line(route, y + 7.0, right, Font::Strong, Tone::Ink);
     b.line(detail, y + 26.0, RIGHT, Font::Small, Tone::Soft);
@@ -809,7 +853,10 @@ fn failures(app: &App, b: &mut Builder, y: f32) -> f32 {
         items.push((Button::RetryAll, None, retry_all, true));
     }
     let (start, _) = b.buttons(y, Side::Right, &items);
-    b.line(words::problems(troubles.all), y + 7.0, start, Font::Strong, Tone::Alert);
+    let moves = app.is_moving_away() || app.done.as_ref().is_some_and(|done| done.moves);
+    let title =
+        if moves { words::problems_moving(troubles.all) } else { words::problems(troubles.all) };
+    b.line(title, y + 7.0, start, Font::Strong, Tone::Alert);
     let mut row = y + BAR;
     for (index, (failure, retry)) in troubles.list.iter().take(rows).enumerate() {
         let mut right = RIGHT;
@@ -913,14 +960,23 @@ mod tests {
         let store = || Some(Store::at(folder.join("state")));
         let mut app = App::new(store(), true, Looks::default());
         assert_eq!(look(&app).height, BASE);
+        app.moves = true;
+        assert_eq!(look(&app).height, BASE);
+        app.moves = false;
         app.is_dressing = true;
         assert!(look(&app).height > BASE);
         app.is_dressing = false;
 
-        app.copy(vec![folder.join("loose.txt"), from.clone()], &to);
+        app.bring(vec![folder.join("loose.txt"), from.clone()], &to, false);
         app.press(Button::Detail, Instant::now());
         look(&app);
         until(&mut app, |app| matches!(app.panel(), Panel::Question(_)));
+        let was = app.numbers.clone();
+        (app.numbers.leaving, app.numbers.found_files) = (true, 1_234_567);
+        app.numbers.removed_files = 1_234_566;
+        let leaving = look(&app);
+        assert!(leaving.texts.iter().any(|text| text.words == words::removing()));
+        app.numbers = was;
         let press = |app: &mut App, button| {
             app.press(button, Instant::now());
             look(app)
@@ -935,13 +991,22 @@ mod tests {
         let open = look(&app);
         assert!(open.texts.iter().any(|text| text.words == words::problems(5 + 1)));
         assert!(open.texts.iter().any(|text| text.words == words::and_more(3)));
+        // As if it had been moving them.
+        for (renamed, removed) in [(false, 0), (false, 3), (true, 0)] {
+            let done = app.done.as_mut().unwrap();
+            (done.moves, done.renamed, done.last.removed_files) = (true, renamed, removed);
+            for ending in [Ending::WithTrouble, Ending::Stopped, Ending::Whole] {
+                app.done.as_mut().unwrap().ending = ending;
+                look(&app);
+            }
+        }
         press(&mut app, Button::Detail);
 
         // Several pending ones, more than there is room for.
         for number in 0..7 {
             std::fs::create_dir(folder.join(&format!("to {number}"))).unwrap();
             std::fs::write(folder.join(&format!("to {number}/loose.txt")), "mine").unwrap();
-            app.copy(vec![folder.join("loose.txt")], &folder.join(&format!("to {number}")));
+            app.bring(vec![folder.join("loose.txt")], &folder.join(&format!("to {number}")), false);
             until(&mut app, |app| matches!(app.panel(), Panel::Question(_)));
             press(&mut app, Button::Postpone);
             until(&mut app, |app| !app.is_busy());

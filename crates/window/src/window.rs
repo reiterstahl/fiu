@@ -6,7 +6,7 @@ use crate::looks::{ACCENTS, Shade, readable};
 use crate::pace::Speed;
 use crate::paint::{DARK, LIGHT, Motion, OLED, Scene, Theme, Touch, paint};
 use crate::view::{Align, Font, Tone, View, WIDTH, view};
-use crate::visit::{Step, Visit};
+use crate::visit::{Goodbye, Step, Visit};
 use crate::{system, words};
 use fiu_core::operation::Store;
 use std::cell::RefCell;
@@ -39,8 +39,9 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_V,
+    GetAsyncKeyState, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_V,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -62,12 +63,17 @@ const INBOX: u32 = WM_APP;
 const FILES: usize = 0x0046_4955;
 /// The same, on behalf of the Explorer.
 const VISIT: usize = FILES + 1;
+/// Together with one of those: to move them.
+const MOVES: usize = 1 << 24;
 
 const MENU_FILES: usize = 1;
 const MENU_FOLDER: usize = 2;
 const MENU_VERIFY: usize = 3;
 const MENU_EXPLORER: usize = 4;
 const MENU_LOOKS: usize = 5;
+const MENU_LEAVE: usize = 6;
+/// How long after moving the mouse over the window somebody is still using it.
+const ATTENTION: Duration = Duration::from_secs(4);
 
 struct Window {
     handle: HWND,
@@ -77,6 +83,8 @@ struct Window {
     touch: Touch,
     /// Whether the mouse was already asked to say when it leaves.
     followed: bool,
+    /// When and where it last moved. Windows also says it when nobody moved it.
+    mouse: (Instant, (i32, i32)),
     dark: bool,
     scale: f32,
     fonts: Fonts,
@@ -89,12 +97,17 @@ struct Window {
     inbox: Vec<Request>,
     /// While it is here only because the Explorer called it.
     visit: Option<Visit>,
+    goodbye: Goodbye,
+    /// Its menu is open.
+    in_menu: bool,
     /// It is being destroyed.
     gone: bool,
 }
 
 /// What comes from the command line, from here or from another window.
 struct Request {
+    /// Instead of copying them.
+    moves: bool,
     files: Vec<PathBuf>,
     to: Option<PathBuf>,
     /// Whether it comes from the Explorer, and not from somebody who opened Fiu.
@@ -337,13 +350,22 @@ impl Window {
         effects
     }
 
-    /// What to do with a window that nobody opened.
+    /// Whether it has to show up, or to leave.
     fn visit(&mut self) -> Step {
-        let Some(visit) = &mut self.visit else { return Step::Stay };
-        if !self.inbox.is_empty() {
+        let now = Instant::now();
+        // SAFETY: the window is ours. While one of its dialogs is open, it is disabled.
+        let is_enabled = unsafe { IsWindowEnabled(self.handle) }.as_bool();
+        if !self.inbox.is_empty() || self.in_menu || !is_enabled {
+            self.goodbye = Goodbye::default();
             return Step::Stay;
         }
-        visit.step(&self.app, self.followed, Instant::now())
+        // A mouse that was left there is not somebody looking.
+        let looked_at = self.followed && now.duration_since(self.mouse.0) < ATTENTION;
+        match &mut self.visit {
+            Some(visit) => visit.step(&self.app, looked_at, now),
+            None if self.goodbye.is_over(&self.app, looked_at, now) => Step::Leave,
+            None => Step::Stay,
+        }
     }
 
     fn is_hidden(&self) -> bool {
@@ -358,7 +380,8 @@ impl Window {
         if self.is_hidden() {
             return Some(QUICK);
         }
-        match (self.app.is_busy() || self.visit.is_some(), moving && !minimized) {
+        let may_leave = self.app.leaves && (self.visit.is_some() || self.app.is_settled());
+        match (self.app.is_busy() || may_leave, moving && !minimized) {
             (_, true) => Some(LIVELY),
             (true, false) => Some(SLOW),
             _ if self.app.is_looking() => Some(SLOW),
@@ -482,11 +505,12 @@ fn perform(handle: HWND, effect: Effect) {
     match effect {
         Effect::Choose { folder } => {
             let files = system::choose(handle, folder);
-            receive(handle, Request { files, to: None, visit: false });
+            let moves = with(|window| window.app.moves) == Some(true);
+            receive(handle, Request { files, to: None, moves, visit: false });
         }
-        Effect::AskDestination(files) => {
-            if let Some(folder) = system::choose_destination(handle) {
-                with(|window| window.app.copy(files, &folder));
+        Effect::AskDestination { files, moves } => {
+            if let Some(folder) = system::choose_destination(handle, moves) {
+                with(|window| window.app.bring(files, &folder, moves));
                 update(handle, Vec::new());
             }
         }
@@ -526,18 +550,25 @@ fn perform(handle: HWND, effect: Effect) {
 }
 
 fn receive(handle: HWND, request: Request) {
-    let Request { files, to, visit } = request;
+    let Request { files, to, moves, visit } = request;
     if !visit {
         stay(handle);
     }
     match to {
         _ if files.is_empty() => {}
         Some(folder) => {
-            with(|window| window.app.copy(files, &folder));
+            with(|window| window.app.bring(files, &folder, moves));
             update(handle, Vec::new());
         }
-        None => perform(handle, Effect::AskDestination(files)),
+        None => perform(handle, Effect::AskDestination { files, moves }),
     }
+}
+
+/// What was copied or cut in the Explorer.
+fn paste(handle: HWND) {
+    let (files, were_cut) = system::copied_files(handle);
+    let moves = were_cut || with(|window| window.app.moves) == Some(true);
+    receive(handle, Request { files, to: None, moves, visit: false });
 }
 
 /// Somebody wants the window: it is no longer here only because of the Explorer.
@@ -553,7 +584,8 @@ fn stay(handle: HWND) {
 
 fn menu(handle: HWND) {
     stay(handle);
-    let Some((verify, scale)) = with(|window| (window.app.verify, window.scale)) else { return };
+    let state = |window: &mut Window| (window.app.verify, window.app.leaves, window.scale);
+    let Some((verify, leaves, scale)) = with(state) else { return };
     let explorer = system::copies_for_explorer();
     let mut corner = POINT { x: (440.0 * scale) as i32, y: (32.0 * scale) as i32 };
     // SAFETY: the menu is ours, lives through the calls and is destroyed here.
@@ -567,6 +599,8 @@ fn menu(handle: HWND) {
         add(MF_SEPARATOR, 0, "");
         let mark = if verify { MF_CHECKED } else { MF_UNCHECKED };
         add(MF_STRING | mark, MENU_VERIFY, words::verify_menu());
+        let mark = if leaves { MF_CHECKED } else { MF_UNCHECKED };
+        add(MF_STRING | mark, MENU_LEAVE, words::leave_menu());
         if let Some(yes) = explorer {
             let mark = if yes { MF_CHECKED } else { MF_UNCHECKED };
             add(MF_STRING | mark, MENU_EXPLORER, words::explorer_menu());
@@ -574,7 +608,9 @@ fn menu(handle: HWND) {
         add(MF_STRING, MENU_LOOKS, words::looks());
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | MF_GRAYED, 0, &words::about());
+        with(|window| window.in_menu = true);
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, corner.x, corner.y, None, handle, None);
+        with(|window| window.in_menu = false);
         _ = DestroyMenu(menu);
         chosen.0 as usize
     };
@@ -584,6 +620,11 @@ fn menu(handle: HWND) {
         MENU_VERIFY => {
             system::save_verifies(!verify);
             with(|window| window.app.verify = !verify);
+        }
+        MENU_LEAVE => {
+            system::save_leaves(!leaves);
+            with(|window| window.app.leaves = !leaves);
+            update(handle, Vec::new());
         }
         MENU_LOOKS => {
             with(|window| window.app.is_dressing ^= true);
@@ -647,6 +688,9 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             let (x, y) = point(lparam);
             let follow = with(|window| {
                 window.touch.over = window.button_at(x, y);
+                if window.mouse.1 != (x, y) {
+                    window.mouse = (Instant::now(), (x, y));
+                }
                 !mem::replace(&mut window.followed, true)
             })?;
             if follow {
@@ -709,10 +753,7 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             let key = VIRTUAL_KEY(wparam.0 as u16);
             // SAFETY: it only asks about the keyboard.
             if key == VK_V && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 {
-                receive(
-                    handle,
-                    Request { files: system::copied_files(handle), to: None, visit: false },
-                );
+                paste(handle);
                 return nothing;
             }
             let effects = with(|window| window.key(key))?;
@@ -720,10 +761,7 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             nothing
         }
         WM_PASTE => {
-            receive(
-                handle,
-                Request { files: system::copied_files(handle), to: None, visit: false },
-            );
+            paste(handle);
             nothing
         }
         WM_DROPFILES => {
@@ -734,22 +772,27 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
                 DragFinish(drop);
                 _ = SetForegroundWindow(handle);
             }
-            post(handle, Request { files, to: None, visit: false });
+            // With Shift, as in the Explorer. The dialog that follows says it clearly.
+            // SAFETY: it only asks about a key.
+            let shift = unsafe { GetAsyncKeyState(i32::from(VK_SHIFT.0)) } < 0;
+            let moves = shift || with(|window| window.app.moves) == Some(true);
+            post(handle, Request { files, to: None, moves, visit: false });
             nothing
         }
         WM_COPYDATA => {
             // SAFETY: with this message Windows passes this structure, and it lives until we answer.
             let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
             // On its way out it takes nothing: whoever sends it tries again, and opens another.
+            let (kind, moves) = (data.dwData & !MOVES, data.dwData & MOVES != 0);
             let takes = with(|window| !window.gone && !window.app.is_closing()) == Some(true);
-            if !takes || !matches!(data.dwData, FILES | VISIT) || data.lpData.is_null() {
+            if !takes || !matches!(kind, FILES | VISIT) || data.lpData.is_null() {
                 return None;
             }
             // SAFETY: Windows copied that many bytes for us. They may not be aligned.
             let bytes = unsafe {
                 std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
             };
-            post(handle, unpack(&units(bytes), data.dwData == VISIT));
+            post(handle, Request { moves, ..unpack(&units(bytes), kind == VISIT) });
             Some(LRESULT(1))
         }
         INBOX => {
@@ -864,14 +907,16 @@ fn is_calm() -> bool {
     !animates.as_bool()
 }
 
-/// `fiuw [files…] [--to folder]`, or `fiuw --list file` from the Explorer. `None` if there was a list
+/// `fiuw [files…] [--to folder] [--move]`, or `fiuw --list file` from the Explorer. `None` if there was a list
 /// and it could not be read.
 fn from_arguments() -> Option<Request> {
-    let mut request = Request { files: Vec::new(), to: None, visit: false };
+    let mut request = Request { files: Vec::new(), to: None, moves: false, visit: false };
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         if argument == "--to" {
             request.to = arguments.next().and_then(|folder| std::path::absolute(folder).ok());
+        } else if argument == "--move" {
+            request.moves = true;
         } else if argument == "--list" {
             return read_list(Path::new(&arguments.next()?));
         } else {
@@ -910,7 +955,7 @@ fn pack(request: &Request) -> Vec<u16> {
 fn unpack(text: &[u16], visit: bool) -> Request {
     let mut parts = text.split(|&c| c == 0).map(|part| PathBuf::from(OsString::from_wide(part)));
     let to = parts.next().filter(|to| !to.as_os_str().is_empty());
-    Request { files: parts.collect(), to, visit }
+    Request { files: parts.collect(), to, moves: false, visit }
 }
 
 /// Gives it to the window that is open, if it is there and takes it.
@@ -923,7 +968,8 @@ fn hand_over(request: &Request) -> bool {
         _ = AllowSetForegroundWindow(process);
         let text = pack(request);
         let data = COPYDATASTRUCT {
-            dwData: if request.visit { VISIT } else { FILES },
+            dwData: if request.visit { VISIT } else { FILES }
+                | if request.moves { MOVES } else { 0 },
             cbData: (text.len() * 2) as u32,
             lpData: text.as_ptr().cast_mut().cast(),
         };
@@ -1016,7 +1062,8 @@ pub fn run() -> windows::core::Result<()> {
             None,
         )?;
         let scale = GetDpiForWindow(handle) as f32 / 96.0;
-        let app = App::new(Store::of_this_person(), system::verifies(), system::looks());
+        let mut app = App::new(Store::of_this_person(), system::verifies(), system::looks());
+        app.leaves = system::leaves();
         let fonts = Fonts::new(scale);
         let first = view(&app, &|text, font| fonts.measure(text, font, scale));
         WINDOW.with(|window| {
@@ -1027,6 +1074,7 @@ pub fn run() -> windows::core::Result<()> {
                 motion: Motion::new(is_calm()),
                 touch: Touch::default(),
                 followed: false,
+                mouse: (Instant::now(), (0, 0)),
                 dark: system::is_dark(),
                 scale,
                 fonts,
@@ -1037,6 +1085,8 @@ pub fn run() -> windows::core::Result<()> {
                 blocking_shutdown: false,
                 inbox: Vec::new(),
                 visit: request.visit.then(|| Visit::new(Instant::now())),
+                goodbye: Goodbye::default(),
+                in_menu: false,
                 gone: false,
             });
         });

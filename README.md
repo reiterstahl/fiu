@@ -44,14 +44,16 @@ These are the promises the design is built around. Each one gets checked off whe
 - [x] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
 - [x] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
 - [x] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
-- [ ] **Moving deletes last.** The original goes only after the copy is checked and safely written.
+- [x] **Moving deletes last.** The original goes only after everything has arrived, checked and safely written.
 - [x] **Clear errors.** Which file, at what point and why.
 
 ## Status
 
-**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone, queue other copies and decide what to do with what already exists. A double click shows the files: the ones in progress, the latest to arrive and the ones that failed, to try them again. You choose the colors, with a solid black theme for OLED screens.
+**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone, queue other copies and decide what to do with what already exists. A double click shows the files: the ones in progress, the latest to arrive and the ones that failed, to try them again. When everything goes well it closes by itself, and you can turn that off. You choose the colors, with a solid black theme for OLED screens.
 
-It can also make the copies of Explorer: you copy and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving, duplicating in the same folder and whatever needs an administrator stay with Windows.
+It also moves. Inside one drive it is immediate. Between two drives it copies everything, checks it, and only then deletes the originals. If something did not arrive well, it deletes none.
+
+It can also make the copies of Explorer: you copy and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving from there, duplicating in the same folder and whatever needs an administrator stay with Windows.
 
 It still has to be tried with USB drives, on the network and every day.
 
@@ -60,6 +62,7 @@ It also works from the command line:
 ```powershell
 fiu copy D:\Videos\trip.mov E:\Backup\trip.mov
 fiu copy D:\Photos E:\Photos --jobs 4
+fiu move D:\Videos\2025 E:\Videos\2025
 ```
 
 Before giving a copy its final name, Fiu sends it to the drive, reads it back from there and compares it with the original. That takes time, above all with thousands of small files. `--verify none` skips it.
@@ -120,7 +123,7 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Resume after an interruption
 - [ ] USB drives and network, and a comparison with other copiers
 - [x] The window: drag, watch, pause
-- [ ] Move
+- [x] Move
 - [x] Explorer integration
 - [ ] First public version
 

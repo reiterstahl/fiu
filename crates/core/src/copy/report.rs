@@ -99,6 +99,10 @@ pub enum Stage {
     Comparing,
     Publishing,
     FinishingFolder,
+    /// Changing the name of something, inside its drive.
+    Moving,
+    /// Deleting an original whose copy is safe.
+    Removing,
 }
 
 impl fmt::Display for Stage {
@@ -112,6 +116,26 @@ impl fmt::Display for Stage {
             Self::Comparing => "comparing the copy with the source",
             Self::Publishing => "giving the copy its final name",
             Self::FinishingFolder => "setting the folder's dates",
+            Self::Moving => "moving it",
+            Self::Removing => "deleting the original",
+        })
+    }
+}
+
+/// Why an original was not deleted, although its copy arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stay {
+    /// It, or its copy, is not as it was.
+    Changed,
+    /// It has other streams, and the other drive cannot keep them.
+    HasMore,
+}
+
+impl fmt::Display for Stay {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Self::Changed => "the original or its copy changed in the meantime",
+            Self::HasMore => "it has additional data that the other drive cannot keep",
         })
     }
 }
@@ -138,6 +162,12 @@ pub struct Summary {
     pub errors: u64,
     /// Files that are missing and that nobody asked for this time.
     pub untried: u64,
+    /// How many of the errors are links, which are left where they are.
+    pub links: u64,
+    /// Originals deleted after a move to another drive.
+    pub removed: u64,
+    /// It was a move inside one drive: nothing was copied.
+    pub renamed: bool,
     /// At least one of the errors may not happen the next time, such as a file that was in use.
     pub worth_retrying: bool,
     /// The first [`MAX_PROBLEMS`], in the order they happened.
@@ -152,6 +182,15 @@ impl Summary {
             && !self.is_halfway()
             && self.conflicts == 0
             && self.errors == 0
+            && self.untried == 0
+    }
+
+    /// Whether every file arrived, except the links and those that somebody chose to leave.
+    pub(crate) fn is_all_there(&self) -> bool {
+        self.rejected.is_none()
+            && !self.is_halfway()
+            && self.conflicts == 0
+            && self.errors == self.links
             && self.untried == 0
     }
 
@@ -181,6 +220,8 @@ pub enum Trouble {
         stage: Stage,
         error: io::Error,
     },
+    /// It arrived, but the original is still there too.
+    Stays(Stay),
     /// A temporary of ours that could not be deleted.
     Leftover(io::Error),
 }

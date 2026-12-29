@@ -11,19 +11,23 @@ use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegGetValueW, RegSetKeyValueW,
 };
 use windows::Win32::UI::Shell::{
-    DragQueryFileW, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS,
-    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, HDROP, IFileOpenDialog, IShellItem,
-    ITaskbarList3, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW, TBPF_ERROR,
-    TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED, TaskbarList,
+    CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM,
+    FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, HDROP,
+    IFileOpenDialog, IShellItem, ITaskbarList3, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    ShellExecuteW, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -31,6 +35,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 const KEY: PCWSTR = w!("Software\\Fiu");
 const VERIFY: PCWSTR = w!("Verify");
 const EXPLORER: PCWSTR = w!("Explorer");
+const LEAVE: PCWSTR = w!("Leave");
 /// Where the installer says which library the Explorer has to load.
 const LIBRARY: PCWSTR =
     w!("Software\\Classes\\CLSID\\{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}\\InprocServer32");
@@ -76,6 +81,15 @@ fn save_yes(name: PCWSTR, yes: bool) {
 
 pub fn save_verifies(yes: bool) {
     save_yes(VERIFY, yes);
+}
+
+/// Whether the window closes by itself. On unless somebody turned it off.
+pub fn leaves() -> bool {
+    number(KEY, LEAVE) != Some(0)
+}
+
+pub fn save_leaves(yes: bool) {
+    save_yes(LEAVE, yes);
 }
 
 /// Whether Fiu makes the copies of the Explorer, or `None` if it is not installed there.
@@ -167,12 +181,32 @@ impl Drop for Clipboard {
     }
 }
 
-pub fn copied_files(window: HWND) -> Vec<PathBuf> {
-    let Some(_open) = Clipboard::open(window) else { return Vec::new() };
+/// The files that were copied or cut in the Explorer, and whether they were cut.
+pub fn copied_files(window: HWND) -> (Vec<PathBuf>, bool) {
+    let Some(_open) = Clipboard::open(window) else { return (Vec::new(), false) };
     // SAFETY: the clipboard is open, and it owns what it gives.
-    match unsafe { GetClipboardData(u32::from(CF_HDROP.0)) } {
+    let files = match unsafe { GetClipboardData(u32::from(CF_HDROP.0)) } {
         Ok(data) => files_of(HDROP(data.0)),
         Err(_) => Vec::new(),
+    };
+    (files, were_cut() == Some(true))
+}
+
+/// The clipboard has to be open.
+fn were_cut() -> Option<bool> {
+    // SAFETY: the name lives through the call, and the clipboard is open and owns what it gives. It
+    // is only read if it has room for the number, and while it is locked.
+    unsafe {
+        let format = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+        let block = HGLOBAL(GetClipboardData(format).ok()?.0);
+        if GlobalSize(block) < size_of::<u32>() {
+            return None;
+        }
+        let effect = GlobalLock(block).cast::<u32>();
+        let how = (!effect.is_null()).then(|| effect.read_unaligned());
+        _ = GlobalUnlock(block);
+        // Somebody who allows both did not choose moving.
+        how.map(|how| how & (DROPEFFECT_MOVE.0 | DROPEFFECT_COPY.0) == DROPEFFECT_MOVE.0)
     }
 }
 
@@ -208,7 +242,8 @@ fn dialog(
     window: HWND,
     folder: bool,
     many: bool,
-    ask: bool,
+    // To ask for a destination, and whether it is to move there.
+    ask: Option<bool>,
 ) -> windows::core::Result<Vec<PathBuf>> {
     // SAFETY: COM is ready in this thread, and every object lives through its calls.
     unsafe {
@@ -225,9 +260,14 @@ fn dialog(
             options |= FOS_ALLOWMULTISELECT;
         }
         dialog.SetOptions(options)?;
-        if ask {
-            dialog.SetTitle(&HSTRING::from(words::where_to()))?;
-            dialog.SetOkButtonLabel(&HSTRING::from(words::copy_here()))?;
+        if let Some(moves) = ask {
+            let (title, button) = if moves {
+                (words::where_to_move(), words::move_here())
+            } else {
+                (words::where_to(), words::copy_here())
+            };
+            dialog.SetTitle(&HSTRING::from(title))?;
+            dialog.SetOkButtonLabel(&HSTRING::from(button))?;
             if let Some(last) = text(KEY, FOLDER)
                 && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&last, None)
             {
@@ -242,11 +282,11 @@ fn dialog(
 
 /// Empty if the person changed their mind.
 pub fn choose(window: HWND, folder: bool) -> Vec<PathBuf> {
-    dialog(window, folder, true, false).unwrap_or_default()
+    dialog(window, folder, true, None).unwrap_or_default()
 }
 
-pub fn choose_destination(window: HWND) -> Option<PathBuf> {
-    let folder = dialog(window, true, false, true).ok()?.pop()?;
+pub fn choose_destination(window: HWND, moves: bool) -> Option<PathBuf> {
+    let folder = dialog(window, true, false, Some(moves)).ok()?.pop()?;
     save_folder(&folder);
     Some(folder)
 }
