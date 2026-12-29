@@ -19,8 +19,9 @@ use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_W
 
 /// A link between folders that, unlike the other kind, anybody can create.
 fn junction(link: &Path, target: &Path) {
-    let status =
-        Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, target]).output().unwrap();
+    // `mklink` takes a forward slash for an option.
+    let paths = [link, target].map(|path| path.to_str().unwrap().replace('/', "\\"));
+    let status = Command::new("cmd").args(["/c", "mklink", "/J"]).args(paths).output().unwrap();
     assert!(status.status.success(), "{status:?}");
 }
 
