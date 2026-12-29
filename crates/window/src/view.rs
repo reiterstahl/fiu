@@ -587,7 +587,12 @@ fn done(app: &App, b: &mut Builder) {
         readable = Some(copied);
     }
     let checked = done.verifies && files > 0 && !done.renamed;
-    b.numbers(words::files(files, last.found_files), troubles.all, bytes, readable, checked);
+    let (mut files, mut bytes) = (words::files(files, last.found_files), bytes);
+    if done.renamed {
+        // Nobody looked inside of the folders.
+        (files, bytes) = (words::some_items(last.published_files), String::new());
+    }
+    b.numbers(files, troubles.all, bytes, readable, checked);
     let open = (Button::OpenFolder, Some(Icon::Folder), words::open_folder(), false);
     let mut items = vec![open];
     if let (Some(index), Ending::Postponed) = (index, done.ending) {

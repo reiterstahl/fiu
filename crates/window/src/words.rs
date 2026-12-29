@@ -176,6 +176,12 @@ pub fn speed(bytes_per_second: f64) -> String {
     format!("{}/s", size(bytes_per_second.max(0.0) as u64))
 }
 
+/// Files or folders.
+pub fn some_items(number: u64) -> String {
+    let noun = if number == 1 { say("elemento", "item") } else { say("elementos", "items") };
+    format!("{} {noun}", count(number))
+}
+
 /// `12 de 300`.
 pub fn part_files(part: u64, whole: u64) -> String {
     format!("{} {} {}", count(part), say("de", "of"), count(whole))
