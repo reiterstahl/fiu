@@ -32,6 +32,18 @@ impl Checkpoint for CrashAt {
     }
 }
 
+/// Does something at one step, such as changing a file behind the engine's back.
+pub struct DoAt<F>(pub Step, pub F);
+
+impl<F: Fn(&Path) + Sync> Checkpoint for DoAt<F> {
+    fn reached(&self, step: Step, file: &Path) -> io::Result<()> {
+        if step == self.0 {
+            (self.1)(file);
+        }
+        Ok(())
+    }
+}
+
 /// Holds the engine at one step until the test lets it go.
 pub struct PauseAt {
     step: Step,

@@ -39,8 +39,8 @@ La velocidad viene después, y se mide con honestidad: desde que das la orden ha
 Estas son las promesas que guían el diseño. Cada una se marca cuando una prueba la demuestra.
 
 - [ ] **Nunca medio archivo.** Un archivo recibe su nombre final solo cuando está completo. Mientras tanto lleva uno temporal.
-- [ ] **Nunca sobrescribe por su cuenta.** Si ya existe algo con ese nombre, queda como estaba y Fiu te lo dice, aunque haya aparecido durante la copia.
-- [ ] **El original no se toca** mientras se copia.
+- [x] **Nunca sobrescribe por su cuenta.** Si ya existe algo con ese nombre, queda como estaba y Fiu te lo dice, aunque haya aparecido durante la copia.
+- [x] **El original no se toca** mientras se copia.
 - [ ] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
 - [ ] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
 - [ ] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
@@ -49,7 +49,13 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**La fase 0, los cimientos, está terminada.** Hay un banco de pruebas y una línea de comandos que todavía no copia nada.
+**Fase 1: copia local segura.** La línea de comandos copia de a un archivo. Siguen las carpetas.
+
+```powershell
+fiu copy D:\Videos\viaje.mov E:\Respaldo\viaje.mov
+```
+
+Compara la copia con el original antes de darle su nombre final. Por ahora, Windows puede contestar esa segunda lectura desde su memoria y no desde el disco: leerla del disco es la fase 2.
 
 ## Tecnología
 
@@ -63,7 +69,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 | Carpeta | Contenido |
 |---|---|
-| `crates/core` | El motor de copia. Por ahora, solo los pasos donde una prueba puede interrumpirlo |
+| `crates/core` | El motor de copia |
 | `crates/fiu` | La línea de comandos |
 | `crates/lab` | El banco de pruebas: fallas a pedido y discos virtuales. Nunca se distribuye |
 | `arte` | Logo y animación |

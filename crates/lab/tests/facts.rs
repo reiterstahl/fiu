@@ -1,10 +1,10 @@
 //! What Windows really does. The design leans on these answers, so they are checked, not assumed.
 #![cfg(windows)]
 
-use fiu_lab::disk::{FileSystem, VirtualDisk};
-use fiu_lab::file::{
-    copy_new, delete_after_clearing, delete_read_only, identity, rename_new, short_identity,
+use fiu_core::win32::{
+    Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
 };
+use fiu_lab::disk::{FileSystem, VirtualDisk};
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
@@ -72,7 +72,7 @@ fn what_copyfile2_keeps() {
         permissions.set_readonly(true);
         fs::set_permissions(&from, permissions).unwrap();
 
-        copy_new(&from, &to).unwrap();
+        copy_new(&from, &to, &mut |_| true).unwrap();
         let (before, after) = (fs::metadata(&from).unwrap(), fs::metadata(&to).unwrap());
         println!(
             "{file_system:?}: same modified date: {}; same created date: {}",
@@ -107,16 +107,15 @@ fn whether_identity_survives() {
         let (short, long) = (root.join("a"), root.join("a much longer name than before.bin"));
         fs::write(&short, "content").unwrap();
         fs::write(root.join("b"), "neighbour").unwrap();
-        let modern = identity(&File::open(&short).unwrap());
-        println!("{file_system:?}: 128-bit identity: {}", modern.is_ok());
-        assert_eq!(modern.is_ok(), file_system == FileSystem::Ntfs, "{modern:?}");
-        let first = short_identity(&File::open(&short).unwrap()).unwrap();
+        let first = identity(&File::open(&short).unwrap()).unwrap();
+        println!("{file_system:?}: {first:?}");
+        assert_eq!(matches!(first, Identity::Long { .. }), file_system == FileSystem::Ntfs);
         fs::rename(&short, &long).unwrap();
-        let renamed = short_identity(&File::open(&long).unwrap()).unwrap();
+        let renamed = identity(&File::open(&long).unwrap()).unwrap();
         disk.unplug().unwrap();
         disk.plug().unwrap();
         let back = disk.root().unwrap().join(long.file_name().unwrap());
-        let replugged = short_identity(&File::open(back).unwrap()).unwrap();
+        let replugged = identity(&File::open(back).unwrap()).unwrap();
         println!(
             "{file_system:?}: same after renaming: {}; same after unplugging: {}",
             first == renamed,
