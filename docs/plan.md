@@ -113,6 +113,26 @@ De paso apareció un error, ya corregido: si se iba un disco exFAT de **origen**
 
 Falta: usarla unos días en una PC de verdad.
 
+#### El Explorador
+
+Rolo pidió que Fiu haga las copias de Windows «lo más transparente posible», como TeraCopy.
+
+Windows arma un menú cada vez que alguien suelta o pega archivos en una carpeta. Con el botón derecho lo muestra. Con el izquierdo, o al pegar, ejecuta la opción predeterminada sin mostrar nada. Una extensión puede agregar opciones a ese menú (`DragDropHandlers`), y Fiu agrega la suya y la pone como predeterminada solo cuando Windows iba a **copiar**. No reemplaza ni modifica nada de Windows.
+
+- **Lo que sigue siendo de Windows:** mover, los accesos directos, duplicar en la misma carpeta, los destinos que piden administrador, lo que no tiene ruta propia (teléfonos, archivos dentro de un ZIP) y lo que otro programa dejó en la carpeta temporal, porque puede borrarlo enseguida.
+- **La extensión vive dentro del Explorador**, así que hace lo mínimo: anota qué copiar y abre `fiuw.exe`. Un error suyo no sale de ella, y si Fiu no se puede abrir, copia Windows.
+- **La ventana no aparece** si la copia tarda menos de 0,7 s y no hay nada que preguntar. Si aparece, se cierra sola a los 2,5 s de terminar bien.
+- **Se elige** en el instalador y en el menú de Fiu. Una instalación silenciosa no lo activa.
+- **Lo que se pierde:** Ctrl+Z en el Explorador no deshace una copia hecha por Fiu.
+
+Probado el 29/12/2026 en un Windows 11 virtual, contando quién hizo cada copia:
+
+- **Las hace Fiu** ✔: arrastrar a otro disco, Ctrl+V, el menú del botón derecho, el escritorio, 2000 archivos juntos y otra pegada mientras copiaba 3 GB.
+- **Las hace Windows** ✔: cortar y pegar, mover con Shift, duplicar, una carpeta sin permiso, un archivo de un ZIP, con la opción apagada y con `fiuw.exe` dañado a propósito.
+- **El instalador** ✔ actualiza y desinstala aunque el Explorador tenga cargada la extensión, y recuerda si se desmarcó la opción.
+
+Falta: usarla unos días, y convivir con TeraCopy instalado.
+
 ### 6. Mover
 
 Es la única función que borra originales, así que llega cuando el motor ya tiene uso real.
@@ -124,7 +144,7 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 
 ### 7. Salir a la calle
 
-- «Copiar con Fiu» en el Explorador, instalador, versión portable y web.
+- Versión portable y web.
 - Firma de código, y revisión del repositorio antes de hacerlo público.
 
 ## Límites hasta acá

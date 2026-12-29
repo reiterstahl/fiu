@@ -29,6 +29,10 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 const KEY: PCWSTR = w!("Software\\Fiu");
 const VERIFY: PCWSTR = w!("Verify");
+const EXPLORER: PCWSTR = w!("Explorer");
+/// Where the installer says which library the Explorer has to load.
+const LIBRARY: PCWSTR =
+    w!("Software\\Classes\\CLSID\\{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}\\InprocServer32");
 const FOLDER: PCWSTR = w!("LastFolder");
 
 fn number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
@@ -62,12 +66,26 @@ pub fn verifies() -> bool {
     number(KEY, VERIFY) != Some(0)
 }
 
-pub fn save_verifies(yes: bool) {
+fn save_yes(name: PCWSTR, yes: bool) {
     let value = u32::from(yes);
-    save(VERIFY, REG_DWORD, (&raw const value).cast(), 4);
+    save(name, REG_DWORD, (&raw const value).cast(), 4);
 }
 
-fn last_folder() -> Option<HSTRING> {
+pub fn save_verifies(yes: bool) {
+    save_yes(VERIFY, yes);
+}
+
+/// Whether Fiu makes the copies of the Explorer, or `None` if it is not installed there.
+pub fn copies_for_explorer() -> Option<bool> {
+    text(LIBRARY, PCWSTR::null())?;
+    Some(number(KEY, EXPLORER) == Some(1))
+}
+
+pub fn save_copies_for_explorer(yes: bool) {
+    save_yes(EXPLORER, yes);
+}
+
+fn text(key: PCWSTR, name: PCWSTR) -> Option<HSTRING> {
     let mut text = vec![0_u16; 1024];
     let mut length = (text.len() * 2) as u32;
     let to: *mut c_void = text.as_mut_ptr().cast();
@@ -75,8 +93,8 @@ fn last_folder() -> Option<HSTRING> {
     unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            KEY,
-            FOLDER,
+            key,
+            name,
             RRF_RT_REG_SZ,
             None,
             Some(to),
@@ -197,7 +215,7 @@ fn dialog(
         if ask {
             dialog.SetTitle(&HSTRING::from(words::where_to()))?;
             dialog.SetOkButtonLabel(&HSTRING::from(words::copy_here()))?;
-            if let Some(last) = last_folder()
+            if let Some(last) = text(KEY, FOLDER)
                 && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&last, None)
             {
                 dialog.SetFolder(&item)?;

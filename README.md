@@ -49,9 +49,13 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, queue other copies and decide what to do with what already exists. It still has to be tried with USB drives, on the network and every day.
+**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, queue other copies and decide what to do with what already exists.
 
-It works from the command line too:
+It can also make the copies of Explorer: you copy and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving, duplicating in the same folder and whatever needs an administrator stay with Windows.
+
+It still has to be tried with USB drives, on the network and every day.
+
+It also works from the command line:
 
 ```powershell
 fiu copy D:\Videos\trip.mov E:\Backup\trip.mov
@@ -78,6 +82,7 @@ If the copy is cut short, `fiu resume` goes on with it, even if the drive comes 
 | `crates/core` | The copy engine |
 | `crates/fiu` | The command line |
 | `crates/window` | The window |
+| `crates/shell` | The extension that hands Explorer's copies over to Fiu |
 | `crates/lab` | The test bench: faults on demand and virtual disks. Never shipped |
 | `installer` | The installer |
 | `arte` | Logo, animation and icon |
@@ -116,7 +121,8 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [ ] USB drives and network, and a comparison with other copiers
 - [x] The window: drag, watch, pause
 - [ ] Move
-- [ ] Explorer integration and first public version
+- [x] Explorer integration
+- [ ] First public version
 
 ## License
 

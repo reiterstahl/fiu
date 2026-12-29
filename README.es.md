@@ -49,9 +49,13 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, poner otras copias en cola y decidir qué hacer con lo que ya existe. Falta probarla con discos USB, en la red y todos los días.
+**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, poner otras copias en cola y decidir qué hacer con lo que ya existe.
 
-También funciona desde la línea de comandos:
+También puede hacer las copias del Explorador: copiás y pegás, o arrastrás, como siempre, y las hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
+
+Falta probarla con discos USB, en la red y todos los días.
+
+Además funciona desde la línea de comandos:
 
 ```powershell
 fiu copy D:\Videos\viaje.mov E:\Respaldo\viaje.mov
@@ -78,6 +82,7 @@ Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra
 | `crates/core` | El motor de copia |
 | `crates/fiu` | La línea de comandos |
 | `crates/window` | La ventana |
+| `crates/shell` | La extensión que le pasa a Fiu las copias del Explorador |
 | `crates/lab` | El banco de pruebas: fallas a pedido y discos virtuales. Nunca se distribuye |
 | `installer` | El instalador |
 | `arte` | Logo, animación e icono |
@@ -116,7 +121,8 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [ ] Discos USB y red, y comparación con otros copiadores
 - [x] La ventana: arrastrar, mirar, pausar
 - [ ] Mover
-- [ ] Integración con el Explorador y primera versión pública
+- [x] Integración con el Explorador
+- [ ] Primera versión pública
 
 ## Licencia
 

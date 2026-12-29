@@ -16,6 +16,8 @@ mod system;
 #[cfg(windows)]
 mod view;
 #[cfg(windows)]
+mod visit;
+#[cfg(windows)]
 mod window;
 #[cfg(windows)]
 mod words;
