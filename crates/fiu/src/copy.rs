@@ -51,7 +51,14 @@ pub fn run(command: &Command) -> ExitCode {
     let operation = Store::of_this_person()
         .ok_or_else(|| io::Error::other("there is no folder for this person's data"))
         .and_then(|store| {
-            let wanted = Wanted { source, destination, only: None, verify, jobs: command.jobs };
+            let wanted = Wanted {
+                source,
+                destination,
+                only: None,
+                moves: command.moves,
+                verify,
+                jobs: command.jobs,
+            };
             store.begin(&wanted).map(|operation| (store, operation))
         });
     let code = match operation {
@@ -63,6 +70,11 @@ pub fn run(command: &Command) -> ExitCode {
         }
         Err(e) if is_running(&e) => {
             eprintln!("That copy is already running.");
+            1
+        }
+        // Nothing is deleted without writing down what was done.
+        Err(error) if command.moves => {
+            eprintln!("Nothing was moved: {error}");
             1
         }
         // Without a journal it can be copied all the same. If the paths are wrong, the engine
@@ -153,7 +165,8 @@ pub fn forget(id: u64) -> ExitCode {
 }
 
 fn route(order: &Order) -> String {
-    format!("{} -> {}", order.source.shown.display(), order.destination.shown.display())
+    let how = if order.moves { "moving " } else { "" };
+    format!("{how}{} -> {}", order.source.shown.display(), order.destination.shown.display())
 }
 
 /// Runs it to the end. If a drive goes away and somebody is looking, it waits for that same drive.
@@ -166,7 +179,13 @@ fn finish(store: &Store, operation: Operation) -> u8 {
         let progress = Progress::default();
         let ran = watched(&progress, || now.run(&CONTROL, &progress, None, &Unattended));
         let side = match ran {
-            Ran::Finished(summary) => return tell(&summary, start.elapsed()),
+            Ran::Finished(summary) => {
+                let code = tell(&summary, start.elapsed());
+                if order.moves && !summary.renamed && summary.removed == 0 && code != 0 {
+                    eprintln!("Not everything arrived, so no original was deleted.");
+                }
+                return code;
+            }
             Ran::Halfway(summary, trouble) => {
                 code = tell(&summary, start.elapsed());
                 if let Some(error) = trouble {
@@ -218,6 +237,7 @@ fn tell(summary: &Summary, time: Duration) -> u8 {
             Trouble::Failed { stage, error } => {
                 eprintln!("Not copied: {path}: failed while {stage}: {error}");
             }
+            Trouble::Stays(why) => eprintln!("Copied, but the original stays: {path}: {why}."),
             Trouble::Leftover(error) => {
                 eprintln!("A temporary file could not be deleted: {path}: {error}");
             }
@@ -242,7 +262,14 @@ fn tell(summary: &Summary, time: Duration) -> u8 {
     };
     let checked = if summary.published == 0 { "" } else { &format!(", {checked}") };
     let (bytes, seconds) = (size(summary.bytes), time.as_secs_f64());
-    println!("Copied {} {files}, {bytes}{checked}, {seconds:.2} s", summary.published);
+    if summary.renamed {
+        println!("Moved {} without leaving its drive, {seconds:.2} s", summary.published);
+    } else {
+        println!("Copied {} {files}, {bytes}{checked}, {seconds:.2} s", summary.published);
+    }
+    if summary.removed > 0 {
+        println!("{} originals were deleted.", summary.removed);
+    }
     if summary.confirmed > 0 {
         println!("{} were already there from before, and they are fine.", summary.confirmed);
     }
@@ -285,6 +312,9 @@ fn line(now: &Snapshot) -> String {
         format!("of {files} files found so far, {bytes}")
     };
     let done = now.published_files + now.confirmed_files;
+    if now.leaving {
+        return format!("Everything arrived. Originals deleted: {}", now.removed_files);
+    }
     format!("{done} {total}. Written: {}", size(now.copied_bytes))
 }
 

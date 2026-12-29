@@ -8,6 +8,7 @@ const HELP: &str = "\
 Fiu, a file copier that cares about your files arriving whole.
 
 Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
+       fiu move <source> <destination> [--jobs 1-32]
        fiu resume [<id>]
        fiu forget <id>
 
@@ -19,6 +20,9 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
                  with the source (default). none only compares sizes: it finishes sooner, and
                  Windows writes the files to the drive when it can.
 
+  move           The same, and then the originals are deleted. Inside one drive only the names
+                 change. Between two, everything is verified, and nothing is deleted until
+                 every file has arrived.
   resume         Picks up a copy that was left halfway: cancelled, with errors or cut short. The
                  same copy command does it too. With several, it lists them with their id.
   forget         Drops one from that list. What it had copied stays.
@@ -43,8 +47,11 @@ fn main() -> ExitCode {
             println!("{HELP}");
             ExitCode::SUCCESS
         }
-        Some("copy") => match parse(&args[1..]) {
-            Ok(command) => run(&command),
+        Some(verb @ ("copy" | "move")) => match parse(&args[1..]) {
+            Ok(Command { compare: false, .. }) if verb == "move" => {
+                usage("a move is always verified")
+            }
+            Ok(command) => run(&Command { moves: verb == "move", ..command }),
             Err(problem) => usage(&problem),
         },
         Some("resume") if args.len() <= 2 => match args.get(1).map(|id| id_of(id)) {
@@ -75,6 +82,7 @@ struct Command {
     destination: OsString,
     compare: bool,
     jobs: usize,
+    moves: bool,
 }
 
 /// After `--`, everything is a path, even if it looks like an option.
@@ -107,9 +115,15 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         }
     }
     let [source, destination] = paths[..] else {
-        return Err("copy needs a source and a destination".into());
+        return Err("it needs a source and a destination".into());
     };
-    Ok(Command { source: source.clone(), destination: destination.clone(), compare, jobs })
+    Ok(Command {
+        source: source.clone(),
+        destination: destination.clone(),
+        compare,
+        jobs,
+        moves: false,
+    })
 }
 
 #[cfg(windows)]
@@ -117,9 +131,9 @@ use copy::{forget, resume, run};
 
 #[cfg(not(windows))]
 fn run(command: &Command) -> ExitCode {
-    let Command { source, destination, compare, jobs } = command;
+    let Command { source, destination, compare, jobs, moves } = command;
     eprintln!(
-        "Fiu only copies on Windows for now ({source:?}, {destination:?}, {compare}, {jobs})"
+        "Fiu only copies on Windows for now ({source:?}, {destination:?}, {compare}, {jobs}, {moves})"
     );
     ExitCode::FAILURE
 }

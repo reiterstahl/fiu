@@ -36,9 +36,9 @@ use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES,
+    DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
 };
 
 /// Every temporary starts with this, so that one left behind by a power cut can be recognised.
@@ -279,7 +279,7 @@ pub(super) fn sweep(folder: &Path, journal: &Journal) -> Vec<Leftover> {
 
 /// Tries again for a while if somebody is using the file, such as an antivirus or an indexer looking
 /// at one that has just appeared.
-fn patiently(open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
+pub(super) fn patiently(open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
     patiently_for(Duration::from_secs(2), &|| true, open)
 }
 
@@ -372,7 +372,8 @@ impl Seen {
     pub fn at(path: &Path) -> Result<Option<Self>, Outcome> {
         let looked = File::options()
             .access_mode(FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            // The second one is only for folders.
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
             .and_then(|file| {
                 Ok(Self { identity: win32::identity(&file)?, metadata: file.metadata()? })
@@ -384,10 +385,14 @@ impl Seen {
         }
     }
 
-    fn is_as_it_was(&self, path: &Path) -> bool {
+    pub fn is_as_it_was(&self, path: &Path) -> bool {
         matches!(Self::at(path), Ok(Some(now)) if now.identity == self.identity
             && now.metadata.len() == self.metadata.len()
             && now.metadata.last_write_time() == self.metadata.last_write_time())
+    }
+
+    pub fn is(&self, identity: Identity) -> bool {
+        self.identity == identity
     }
 
     pub fn is_link(&self) -> bool {
@@ -1218,7 +1223,7 @@ fn differs(what: String) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, what)
 }
 
-fn is_taken(error: &io::Error) -> bool {
+pub(super) fn is_taken(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error().map(|code| code as u32),
         Some(ERROR_ALREADY_EXISTS | ERROR_FILE_EXISTS)

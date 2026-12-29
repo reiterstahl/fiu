@@ -1,6 +1,7 @@
 //! Copies a file or a whole folder.
 
 mod file;
+pub(crate) mod moving;
 mod progress;
 mod report;
 mod tree;
@@ -9,7 +10,8 @@ pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
 pub use progress::{Active, Doing, Latest, Progress, Snapshot};
 pub use report::{
-    Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Side, Stage, Summary, Trouble,
+    Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Side, Stage, Stay, Summary,
+    Trouble,
 };
 pub use tree::{QUEUE, copy};
 
@@ -108,5 +110,10 @@ impl<'a> Request<'a> {
     /// The journal, only if this copy had begun some other time.
     fn resumed(&self) -> Option<&Journal> {
         self.journal.filter(|journal| journal.is_resumed())
+    }
+
+    /// Whether an earlier run had begun to take the originals away. What is not there already went.
+    fn was_leaving(&self) -> bool {
+        self.journal.is_some_and(Journal::is_leaving)
     }
 }

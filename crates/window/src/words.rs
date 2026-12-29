@@ -286,7 +286,7 @@ pub mod trouble {
     //! Why something was not copied.
 
     use super::say;
-    use fiu_core::copy::{Rejection, Stage, Trouble};
+    use fiu_core::copy::{Rejection, Stage, Stay, Trouble};
 
     pub fn rejection(reason: Rejection) -> &'static str {
         match reason {
@@ -333,6 +333,11 @@ pub mod trouble {
             Stage::Publishing => {
                 say("no se le pudo dar su nombre", "it could not be given its name")
             }
+            Stage::Moving => say("no se pudo mover", "it could not be moved"),
+            Stage::Removing => say(
+                "la copia llegó, pero no se pudo borrar el original",
+                "the copy arrived, but the original could not be deleted",
+            ),
             Stage::FinishingFolder => {
                 say("no se pudieron poner las fechas", "the dates could not be set")
             }
@@ -348,6 +353,16 @@ pub mod trouble {
                 Some(reason) => reason.into(),
                 None => format!("{}. {}", self::stage(*stage), system(error)),
             },
+            Trouble::Stays(Stay::Changed) => say(
+                "la copia llegó, pero algo cambió mientras tanto: el original se queda",
+                "the copy arrived, but something changed in the meantime: the original stays",
+            )
+            .into(),
+            Trouble::Stays(Stay::HasMore) => say(
+                "la copia llegó, pero ese disco no guarda sus datos adicionales: el original se queda",
+                "the copy arrived, but that drive cannot keep its additional data: the original stays",
+            )
+            .into(),
             Trouble::Leftover(error) => format!(
                 "{}. {}",
                 say("quedó un temporal sin borrar", "a temporary file could not be deleted"),

@@ -197,6 +197,7 @@ fn decisions_are_remembered_and_nothing_arrives_twice() {
             source: &from,
             destination: &to,
             only: None,
+            moves: false,
             verify: fiu_core::copy::Verify::Blake3,
             jobs: 1,
         };

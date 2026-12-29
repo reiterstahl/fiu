@@ -28,6 +28,8 @@ pub struct Progress {
     again_bytes: AtomicU64,
     conflicts: AtomicU64,
     errors: AtomicU64,
+    leaving: AtomicBool,
+    removed_files: AtomicU64,
     files: Mutex<Files>,
     problems: Mutex<Vec<Arc<Problem>>>,
 }
@@ -95,6 +97,9 @@ pub struct Snapshot {
     pub kept_bytes: u64,
     pub conflicts: u64,
     pub errors: u64,
+    /// Everything arrived, and now it takes the originals away.
+    pub leaving: bool,
+    pub removed_files: u64,
     /// The last file that was started, by its real path. Only its name is fit to be shown.
     pub current: PathBuf,
     /// The ones that are in course, from the first to begin to the last.
@@ -131,6 +136,8 @@ impl Progress {
             kept_bytes: self.kept_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
+            leaving: self.leaving.load(Relaxed),
+            removed_files: self.removed_files.load(Relaxed),
             current: files.current.clone(),
             active: files.active.iter().map(|(_, file)| file.clone()).collect(),
             latest: files.latest.iter().cloned().collect(),
@@ -182,6 +189,14 @@ impl Progress {
     /// How much of what earlier runs did is counted anew, in files and in bytes.
     pub(crate) fn counted_again(&self) -> (u64, u64) {
         (self.again_files.load(Relaxed), self.again_bytes.load(Relaxed))
+    }
+
+    pub(super) fn leaving(&self) {
+        self.leaving.store(true, Relaxed);
+    }
+
+    pub(super) fn removed(&self) {
+        self.removed_files.fetch_add(1, Relaxed);
     }
 
     pub(super) fn conflict(&self) {

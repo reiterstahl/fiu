@@ -65,6 +65,7 @@ impl Scene {
             source: &self.from,
             destination: &self.to,
             only: None,
+            moves: false,
             verify: self.verify,
             jobs: 2,
         };
@@ -79,6 +80,7 @@ impl Scene {
             source: &self.from,
             destination: &self.to,
             only: None,
+            moves: false,
             verify: self.verify,
             jobs: 2,
         };
@@ -215,8 +217,14 @@ fn a_file_on_its_own_goes_on_too() {
     let (from, to) = (folder.join("big.iso"), folder.join("copy.iso"));
     fs::write(&from, sample(SIZE as usize)).unwrap();
     let store = Store::at(folder.join("state"));
-    let wanted =
-        Wanted { source: &from, destination: &to, only: None, verify: Verify::Blake3, jobs: 1 };
+    let wanted = Wanted {
+        source: &from,
+        destination: &to,
+        only: None,
+        moves: false,
+        verify: Verify::Blake3,
+        jobs: 1,
+    };
     let (control, progress) = (Control::new(), Progress::default());
     let operation = store.begin(&wanted).unwrap();
     let stop = DoAt(Step::Copied, |_: &Path| control.postpone());
@@ -327,6 +335,7 @@ fn replacing_a_file_goes_on_too_and_until_then_the_old_one_stays() {
         source: &scene.from,
         destination: &scene.to,
         only: None,
+        moves: false,
         verify: Verify::Blake3,
         jobs: 1,
     };
@@ -382,8 +391,14 @@ fn child() {
     let Some(folder) = env::var_os(FOLDER) else { return };
     let folder = PathBuf::from(folder);
     let (from, to) = (folder.join("from"), folder.join("to"));
-    let wanted =
-        Wanted { source: &from, destination: &to, only: None, verify: Verify::Blake3, jobs: 2 };
+    let wanted = Wanted {
+        source: &from,
+        destination: &to,
+        only: None,
+        moves: false,
+        verify: Verify::Blake3,
+        jobs: 2,
+    };
     let operation = Store::at(folder.join("state")).begin(&wanted).unwrap();
     operation.run(&Control::new(), &Progress::default(), None, &Unattended);
 }

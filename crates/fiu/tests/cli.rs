@@ -16,7 +16,7 @@ fn version_is_printed() {
 
 #[test]
 fn wrong_arguments_are_explained() {
-    for args in [&[][..], &["move", "a", "b"], &["copy", "a"], &["copy", "a", "b", "--fast"]] {
+    for args in [&[][..], &["rename", "a", "b"], &["copy", "a"], &["copy", "a", "b", "--fast"]] {
         let out = fiu(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty());

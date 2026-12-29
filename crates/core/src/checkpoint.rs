@@ -18,9 +18,14 @@ pub enum Step {
     Verified,
     /// The file has its final name.
     Published,
+    /// When moving to another drive, everything arrived and this original is about to be deleted.
+    Leaving,
+    /// It is gone.
+    Left,
 }
 
 impl Step {
+    /// Those of a copy.
     pub const ALL: [Step; 4] =
         [Step::TemporaryCreated, Step::Copied, Step::Verified, Step::Published];
 }

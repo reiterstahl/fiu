@@ -321,6 +321,7 @@ fn begin(store: &Store, wish: &Wish) -> io::Result<Operation> {
         source: &wish.source,
         destination: &wish.destination,
         only: wish.only.clone(),
+        moves: false,
         verify: if wish.verify { Verify::Blake3 } else { Verify::None },
         jobs: if many { MANY } else { 1 },
     })

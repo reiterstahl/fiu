@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use std::{env, io, thread};
 
 fn wanted<'a>(source: &'a Path, destination: &'a Path, jobs: usize) -> Wanted<'a> {
-    Wanted { source, destination, only: None, verify: Verify::Blake3, jobs }
+    Wanted { source, destination, only: None, moves: false, verify: Verify::Blake3, jobs }
 }
 
 const FILES: usize = 10;
