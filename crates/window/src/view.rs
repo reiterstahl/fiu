@@ -575,6 +575,8 @@ fn done(app: &App, b: &mut Builder) {
             let stopped = done.ending == Ending::Stopped;
             (if stopped { words::stopped() } else { words::with_problems() }, below.into(), "")
         }
+        // It would not be true that it is whole. What is missing is said below.
+        Ending::Whole if app.stripped > 0 => (words::done_unchecked(), String::new(), ""),
         Ending::Whole => (words::done(), words::each_checked().into(), ""),
         Ending::Unchecked => (words::done_unchecked(), words::not_checked().into(), ""),
         Ending::Skipped(count) => (words::done_unchecked(), words::skipped(count), ""),
@@ -584,6 +586,8 @@ fn done(app: &App, b: &mut Builder) {
         }
         Ending::WithTrouble => (words::with_problems(), words::what_arrived_stays().into(), ""),
     };
+    let is_over = !matches!(done.ending, Ending::Stopped | Ending::Postponed);
+    let below = if is_over && app.stripped > 0 { words::stripped(app.stripped) } else { below };
     b.header(&below, right, right_below, Some((&done.route.from, &done.route.to)));
     let files = last.published_files + last.confirmed_files;
     let troubles = app.troubles();

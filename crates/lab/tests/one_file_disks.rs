@@ -186,3 +186,34 @@ fn a_read_only_file_arrives_read_only() {
         set(&from, false);
     }
 }
+
+/// Windows leaves behind what exFAT cannot keep, and says nothing. We do.
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn what_a_drive_cannot_keep_is_told_about() {
+    for file_system in [FileSystem::Ntfs, FileSystem::ExFat] {
+        let disk = VirtualDisk::create(file_system, 64).expect(WHY);
+        let folder = Folder::new();
+        let streams = [("plain", None), ("web", Some("Zone.Identifier")), ("more", Some("notes"))];
+        // The first size goes through our own way of copying, and the other one through Windows'.
+        for size in [9, 5 << 20] {
+            for (name, stream) in streams {
+                let from = folder.join(&format!("{name}-{size}"));
+                fs::write(&from, sample(size)).unwrap();
+                if let Some(stream) = stream {
+                    fs::write(format!("{}:{stream}", from.display()), "something").unwrap();
+                }
+                for verify in [Verify::Blake3, Verify::None] {
+                    let to = disk.root().unwrap().join(format!("{name}-{size}-{verify:?}"));
+                    let report = copy(&from, &to, verify, &Unattended);
+                    let Outcome::Published { stripped, .. } = report.outcome else {
+                        panic!("{report:?}")
+                    };
+                    let expected = file_system == FileSystem::ExFat && name == "more";
+                    assert_eq!(stripped, expected, "{file_system:?}, {name}, {size}, {verify:?}");
+                    assert!(fs::read(&to).unwrap() == sample(size));
+                }
+            }
+        }
+    }
+}

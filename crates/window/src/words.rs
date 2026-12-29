@@ -250,6 +250,20 @@ pub fn skipped(count: u64) -> String {
     }
 }
 
+/// Files that had something else inside, besides their content.
+pub fn stripped(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "Ese disco no guarda los datos adicionales de 1 archivo".into(),
+        (true, _) => {
+            format!("Ese disco no guarda los datos adicionales de {} archivos", self::count(count))
+        }
+        (false, 1) => "That drive cannot keep the additional data of 1 file".into(),
+        (false, _) => {
+            format!("That drive cannot keep the additional data of {} files", self::count(count))
+        }
+    }
+}
+
 /// When moving, not everything that went wrong was a copy.
 pub fn problems_moving(count: u64) -> String {
     let noun = if count == 1 { say("archivo", "file") } else { say("archivos", "files") };

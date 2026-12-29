@@ -143,6 +143,15 @@ mod tests {
         app.bring(vec![folder.join("not there.txt")], &folder.join("to"), false);
         until_idle(&mut app);
         assert!(!ends(&mut goodbye, &app), "there is something to read");
+
+        app.bring(vec![folder.join("a.txt")], &folder.join("other"), false);
+        until_idle(&mut app);
+        assert!(ends(&mut goodbye, &app));
+        app.stripped = 1;
+        assert!(!ends(&mut goodbye, &app), "not everything that it had arrived");
+        app.bring(vec![folder.join("a.txt")], &folder.join("another"), false);
+        until_idle(&mut app);
+        assert!(ends(&mut goodbye, &app), "that was about an earlier one");
     }
 
     #[test]

@@ -460,7 +460,7 @@ impl Leave<'_> {
             {
                 return Ok(Err(Stay::Changed));
             }
-            if !win32::keeps_streams(&there) && has_more(&original)? {
+            if !win32::keeps_streams(&there) && win32::has_more(&original)? {
                 return Ok(Err(Stay::HasMore));
             }
             win32::delete(&original).map(Ok)
@@ -515,11 +515,4 @@ impl Leave<'_> {
             }
         }
     }
-}
-
-/// Whether a file has other streams that would be lost with it. The mark that browsers leave on what
-/// they download does not count.
-fn has_more(file: &File) -> io::Result<bool> {
-    let is_mark = |name: &OsString| name.eq_ignore_ascii_case(":Zone.Identifier:$DATA");
-    Ok(win32::streams(file)?.iter().any(|(name, _)| !is_mark(name)))
 }

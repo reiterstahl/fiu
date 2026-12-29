@@ -32,7 +32,7 @@ fn a_file_arrives_whole() {
             let content = sample(bytes);
             fs::write(folder.join("from"), &content).unwrap();
             let report = copy(&folder.join("from"), &folder.join("to"), verify, &Unattended);
-            let Outcome::Published { bytes: told, compared } = report.outcome else {
+            let Outcome::Published { bytes: told, compared, .. } = report.outcome else {
                 panic!("{report:?}");
             };
             assert_eq!((told, compared), (bytes as u64, verify == Verify::Blake3));

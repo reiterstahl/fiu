@@ -465,18 +465,19 @@ fn transfer(
 ) -> Result<Outcome, Outcome> {
     let total = plan.source.metadata.len();
     let verify = request.verify == Verify::Blake3;
-    let dressed = |temporary: &Temporary| {
+    let dressed = |temporary: &Temporary, stripped| {
         let source = &plan.source.metadata;
         let attributes = Some(win32::plain_attributes(source));
-        publish(request, plan, temporary, Some(source.last_write_time()), attributes)
+        publish(request, plan, temporary, Some(source.last_write_time()), attributes, stripped)
     };
     if let Some(place) = take_up(request, plan, temporary, follow)? {
         go_from(request, plan, temporary, follow, place)?;
-        return dressed(temporary);
+        let stripped = is_stripped(plan, temporary)?;
+        return dressed(temporary, stripped);
     }
     if total <= BLOCK as u64 && win32::is_plain(&plan.source.file, &plan.source.metadata) {
         transfer_small(request, plan, temporary, follow)?;
-        return dressed(temporary);
+        return dressed(temporary, false);
     }
     let original = if verify {
         Some(fill_and_hash(request, plan, temporary, follow)?)
@@ -503,7 +504,16 @@ fn transfer(
     // `CopyFile2` keeps the date and the attributes. The one about reading was only taken away to be
     // able to send the file to the drive.
     let attributes = read_only.then(|| win32::plain_attributes(&plan.source.metadata));
-    publish(request, plan, temporary, None, attributes)
+    let stripped = is_stripped(plan, temporary)?;
+    publish(request, plan, temporary, None, attributes, stripped)
+}
+
+/// Whether the source has other streams that the copy could not keep. Windows leaves them behind
+/// without a word.
+fn is_stripped(plan: &Plan, temporary: &Temporary) -> Result<bool, Outcome> {
+    let copy = temporary.opened().map_err(failed(Stage::Copying, plan.destination))?;
+    let has_more = win32::has_more(&plan.source.file);
+    Ok(has_more.map_err(failed(Stage::Copying, plan.source_path))? && !win32::keeps_streams(copy))
 }
 
 /// Sends the copy to the drive and reads it back from there, from one point to the end.
@@ -727,6 +737,7 @@ fn publish(
     temporary: &Temporary,
     written: Option<u64>,
     attributes: Option<u32>,
+    stripped: bool,
 ) -> Result<Outcome, Outcome> {
     let publishing = failed(Stage::Publishing, plan.destination);
     let conflict = || Outcome::Conflict { path: plan.destination.to_owned() };
@@ -750,7 +761,7 @@ fn publish(
     {
         journal.file(plan.relative, &plan.source.metadata, &there, verify);
     }
-    Ok(Outcome::Published { bytes: total, compared: verify })
+    Ok(Outcome::Published { bytes: total, compared: verify, stripped })
 }
 
 /// Copies and, at the same time, hashes the source.

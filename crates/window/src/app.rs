@@ -192,6 +192,9 @@ pub struct App {
     pub now: Instant,
     pub pace: Pace,
     pub done: Option<Done>,
+    /// Files that arrived without something that the drive cannot keep, since the last time that the
+    /// person began anything.
+    pub stripped: u64,
     /// Whether the person wants to see the files.
     pub is_open: bool,
     pub is_dressing: bool,
@@ -227,6 +230,7 @@ impl App {
             now: Instant::now(),
             pace: Pace::new(),
             done: None,
+            stripped: 0,
             is_open: false,
             is_dressing: false,
             asking_to_stop: false,
@@ -269,6 +273,7 @@ impl App {
         sight.is_some_and(|it| it.phase == Phase::Waiting || it.question.is_some())
             || self.asking() != Asking::Nothing
             || !self.troubles.is_empty()
+            || self.stripped > 0
     }
 
     /// Whether everything ended without any problem, and there is nothing left to do here.
@@ -366,6 +371,9 @@ impl App {
                 self.pending.extend(trouble.old.map(Pending::new));
             }
             self.is_open = false;
+        }
+        if !self.is_busy() {
+            self.stripped = 0;
         }
         self.moves = false;
         for wish in wishes(sources, folder, self.verify) {
@@ -469,6 +477,10 @@ impl App {
         let id = end.later.as_ref().map(|old| old.id);
         self.numbers = end.last.clone();
         let moves = job.as_ref().is_some_and(Job::moves);
+        if !moves {
+            // When moving, those originals stay, and each one is told about.
+            self.stripped += end.summary.as_ref().map_or(0, |summary| summary.stripped);
+        }
         let renamed = end.summary.as_ref().is_some_and(|summary| summary.renamed);
         self.done = Some(Done { ending, route, last: end.last, verifies, moves, renamed, id });
         match (stopped, end.later, self.again.take()) {
