@@ -2,6 +2,7 @@
 
 use crate::app::{App, Button, Effect};
 use crate::canvas::Canvas;
+use crate::pace::Speed;
 use crate::paint::{DARK, LIGHT, Motion, Scene, Theme, Touch, paint};
 use crate::view::{Align, Font, Tone, View, WIDTH, view};
 use crate::{system, words};
@@ -306,7 +307,8 @@ impl Window {
         let effects = self.app.tick(now);
         self.look_again();
         let passed = now.duration_since(mem::replace(&mut self.last_tick, now));
-        self.motion.advance(&self.view, self.app.pace.speed(), passed);
+        let (Speed::Copying(speed) | Speed::Checking(speed)) = self.app.pace.speed();
+        self.motion.advance(&self.view, speed, passed);
         effects
     }
 

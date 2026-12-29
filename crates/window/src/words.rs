@@ -32,7 +32,6 @@ phrases! {
     forget: "Olvidarla", "Forget it";
     getting_ready: "Preparando la copia", "Getting ready";
     counting: "Contando archivos", "Counting files";
-    checking_end: "Comprobando el final", "Checking the end";
     finishing: "Terminando", "Finishing";
     paused: "En pausa", "Paused";
     safe_so_far: "Lo que ya llegó está a salvo", "What already arrived is safe";
@@ -106,8 +105,17 @@ pub fn size(bytes: u64) -> String {
     format!("{} {}", in_unit(bytes, unit), unit.1)
 }
 
+pub fn checking(bytes_per_second: f64) -> String {
+    let speed = speed(bytes_per_second);
+    say(format!("Comprobando a {speed}"), format!("Checking at {speed}"))
+}
+
+pub fn copied(part: u64, whole: u64) -> String {
+    format!("{} {}", size_of(part, whole), say("copiados", "copied"))
+}
+
 /// Both in the unit of the second one: `126 de 300 GB`.
-pub fn size_of(part: u64, whole: u64) -> String {
+fn size_of(part: u64, whole: u64) -> String {
     let unit = unit(whole);
     format!("{} {} {} {}", in_unit(part, unit), say("de", "of"), in_unit(whole, unit), unit.1)
 }
