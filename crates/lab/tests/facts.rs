@@ -1,10 +1,13 @@
 //! What Windows really does. The design leans on these answers, so they are checked, not assumed.
 #![cfg(windows)]
 
+use fiu_core::checkpoint::Unattended;
+use fiu_core::copy::{Outcome, Rejection, Verify};
 use fiu_core::win32::{
     CopyEvent, Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
 };
 use fiu_lab::disk::{FileSystem, VirtualDisk};
+use fiu_lab::folder::{copy, temporaries};
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
@@ -130,6 +133,17 @@ fn what_does_not_fit_in_simple_file_systems() {
             println!("{file_system:?}, {name}: {result:?}");
         }
         assert_eq!(fs::read_to_string(to.join("note")).unwrap(), "content");
+        if file_system == FileSystem::Fat32 {
+            let report = copy(&from.join("huge"), &to.join("again"), Verify::Blake3, &Unattended);
+            assert!(
+                matches!(
+                    report.outcome,
+                    Outcome::Rejected { reason: Rejection::TooBigForDrive, .. }
+                ),
+                "{report:?}"
+            );
+            assert!(temporaries(&to).is_empty());
+        }
     }
 }
 

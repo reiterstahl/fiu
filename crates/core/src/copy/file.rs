@@ -254,6 +254,10 @@ struct Source {
 }
 
 impl Source {
+    fn file_size(&self) -> u64 {
+        self.metadata.len()
+    }
+
     fn open(path: &Path) -> Result<Self, Outcome> {
         let at_source = failed(Stage::OpeningSource, path);
         let file = File::options()
@@ -446,6 +450,15 @@ fn fill(
             Err(e) if is_taken(&e) && temporary.identity.is_none() => {
                 *temporary = Temporary::beside(plan.destination, request.journal);
                 continue;
+            }
+            Err(e)
+                if e.kind() == ErrorKind::StorageFull
+                    && volume::is_too_big(
+                        volume::root(plan.destination),
+                        plan.source.file_size(),
+                    ) =>
+            {
+                Err(rejected(plan.destination, Rejection::TooBigForDrive))
             }
             Err(e) => Err(failed(Stage::Copying, plan.destination)(e)),
         };

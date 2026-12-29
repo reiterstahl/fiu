@@ -81,6 +81,14 @@ Se guarda en `%LOCALAPPDATA%\Fiu\unfinished`, con la ruta del origen y del desti
 
 **Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
 
+Hecho el 29/12/2026, sin tocar equipos reales:
+
+- **Carpetas de red** ✔, con una que Windows comparte consigo mismo: copia en los dos sentidos, no sobrescribe, y si el servidor desaparece espera y retoma.
+- **Una carpeta copiada dentro de sí misma por la red** ✔. Con otro nombre no se nota antes de empezar, así que Fiu se detiene al encontrarse con su propio destino.
+- **Archivos de 4 GiB o más en FAT32** ✔. Windows dice «no hay espacio» aunque el disco esté vacío. Fiu explica la verdadera causa.
+
+Falta, y necesita equipos de verdad: medir en la PC de Rolo, probar un USB y una carpeta de otra computadora, y comparar con TeraCopy y FastCopy.
+
 ### 5. La ventana
 
 - Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.
@@ -112,6 +120,8 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 - Aun comprobando, queda la memoria interna del propio disco. Fiu le pide que guarde todo antes de releer, pero no puede confirmar que lo haya hecho.
 - Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se borra al retomar esa copia, y no estorba si no se retoma.
 - Un archivo grande que quedó por la mitad empieza de nuevo.
+- En la red, Windows no permite pedirle al servidor que asegure los nombres de una carpeta. El contenido de cada archivo sí se manda y se vuelve a leer, pero no se puede saber si el servidor contestó desde su memoria.
+- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian, pero no se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Fiu tiene que informarlo antes de la fase 6, que borra originales.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
 
 ## Dónde este plan se aparta del encargo
