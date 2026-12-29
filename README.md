@@ -53,7 +53,7 @@ These are the promises the design is built around. Each one gets checked off whe
 
 It also moves. Inside one drive it is immediate. Between two drives it copies everything, checks it, and only then deletes the originals. If something did not arrive well, it deletes none.
 
-It can also make the copies of Explorer: you copy and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving from there, duplicating in the same folder and whatever needs an administrator stay with Windows.
+It can also do the copying of Explorer, and the moving between drives: you copy or cut and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving inside one drive, duplicating in the same folder and whatever needs an administrator stay with Windows.
 
 It still has to be tried with USB drives, on the network and every day.
 

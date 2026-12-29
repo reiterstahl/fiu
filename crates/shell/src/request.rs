@@ -11,13 +11,15 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::{env, thread};
 use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HMODULE};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Storage::FileSystem::GetVolumePathNameW;
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{
     CreateProcessW, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows::Win32::UI::Shell::{
-    FO_COPY, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, SHFILEOPSTRUCTW, SHFileOperationW,
+    FO_COPY, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, SHFILEOPSTRUCTW, SHFileOperationW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -40,10 +42,15 @@ pub fn program() -> Option<PathBuf> {
     Some(library.with_file_name("fiuw.exe")).filter(|program| program.is_file())
 }
 
-pub fn menu_text() -> &'static str {
+pub fn menu_text(moves: bool) -> &'static str {
     // SAFETY: it only asks for a number.
     let spanish = unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x0A;
-    if spanish { "Copiar con Fiu" } else { "Copy with Fiu" }
+    match (moves, spanish) {
+        (false, true) => "Copiar con Fiu",
+        (false, false) => "Copy with Fiu",
+        (true, true) => "Mover con Fiu",
+        (true, false) => "Move with Fiu",
+    }
 }
 
 /// Whether the person wants Fiu to make the copies of the Explorer. Only if they said so.
@@ -70,6 +77,8 @@ pub fn is_default() -> bool {
 pub struct Request {
     pub files: Vec<PathBuf>,
     pub folder: PathBuf,
+    /// They come from the clipboard, and somebody cut them.
+    pub was_cut: bool,
 }
 
 impl Request {
@@ -98,21 +107,39 @@ impl Request {
             && can_write(&self.folder)
     }
 
-    /// Hands it over to Fiu. If it cannot be, Windows copies: what was dropped is never forgotten.
-    pub fn start(self) {
-        if hand_over(&self).is_err() {
+    /// Inside one drive Windows only changes the names, and it can undo it. And where an administrator
+    /// is needed to delete the originals, Windows asks for permission and Fiu cannot.
+    pub fn can_move(&self) -> bool {
+        let Some(there) = drive_of(&self.folder) else { return false };
+        let mut last = None;
+        self.files.iter().all(|file| {
+            let parent = file.parent();
+            // A whole drive is not something to move.
+            parent.is_some()
+                && (parent == last || {
+                    last = parent;
+                    drive_of(file).is_some_and(|here| here != there) && can_delete(file)
+                })
+        })
+    }
+
+    /// Hands it over to Fiu. If it cannot be, Windows does it: what was dropped is never forgotten.
+    pub fn start(self, moves: bool) {
+        if hand_over(&self, moves).is_err() {
             // Apart, so that the Explorer goes on.
-            let _ = thread::Builder::new().spawn(move || self.leave_to_windows());
+            let _ = thread::Builder::new().spawn(move || self.leave_to_windows(moves));
+        } else if self.was_cut {
+            forget_what_was_cut();
         }
     }
 
-    fn leave_to_windows(&self) {
+    fn leave_to_windows(&self, moves: bool) {
         let from: Vec<u16> =
             self.files.iter().flat_map(|file| file.as_os_str().encode_wide().chain([0])).collect();
         let from: Vec<u16> = from.into_iter().chain([0]).collect();
         let to: Vec<u16> = self.folder.as_os_str().encode_wide().chain([0, 0]).collect();
         let mut operation = SHFILEOPSTRUCTW {
-            wFunc: FO_COPY,
+            wFunc: if moves { FO_MOVE } else { FO_COPY },
             pFrom: PCWSTR(from.as_ptr()),
             pTo: PCWSTR(to.as_ptr()),
             fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR).0 as u16,
@@ -156,9 +183,40 @@ fn can_write(folder: &Path) -> bool {
     open.access_mode(ADD_FILE | ADD_FOLDER).custom_flags(BACKUP_SEMANTICS).open(folder).is_ok()
 }
 
+/// What Windows does after pasting what was cut: it cannot be pasted twice.
+fn forget_what_was_cut() {
+    // SAFETY: it is only emptied while it is open, and closed right after.
+    unsafe {
+        if OpenClipboard(None).is_ok() {
+            _ = EmptyClipboard();
+            _ = CloseClipboard();
+        }
+    }
+}
+
+/// Where the drive of a path begins, such as `D:\\` or a shared folder.
+fn drive_of(path: &Path) -> Option<String> {
+    let mut root = vec![0_u16; 32768];
+    let path = HSTRING::from(path.as_os_str());
+    // SAFETY: the text lives through the call, and the slice knows its length.
+    unsafe { GetVolumePathNameW(&path, &mut root) }.ok()?;
+    let end = root.iter().position(|&c| c == 0)?;
+    Some(lower(&OsString::from_wide(&root[..end])))
+}
+
+/// Whether there is permission. That somebody is using it now is another matter.
+fn can_delete(path: &Path) -> bool {
+    const DELETE: u32 = 0x1_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let mut open = File::options();
+    open.access_mode(DELETE).custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT);
+    open.open(path).map_or_else(|error| error.raw_os_error() != Some(5), |_| true)
+}
+
 /// Opens Fiu, which passes it to its window if there is one open. The list goes in a file: a
 /// selection may be too long for a command line.
-fn hand_over(request: &Request) -> io::Result<()> {
+fn hand_over(request: &Request, moves: bool) -> io::Result<()> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let program = program().ok_or(io::ErrorKind::NotFound)?;
     let ours = env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
@@ -168,7 +226,7 @@ fn hand_over(request: &Request) -> io::Result<()> {
     let list = ours.join(format!("request-{}-{number}.txt", process::id()));
     let result = File::create(&list)
         .and_then(|mut file| file.write_all(&written(request)))
-        .and_then(|()| run(&program, &list));
+        .and_then(|()| run(&program, &list, moves));
     if result.is_err() {
         let _ = fs::remove_file(&list);
     }
@@ -176,8 +234,9 @@ fn hand_over(request: &Request) -> io::Result<()> {
 }
 
 /// Not with `Command`: it would pass on to Fiu everything that the Explorer has open to inherit.
-fn run(program: &Path, list: &Path) -> io::Result<()> {
-    let line = format!("\"{}\" --list \"{}\"", program.display(), list.display());
+fn run(program: &Path, list: &Path, moves: bool) -> io::Result<()> {
+    let how = if moves { "--move " } else { "" };
+    let line = format!("\"{}\" {how}--list \"{}\"", program.display(), list.display());
     let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
     // Staying in the folder of whoever calls could keep a drive from being ejected.
     let home = HSTRING::from(program.parent().unwrap_or(program).as_os_str());
@@ -219,7 +278,7 @@ mod tests {
 
     fn is_for_fiu(files: &[&str], folder: &Path) -> bool {
         let files = files.iter().map(PathBuf::from).collect();
-        Request { files, folder: folder.to_owned() }.is_for_fiu()
+        Request { files, folder: folder.to_owned(), was_cut: false }.is_for_fiu()
     }
 
     #[test]
@@ -234,6 +293,19 @@ mod tests {
         assert!(!is_for_fiu(&[&itself], &folder), "inside itself");
         assert!(!is_for_fiu(&[folder.parent().unwrap().to_str().unwrap()], &folder));
         assert!(!is_for_fiu(&[r"Q:\photos"], &folder.join("it does not exist")));
+    }
+
+    #[test]
+    fn moving_inside_one_drive_is_left_to_windows() {
+        let folder = env::current_dir().unwrap();
+        let can_move = |file: &str| {
+            let files = vec![PathBuf::from(file)];
+            Request { files, folder: folder.clone(), was_cut: true }.can_move()
+        };
+        assert!(!can_move(env::current_exe().unwrap().to_str().unwrap()));
+        assert!(!can_move(r"Q:\"), "a whole drive");
+        assert!(can_delete(&env::current_exe().unwrap()));
+        assert!(!can_delete(Path::new(r"C:\Windows\explorer.exe")), "not even an administrator");
     }
 
     #[test]

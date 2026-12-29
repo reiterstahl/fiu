@@ -112,7 +112,7 @@ phrases! {
     choose_folder: "Elegir carpeta", "Choose a folder";
     verify_menu: "Comprobar las copias", "Check the copies";
     leave_menu: "Cerrar al terminar, si todo salió bien", "Close when done, if everything went well";
-    explorer_menu: "Copiar con Fiu en el Explorador", "Copy with Fiu in Explorer";
+    explorer_menu: "Copiar y mover con Fiu en el Explorador", "Copy and move with Fiu in Explorer";
     lost_list: "Fiu no pudo leer qué había que copiar. No se copió nada: volvé a pegarlo.", "Fiu could not read what to copy. Nothing was copied: paste it again.";
     shutdown: "Fiu está copiando. Si apagás ahora, sigue la próxima vez donde quedó.", "Fiu is copying. If you shut down now, it will go on from there next time.";
     no_window: "Windows no pudo crear la ventana de Fiu.", "Windows could not create the Fiu window.";

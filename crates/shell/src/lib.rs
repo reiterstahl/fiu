@@ -1,6 +1,7 @@
 //! What the Explorer asks when somebody drops or pastes files in a folder.
 //!
-//! It lives inside the Explorer, so it does as little as possible: it adds "Copy with Fiu" to the
+//! It lives inside the Explorer, so it does as little as possible: it adds "Copy with Fiu" and,
+//! between drives, "Move with Fiu" to the
 //! menu that Windows prepares and, if the person wants, makes it the default. Fiu itself runs apart.
 //! Whenever something is not as expected it leaves the menu as it was, and Windows copies as usual.
 #![cfg(windows)]
