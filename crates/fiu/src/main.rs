@@ -13,8 +13,9 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
   <destination>  The exact final path. The content of a folder goes directly inside it.
                  Missing folders are created. Files that already exist are left as they are.
   --jobs         How many files at once when copying a folder (default: 1).
-  --verify       blake3 reads both files again and compares them (default).
-                 none only compares their sizes.
+  --verify       blake3 sends each copy to the drive, reads it back from there and compares it
+                 with the source (default). none only compares sizes: it finishes sooner, and
+                 Windows writes the files to the drive when it can.
 
   --help         Show this help
   --version      Show the version

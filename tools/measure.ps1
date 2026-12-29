@@ -1,13 +1,13 @@
 # Compares Fiu with a plain copy and with Robocopy, and writes every sample to a CSV file.
 #
 #   cargo build --release --workspace
-#   tools\measure.ps1 -Folder D:\fiu-measure -Rounds 5
+#   tools\measure.ps1 -Folder D:\fiu-measure -Rounds 3
 #
 # It only touches a folder that it creates itself inside -Folder, and deletes it at the end.
 param(
     [string]$Folder = $env:TEMP,
     [string]$Destination = $Folder,
-    [int]$Rounds = 5,
+    [int]$Rounds = 3,
     [string]$Csv = "measure.csv",
     [string]$Bin = "$PSScriptRoot\..\target\release"
 )
@@ -28,7 +28,7 @@ $tools = @(
     @{ Name = "robocopy MT1"; Exe = "robocopy"; Args = "`"{0}`" `"{1}`" $robocopy /MT:1"; Good = 1 }
     @{ Name = "robocopy MT8"; Exe = "robocopy"; Args = "`"{0}`" `"{1}`" $robocopy /MT:8"; Good = 1 }
 )
-foreach ($jobs in 1, 4, 8) {
+foreach ($jobs in 1, 8) {
     foreach ($verify in "none", "blake3") {
         $tools += @{ Name = "fiu $jobs $verify"; Exe = $fiu; Good = 0
             Args = "copy `"{0}`" `"{1}`" --jobs $jobs --verify $verify" }

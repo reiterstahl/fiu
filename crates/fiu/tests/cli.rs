@@ -27,5 +27,5 @@ fn wrong_arguments_are_explained() {
 #[test]
 fn the_help_tells_the_defaults() {
     let help = String::from_utf8(fiu(&["--help"]).stdout).unwrap();
-    assert!(help.contains("compares them (default)"));
+    assert!(help.contains("with the source (default)"));
 }

@@ -108,7 +108,7 @@ impl Follow<'_> {
         self.compared += more;
     }
 
-    pub fn finish(mut self) {
+    pub fn finish(&mut self) {
         self.finished = true;
     }
 }

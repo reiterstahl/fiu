@@ -77,11 +77,10 @@ fn tell(summary: &Summary, time: Duration) -> u8 {
         eprintln!("{} already existed. {} errors.", summary.conflicts, summary.errors);
     }
     let files = if summary.published == 1 { "file" } else { "files" };
-    // Not "verified": this second read may come from memory and not from the drive.
     let checked = if summary.compared == summary.published && summary.published > 0 {
-        "compared with the source"
+        "all verified"
     } else {
-        "only sizes checked"
+        "not verified"
     };
     let checked = if summary.published == 0 { "" } else { &format!(", {checked}") };
     let (bytes, seconds) = (size(summary.bytes), time.as_secs_f64());

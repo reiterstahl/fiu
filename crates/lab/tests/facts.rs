@@ -126,3 +126,15 @@ fn whether_identity_survives() {
         }
     }
 }
+
+/// Whether a file can be changed on the drive while Windows still has the good copy in memory. If
+/// so, it is the perfect trap for a verification that does not really read the drive.
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn whether_the_image_can_be_altered_while_plugged() {
+    let disk = VirtualDisk::create(FileSystem::Ntfs, 64).expect(WHY);
+    println!(
+        "writing to the image: {:?}",
+        File::options().read(true).write(true).open(disk.image())
+    );
+}

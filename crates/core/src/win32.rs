@@ -6,7 +6,7 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -16,10 +16,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
     COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
     COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL, COPYFILE2_PROGRESS_CONTINUE, CopyFile2,
-    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ADD_FILE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM,
     FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_ID_INFO, FILE_RENAME_INFO, FileBasicInfo,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
     FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
 };
@@ -226,29 +228,52 @@ pub fn identity(file: &impl AsRawHandle) -> io::Result<Identity> {
     }
 }
 
-/// Gives a folder the dates and the plain attributes of another. The handle needs
-/// `FILE_WRITE_ATTRIBUTES` access.
-pub fn dress_folder(folder: &File, like: &Metadata) -> io::Result<()> {
-    const PLAIN: u32 = FILE_ATTRIBUTE_READONLY
-        | FILE_ATTRIBUTE_HIDDEN
-        | FILE_ATTRIBUTE_SYSTEM
-        | FILE_ATTRIBUTE_ARCHIVE
-        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED;
+/// Changes dates and attributes together. The handle needs `FILE_WRITE_ATTRIBUTES` access.
+/// Whatever is `None` stays as it is.
+pub fn dress(
+    file: &impl AsRawHandle,
+    created: Option<u64>,
+    written: Option<u64>,
+    attributes: Option<u32>,
+) -> io::Result<()> {
     let info = FILE_BASIC_INFO {
-        CreationTime: like.creation_time().cast_signed(),
-        // Zero leaves a date as it is.
+        CreationTime: created.unwrap_or(0).cast_signed(),
         LastAccessTime: 0,
-        LastWriteTime: like.last_write_time().cast_signed(),
+        LastWriteTime: written.unwrap_or(0).cast_signed(),
         ChangeTime: 0,
-        FileAttributes: like.file_attributes() & PLAIN | FILE_ATTRIBUTE_DIRECTORY,
+        // Zero means "leave it", so having no attributes has its own value.
+        FileAttributes: attributes
+            .map_or(0, |some| if some == 0 { FILE_ATTRIBUTE_NORMAL } else { some }),
     };
     // SAFETY: the pointer and the size describe `info`, which outlives the call.
     check(unsafe {
         SetFileInformationByHandle(
-            folder.as_raw_handle(),
+            file.as_raw_handle(),
             FileBasicInfo,
             ptr::from_ref(&info).cast(),
             size_of_val(&info) as u32,
         )
     })
+}
+
+/// The attributes that make sense on any drive. Being compressed or encrypted is not one of them.
+pub fn plain_attributes(of: &Metadata) -> u32 {
+    of.file_attributes()
+        & (FILE_ATTRIBUTE_READONLY
+            | FILE_ATTRIBUTE_HIDDEN
+            | FILE_ATTRIBUTE_SYSTEM
+            | FILE_ATTRIBUTE_ARCHIVE
+            | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)
+}
+
+/// Opens a folder, or whatever has that name, so that nobody can rename or delete it. It can be
+/// listed, dressed and flushed, which sends the names inside it to the drive.
+pub fn open_folder(path: &Path) -> io::Result<File> {
+    File::options()
+        .access_mode(
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_ADD_FILE | FILE_WRITE_ATTRIBUTES,
+        )
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
 }

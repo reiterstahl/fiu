@@ -100,6 +100,11 @@ impl VirtualDisk {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the disk has no letter"))
     }
 
+    /// The file that plays the part of the drive.
+    pub fn image(&self) -> &Path {
+        &self.image
+    }
+
     /// The identity that survives a change of letter.
     pub fn volume(&self) -> &str {
         &self.volume
