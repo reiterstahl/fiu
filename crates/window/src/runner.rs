@@ -322,6 +322,8 @@ impl Shared {
             let progress = Arc::<Progress>::default();
             {
                 let mut inside = self.inside();
+                // The journal may have changed since the window offered to resume this copy.
+                inside.verifies = now.order().verify == Verify::Blake3;
                 inside.progress = progress.clone();
                 inside.phase = Phase::Copying;
             }

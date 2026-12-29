@@ -112,6 +112,7 @@ pub struct Journal {
 struct Writer {
     file: File,
     flushed: Instant,
+    preserve_doubt: bool,
     /// After the first error nothing else is written: a gap would hide what follows.
     error: Option<io::Error>,
 }
@@ -131,20 +132,25 @@ impl Journal {
             let _ = win32::delete(&file);
             return Err(error);
         }
-        Ok(Self::new(id, order, file))
+        Ok(Self::new(id, order, file, None))
     }
 
-    fn new(id: u64, order: Order, file: File) -> Self {
+    fn new(id: u64, order: Order, file: File, doubt_from: Option<u64>) -> Self {
         Self {
             id,
             order,
             folders: HashSet::new(),
             files: HashMap::new(),
             resolved: HashMap::new(),
-            doubt_from: 0,
+            doubt_from: doubt_from.unwrap_or(u64::MAX),
             resumed: false,
             temporaries: AtomicU64::new(0),
-            writer: Mutex::new(Writer { file, flushed: Instant::now(), error: None }),
+            writer: Mutex::new(Writer {
+                file,
+                flushed: Instant::now(),
+                preserve_doubt: doubt_from.is_some(),
+                error: None,
+            }),
         }
     }
 
@@ -175,14 +181,13 @@ impl Journal {
         // Without what was left halfway, or the records that follow would never be found.
         file.set_len(end)?;
         file.seek(SeekFrom::Start(end))?;
-        let doubt_from = if settled { u64::MAX } else { last.saturating_sub(IN_DOUBT) };
+        let doubt_from = (!settled).then(|| last.saturating_sub(IN_DOUBT));
         Ok(Self {
             folders,
             files,
             resolved,
-            doubt_from,
             resumed: true,
-            ..Self::new(id, order, file)
+            ..Self::new(id, order, file, doubt_from)
         })
     }
 
@@ -281,11 +286,32 @@ impl Journal {
         win32::delete(&self.lock().file)
     }
 
+    /// A new file moves the last minute forward, and Settled ends it altogether. Before either
+    /// can happen, remember which files still need a comparison, even across another interruption.
+    /// An ordinary unchecked file record does that until a fresh comparison supersedes it.
+    fn preserve_doubt(&self, file: &mut File) -> io::Result<()> {
+        let mut out = io::BufWriter::new(file);
+        for (&key, &done) in &self.files {
+            if done.compared && done.at >= self.doubt_from {
+                let unchecked = Done { compared: false, ..done };
+                out.write_all(&frame(&Record::File(key, unchecked)))?;
+            }
+        }
+        out.flush()
+    }
+
     fn append(&self, record: &Record) {
         let bytes = frame(record);
         let mut writer = self.lock();
         if writer.error.is_some() {
             return;
+        }
+        if writer.preserve_doubt && matches!(record, Record::File(..) | Record::Settled) {
+            if let Err(error) = self.preserve_doubt(&mut writer.file) {
+                writer.error = Some(error);
+                return;
+            }
+            writer.preserve_doubt = false;
         }
         let mut result = writer.file.write_all(&bytes);
         if result.is_ok() && writer.flushed.elapsed() > FLUSH_EVERY {
@@ -592,12 +618,65 @@ mod tests {
         drop(journal);
         let journal = Journal::open(&folder.0, 9).unwrap();
         assert!(!is_done(&journal, "a/compared") && !is_done(&journal, "late"));
+        // Stopping immediately, before the first comparison, must keep that uncertainty.
+        journal.settle().unwrap();
+        drop(journal);
+        let journal = Journal::open(&folder.0, 9).unwrap();
+        assert!(!is_done(&journal, "late"));
         journal.remove().unwrap();
         assert!(list(&folder.0).unwrap().is_empty());
     }
 
     fn order_at(journal: &Journal) -> Order {
         journal.order().clone()
+    }
+
+    #[test]
+    fn stopping_a_retry_does_not_confirm_files_it_never_reached() {
+        let folder = Folder::new("retry");
+        let sample = folder.0.join("sample");
+        fs::write(&sample, "content").unwrap();
+        let metadata = fs::metadata(sample).unwrap();
+        let pending = Path::new("pending");
+        let checked = Path::new("checked");
+        let is_done = |journal: &Journal, path| journal.is_done(path, &metadata, &metadata);
+
+        let journal = Journal::create(&folder.0, 1, order()).unwrap();
+        journal.file(pending, &metadata, &metadata, true);
+        journal.file(checked, &metadata, &metadata, true);
+        drop(journal); // Abrupt end.
+
+        let retry = Journal::open(&folder.0, 1).unwrap();
+        assert!(!is_done(&retry, pending));
+        assert!(!is_done(&retry, checked));
+        retry.file(checked, &metadata, &metadata, true);
+        retry.settle().unwrap(); // Cancelled before reaching the other file.
+        drop(retry);
+
+        let next = Journal::open(&folder.0, 1).unwrap();
+        assert!(is_done(&next, checked));
+        assert!(!is_done(&next, pending));
+    }
+
+    #[test]
+    fn another_abrupt_end_keeps_the_previous_minute_in_doubt() {
+        let folder = Folder::new("twice");
+        let sample = folder.0.join("sample");
+        fs::write(&sample, "content").unwrap();
+        let metadata = fs::metadata(sample).unwrap();
+        let first = Path::new("first");
+        let journal = Journal::create(&folder.0, 1, order()).unwrap();
+        journal.file(first, &metadata, &metadata, true);
+        drop(journal);
+
+        let retry = Journal::open(&folder.0, 1).unwrap();
+        let mut later = retry.files[&key(first)];
+        later.at += IN_DOUBT + 1;
+        retry.append(&Record::File(key(Path::new("later")), later));
+        drop(retry);
+
+        let next = Journal::open(&folder.0, 1).unwrap();
+        assert!(!next.is_done(first, &metadata, &metadata));
     }
 
     #[test]

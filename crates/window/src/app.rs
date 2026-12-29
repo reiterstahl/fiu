@@ -630,6 +630,40 @@ mod tests {
         assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
     }
 
+    fn resume_with_changed_verification(verify: bool, expected: Ending) {
+        let mut scene = Scene::new();
+        let store = Scene::store(&scene.folder);
+        let save = |check| {
+            let mut jobs = wishes(
+                vec![scene.folder.join("photos/1.jpg")],
+                &scene.folder.join("backup"),
+                check,
+            );
+            Job::New(jobs.pop().unwrap()).keep(&store).unwrap();
+        };
+        save(!verify);
+        scene.app = App::new(Some(store.clone()), !verify);
+        assert!(matches!(scene.app.panel(), Panel::Offer(_)));
+        // The same copy was requested again while the offer was on screen.
+        save(verify);
+        scene.press(Button::PickUp);
+        scene.until(|app| !app.is_busy());
+        let last = &scene.app.done.as_ref().unwrap().last;
+        assert!(last.published_bytes > 0);
+        assert_eq!(last.compared_bytes, if verify { last.published_bytes } else { 0 });
+        assert_ended(&scene.app, expected);
+    }
+
+    #[test]
+    fn resuming_after_turning_off_verification_reports_unchecked() {
+        resume_with_changed_verification(false, Ending::Unchecked);
+    }
+
+    #[test]
+    fn resuming_after_turning_on_verification_reports_checked() {
+        resume_with_changed_verification(true, Ending::Whole);
+    }
+
     #[test]
     fn stopping_for_good_leaves_nothing_to_pick_up() {
         let mut scene = Scene::new();
