@@ -57,15 +57,18 @@ pub fn accent_name(accent: usize) -> &'static str {
 pub struct Looks {
     pub shade: Shade,
     pub accent: usize,
+    /// Without the line around the window.
+    pub bare: bool,
 }
 
 impl Looks {
     /// What was saved, if it still makes sense.
-    pub fn saved(shade: u32, accent: u32) -> Self {
+    pub fn saved(shade: u32, accent: u32, edge: bool) -> Self {
         let accent = accent as usize;
         Self {
             shade: Shade::ALL.get(shade as usize).copied().unwrap_or_default(),
             accent: if accent < ACCENTS.len() { accent } else { 0 },
+            bare: !edge,
         }
     }
 }
@@ -116,7 +119,8 @@ mod tests {
 
     #[test]
     fn what_was_saved_by_another_version_does_not_break_it() {
-        assert_eq!(Looks::saved(9, 99), Looks::default());
-        assert_eq!(Looks::saved(3, 2), Looks { shade: Shade::Oled, accent: 2 });
+        assert_eq!(Looks::saved(9, 99, true), Looks::default());
+        let looks = Looks { shade: Shade::Oled, accent: 2, bare: true };
+        assert_eq!(Looks::saved(3, 2, false), looks);
     }
 }

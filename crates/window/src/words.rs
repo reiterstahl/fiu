@@ -61,6 +61,9 @@ phrases! {
     theme: "Tema", "Theme";
     color: "Color", "Color";
     ready: "Listo", "Done";
+    edge: "Borde", "Edge";
+    thin_edge: "Fino", "Thin";
+    no_edge: "Sin borde", "None";
     as_windows: "Como Windows", "Like Windows";
     light: "Claro", "Light";
     dark: "Oscuro", "Dark";

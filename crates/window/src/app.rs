@@ -57,6 +57,8 @@ pub enum Button {
     KeepPending,
     Shade(Shade),
     Accent(usize),
+    /// With a line around the window, or without it.
+    Edge(bool),
     LooksReady,
 }
 
@@ -560,6 +562,10 @@ impl App {
             (Button::ForgetForGood, _) => self.forget(),
             (Button::Shade(shade), _) => {
                 self.looks.shade = shade;
+                return vec![Effect::Wear(self.looks)];
+            }
+            (Button::Edge(edge), _) => {
+                self.looks.bare = !edge;
                 return vec![Effect::Wear(self.looks)];
             }
             (Button::Accent(accent), _) => {

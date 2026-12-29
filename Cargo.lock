@@ -83,7 +83,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fiu"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "fiu-core",
  "fiu-lab",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "fiu-core"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "blake3",
  "windows-sys 0.101.0",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "fiu-lab"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "fiu-core",
  "windows-sys 0.101.0",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "fiu-shell"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "windows",
  "windows-core",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "fiu-window"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "embed-resource",
  "fiu-core",
