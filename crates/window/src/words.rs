@@ -27,9 +27,46 @@ phrases! {
     or_paste: "O copialos en el Explorador y pegalos con Ctrl+V", "Or copy them in Explorer and paste them with Ctrl+V";
     where_to: "¿Dónde dejo la copia?", "Where should the copy go?";
     copy_here: "Copiar acá", "Copy here";
-    left_halfway: "Quedó una copia por la mitad", "A copy was left halfway";
     keep_going: "Seguir", "Go on";
-    forget: "Olvidarla", "Forget it";
+    take_up: "Retomar", "Resume";
+    take_up_all: "Retomar todas", "Resume all";
+    copy_something_else: "Copiar otra cosa", "Copy something else";
+    postpone: "Posponer", "Postpone";
+    postponed: "Pospuesta", "Postponed";
+    postponing: "Soltando los discos", "Letting the drives go";
+    goes_on_from_there: "Sigue donde quedó", "It goes on from there";
+    unplug_them: "Fiu soltó los discos: ya los podés desconectar", "Fiu let the drives go: you can unplug them now";
+    forget: "Quitar de pendientes", "Remove from pending";
+    forget_question: "¿Quitarla? El archivo que quedó por la mitad se borra", "Remove it? The file left halfway is deleted";
+    forget_it: "Quitar", "Remove";
+    no: "No", "No";
+    safe_whenever: "Lo que ya llegó está a salvo. Seguí cuando quieras.", "What already arrived is safe. Go on whenever you want.";
+    no_drive: "Falta el disco", "The drive is not here";
+    cut_short: "Se cortó de golpe. Sigue donde quedó.", "It was cut short. It goes on from there.";
+    looks: "Apariencia…", "Appearance…";
+    theme: "Tema", "Theme";
+    color: "Color", "Color";
+    ready: "Listo", "Done";
+    as_windows: "Como Windows", "Like Windows";
+    light: "Claro", "Light";
+    dark: "Oscuro", "Dark";
+    ember: "Brasa", "Ember";
+    tangerine: "Mandarina", "Tangerine";
+    lightning: "Relámpago", "Lightning";
+    mint: "Menta", "Mint";
+    sky: "Cielo", "Sky";
+    grape: "Uva", "Grape";
+    bubblegum: "Chicle", "Bubblegum";
+    frost: "Escarcha", "Frost";
+    files_button: "Archivos", "Files";
+    latest: "Últimos copiados", "Latest files";
+    none_yet: "Todavía ninguno", "None yet";
+    active_waiting: "En espera", "Waiting";
+    active_recovering: "Comprobando lo que ya había", "Checking what was there";
+    active_copying: "Copiando", "Copying";
+    active_checking: "Comprobando", "Checking";
+    active_halfway: "Por la mitad", "Halfway";
+    at_the_end: "Se reintenta al terminar", "It will be tried again at the end";
     getting_ready: "Preparando la copia", "Getting ready";
     counting: "Contando archivos", "Counting files";
     finishing: "Terminando", "Finishing";
@@ -44,18 +81,17 @@ phrases! {
     stopped: "Copia detenida", "Copy stopped";
     what_arrived_stays: "Lo que ya llegó, queda", "What already arrived stays";
     with_problems: "Terminó, con problemas", "Finished, with problems";
-    stop_question: "¿Detener la copia?", "Stop the copy?";
-    stop_detail: "Lo que ya llegó, queda. Podés seguir otro día donde quedó.", "What already arrived stays. You can go on another day from there.";
+    stop_question: "¿Detener del todo?", "Stop for good?";
+    close_question: "Todavía está copiando", "It is still copying";
+    postpone_and_close: "Posponer y cerrar", "Postpone and close";
     keep_copying: "Seguir copiando", "Keep copying";
-    stop_for_good: "Detener", "Stop";
-    for_later: "Dejar para después", "Leave for later";
     skip: "Omitir", "Skip";
     replace: "Reemplazar", "Replace";
     keep_both: "Conservar los dos", "Keep both";
     same_for_all: "Igual con los que siguen", "The same for the rest";
     retry: "Reintentar", "Try again";
+    retry_all: "Reintentar todos", "Try all again";
     copy_list: "Copiar la lista", "Copy the list";
-    fine: "Entendido", "Got it";
     already_running: "Esa copia ya está en marcha en otra ventana.", "That copy is already running in another window.";
     broke: "Algo falló adentro de Fiu. Lo que ya llegó, queda.", "Something broke inside Fiu. What already arrived stays.";
     choose_files: "Elegir archivos", "Choose files";
@@ -113,11 +149,11 @@ pub fn checking(bytes_per_second: f64) -> String {
 }
 
 pub fn copied(part: u64, whole: u64) -> String {
-    format!("{} {}", size_of(part, whole), say("copiados", "copied"))
+    format!("{} {}", part_of(part, whole), say("copiados", "copied"))
 }
 
 /// Both in the unit of the second one: `126 de 300 GB`.
-fn size_of(part: u64, whole: u64) -> String {
+pub fn part_of(part: u64, whole: u64) -> String {
     let unit = unit(whole);
     format!("{} {} {} {}", in_unit(part, unit), say("de", "of"), in_unit(whole, unit), unit.1)
 }
@@ -187,11 +223,50 @@ pub fn skipped(count: u64) -> String {
 
 pub fn problems(count: u64) -> String {
     match (is_spanish(), count) {
-        (true, 1) => "1 archivo no se copió".into(),
-        (true, _) => format!("{} archivos no se copiaron", self::count(count)),
-        (false, 1) => "1 file was not copied".into(),
-        (false, _) => format!("{} files were not copied", self::count(count)),
+        (true, 1) => "No se pudo copiar 1 archivo".into(),
+        (true, _) => format!("No se pudieron copiar {} archivos", self::count(count)),
+        (false, 1) => "1 file could not be copied".into(),
+        (false, _) => format!("{} files could not be copied", self::count(count)),
     }
+}
+
+/// The same next to the number of files, where there is less room.
+pub fn with_trouble(count: u64) -> String {
+    let count = self::count(count);
+    say(format!("{count} con problemas"), format!("{count} with problems"))
+}
+
+pub fn pending(count: usize) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 pendiente".into(),
+        (true, _) => format!("{count} pendientes"),
+        (false, _) => format!("{count} pending"),
+    }
+}
+
+pub fn pending_copies(count: usize) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 copia pendiente".into(),
+        (true, _) => format!("{count} copias pendientes"),
+        (false, 1) => "1 pending copy".into(),
+        (false, _) => format!("{count} pending copies"),
+    }
+}
+
+pub fn postponed_ago(seconds: u64) -> String {
+    say(format!("La pospusiste {}.", ago(seconds)), format!("Postponed {}.", ago(seconds)))
+}
+
+pub fn ago(seconds: u64) -> String {
+    let (number, unit) = match seconds {
+        0..4 => return say("recién", "just now").into(),
+        4..60 => (seconds, "s"),
+        60..3600 => (seconds / 60, "min"),
+        3600..86_400 => (seconds / 3600, "h"),
+        86_400..172_800 => (1, say("día", "day")),
+        _ => (seconds / 86_400, say("días", "days")),
+    };
+    say(format!("hace {number} {unit}"), format!("{number} {unit} ago"))
 }
 
 pub fn and_more(count: u64) -> String {
@@ -358,8 +433,8 @@ mod tests {
         assert_eq!(size(38_200_000_000), "38,2 GB");
         assert_eq!(size(300_000_000_000), "300 GB");
         assert_eq!(size(512), "512 B");
-        assert_eq!(size_of(126_000_000_000, 300_000_000_000), "126 de 300 GB");
-        assert_eq!(size_of(0, 0), "0 de 0 B");
+        assert_eq!(part_of(126_000_000_000, 300_000_000_000), "126 de 300 GB");
+        assert_eq!(part_of(0, 0), "0 de 0 B");
         assert_eq!(speed(1.8e9), "1,8 GB/s");
         assert_eq!(files(1, 1), "1 de 1 archivo");
         assert_eq!(

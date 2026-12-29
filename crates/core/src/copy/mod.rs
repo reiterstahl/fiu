@@ -6,8 +6,8 @@ mod report;
 mod tree;
 
 pub use file::{TEMPORARY_PREFIX, copy_file};
-pub(crate) use file::{final_name, random};
-pub use progress::{Progress, Snapshot};
+pub(crate) use file::{clean, final_name, random};
+pub use progress::{Active, Doing, Latest, Progress, Snapshot};
 pub use report::{
     Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Side, Stage, Summary, Trouble,
 };
@@ -19,7 +19,7 @@ use crate::control::Control;
 use crate::journal::Journal;
 use std::ffi::OsString;
 use std::fs::Metadata;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
@@ -38,6 +38,9 @@ pub struct Request<'a> {
     /// Only these, out of everything that is directly inside the source, which is a folder. The
     /// destination is then the folder that receives them.
     pub only: Option<&'a [OsString]>,
+    /// Out of what is missing, only these files and folders, from the root of the copy. The rest is
+    /// left for another time.
+    pub among: Option<&'a [PathBuf]>,
     /// How many files at once, when copying a folder.
     pub jobs: usize,
     pub control: &'a Control,
@@ -87,6 +90,7 @@ impl<'a> Request<'a> {
             destination,
             verify: Verify::Blake3,
             only: None,
+            among: None,
             jobs: 1,
             control,
             progress,

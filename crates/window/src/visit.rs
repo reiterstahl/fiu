@@ -1,8 +1,7 @@
 //! When the Explorer calls Fiu nobody opened a window: they pasted some files. It only shows up if
 //! the copy takes a while or there is something to say, and leaves on its own.
 
-use crate::app::{App, Panel};
-use crate::runner::Phase;
+use crate::app::App;
 use std::time::{Duration, Instant};
 
 /// A copy that takes less than this does not need a window.
@@ -35,9 +34,8 @@ impl Visit {
 
     /// `looked_at`: the mouse is over the window.
     pub fn step(&mut self, app: &App, looked_at: bool, at: Instant) -> Step {
-        let waits = app.sight.as_ref().is_some_and(|sight| sight.phase == Phase::Waiting);
-        // An old copy that was left halfway can wait until the person opens Fiu.
-        let speaks = waits || !matches!(app.panel(), Panel::Nothing | Panel::Offer(_));
+        // An old copy that is pending can wait until the person opens Fiu.
+        let speaks = app.speaks();
         if app.is_busy() || speaks || (self.shown && looked_at) {
             self.ended = None;
         } else {
@@ -57,7 +55,8 @@ impl Visit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::Button;
+    use crate::app::{Button, Panel};
+    use crate::looks::Looks;
     use fiu_lab::folder::Folder;
     use std::fs;
 
@@ -73,7 +72,7 @@ mod tests {
         let folder = Folder::new();
         fs::write(folder.join("a.txt"), "hello").unwrap();
         fs::create_dir(folder.join("to")).unwrap();
-        let (mut app, start) = (App::new(None, true), Instant::now());
+        let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
         let mut visit = Visit::new(start);
         app.copy(vec![folder.join("a.txt")], &folder.join("to"));
         assert_eq!(visit.step(&app, false, start), Step::Stay);
@@ -101,7 +100,7 @@ mod tests {
         let folder = Folder::new();
         fs::write(folder.join("a.txt"), "hello").unwrap();
         fs::create_dir(folder.join("to")).unwrap();
-        let (mut app, start) = (App::new(None, true), Instant::now());
+        let (mut app, start) = (App::new(None, true, Looks::default()), Instant::now());
         let mut visit = Visit::new(start);
         app.copy(vec![folder.join("a.txt")], &folder.join("to"));
         assert_eq!(visit.step(&app, false, start + BRIEF), Step::Show);
@@ -109,7 +108,7 @@ mod tests {
 
         app.copy(vec![folder.join("not there.txt")], &folder.join("to"));
         until_idle(&mut app);
-        assert!(!app.troubles.is_empty());
+        assert!(app.troubles().all > 0);
         assert_eq!(visit.step(&app, false, start + GOODBYE * 10), Step::Stay);
     }
 }

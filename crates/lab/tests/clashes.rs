@@ -14,6 +14,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
@@ -272,8 +273,10 @@ fn a_pause_stops_everything_and_then_it_goes_on() {
     }
     fs::write(from.join("big"), sample(12 << 20)).unwrap();
     let (control, progress) = (Control::new(), Progress::default());
+    let was_pressed = AtomicBool::new(false);
     let press = DoAt(Step::Published, |_: &Path| {
-        if progress.look().published_files == 20 {
+        // Among four, nobody may get to see an exact number.
+        if progress.look().published_files >= 20 && !was_pressed.swap(true, Ordering::SeqCst) {
             control.pause();
         }
     });

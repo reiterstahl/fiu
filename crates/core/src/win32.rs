@@ -1,11 +1,11 @@
 //! The few file operations the standard library does not offer. Every call to Windows is here.
 
 use std::any::Any;
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs::{File, Metadata};
 use std::io;
 use std::mem::{offset_of, size_of};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::panic::{self, AssertUnwindSafe};
@@ -13,14 +13,17 @@ use std::path::Path;
 use std::ptr;
 use windows_sys::Wdk::Storage::FileSystem::{FileEaInformation, NtQueryInformationFile};
 use windows_sys::Win32::Foundation::{
-    ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-    ERROR_SHARING_VIOLATION,
+    ERROR_BAD_NET_NAME, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_HANDLE_EOF,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_IO_DEVICE,
+    ERROR_MORE_DATA, ERROR_NETNAME_DELETED, ERROR_NO_SUCH_DEVICE, ERROR_NOT_READY,
+    ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, ERROR_UNEXP_NET_ERR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
-    COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
-    COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL, COPYFILE2_PROGRESS_CONTINUE, CopyFile2,
-    FILE_ADD_FILE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED,
+    COPYFILE2_CALLBACK_ERROR, COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS,
+    COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
+    COPYFILE2_PROGRESS_CONTINUE, COPYFILE2_PROGRESS_PAUSE, CopyFile2, FILE_ADD_FILE,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED,
     FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SPARSE_FILE, FILE_ATTRIBUTE_SYSTEM, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
@@ -28,9 +31,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_RENAME_INFO, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
     FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRenameInfo, FileStreamInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, SetFileInformationByHandle,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+/// Only the headers for drivers have it.
+const FILE_NAMED_STREAMS: u32 = 0x4_0000;
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
@@ -45,26 +52,56 @@ pub fn is_busy(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
 }
 
+/// Whether it sounds like the drive, or the server, has just gone away.
+pub fn is_cut(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(
+            ERROR_INVALID_HANDLE
+                | ERROR_NOT_READY
+                | ERROR_DEV_NOT_EXIST
+                | ERROR_UNEXP_NET_ERR
+                | ERROR_NETNAME_DELETED
+                | ERROR_BAD_NET_NAME
+                | ERROR_NO_SUCH_DEVICE
+                | ERROR_IO_DEVICE
+                | ERROR_DEVICE_NOT_CONNECTED
+        )
+    )
+}
+
 /// What `CopyFile2` tells while it works.
 pub enum CopyEvent<'a> {
     /// Both files are open and nothing has been written yet.
     Opened { source: BorrowedHandle<'a>, destination: BorrowedHandle<'a> },
     /// Bytes copied so far, counting every stream.
     Bytes(u64),
+    /// Something went wrong, and the copy is about to end with that error.
+    Failed,
+}
+
+/// What to do after a [`CopyEvent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    GoOn,
+    /// Ends with an error, and Windows deletes what it had written.
+    Cancel,
+    /// Ends with an error, and what was written stays. Windows calls it a pause; what it calls
+    /// stopping deletes the file.
+    Stop,
 }
 
 struct Watcher<'a> {
-    watch: &'a mut dyn FnMut(CopyEvent) -> bool,
+    watch: &'a mut dyn FnMut(CopyEvent) -> Next,
     opened: bool,
     panic: Option<Box<dyn Any + Send>>,
 }
 
-/// `CopyFile2` to a name that must not exist. `watch` returns whether to go on; if it says no, the
-/// copy ends with an error and Windows deletes what it had written.
+/// `CopyFile2` to a name that must not exist. `watch` decides at each event whether to go on.
 pub fn copy_new(
     from: &Path,
     to: &Path,
-    watch: &mut dyn FnMut(CopyEvent) -> bool,
+    watch: &mut dyn FnMut(CopyEvent) -> Next,
 ) -> io::Result<()> {
     let (from, to) = (wide(from), wide(to));
     let mut watcher = Watcher { watch, opened: false, panic: None };
@@ -120,11 +157,14 @@ unsafe extern "system" fn on_message(
             let bytes = unsafe { message.Info.ChunkFinished.uliTotalBytesTransferred };
             (watcher.watch)(CopyEvent::Bytes(bytes))
         }
-        _ => true,
+        // It failed. If we do not object, it deletes what it had written.
+        COPYFILE2_CALLBACK_ERROR => (watcher.watch)(CopyEvent::Failed),
+        _ => Next::GoOn,
     }));
     match go_on {
-        Ok(true) => COPYFILE2_PROGRESS_CONTINUE,
-        Ok(false) => COPYFILE2_PROGRESS_CANCEL,
+        Ok(Next::GoOn) => COPYFILE2_PROGRESS_CONTINUE,
+        Ok(Next::Cancel) => COPYFILE2_PROGRESS_CANCEL,
+        Ok(Next::Stop) => COPYFILE2_PROGRESS_PAUSE,
         Err(payload) => {
             watcher.panic = Some(payload);
             COPYFILE2_PROGRESS_CANCEL
@@ -169,6 +209,78 @@ fn rename(file: &File, to: &Path, replace: bool) -> io::Result<()> {
 pub fn is_plain(file: &File, metadata: &Metadata) -> bool {
     let special = FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED;
     metadata.file_attributes() & special == 0 && !has_streams(file) && !has_extended(file)
+}
+
+/// Whether all it has, besides its content, are dates, simple attributes and other streams.
+pub fn is_almost_plain(file: &File, metadata: &Metadata) -> bool {
+    let special = FILE_ATTRIBUTE_ENCRYPTED | FILE_ATTRIBUTE_SPARSE_FILE | FILE_ATTRIBUTE_COMPRESSED;
+    metadata.file_attributes() & special == 0 && !has_extended(file)
+}
+
+/// The other streams of a file, by the name that goes after its own, and their size.
+pub fn streams(file: &File) -> io::Result<Vec<(OsString, u64)>> {
+    let mut buffer = vec![0_u64; 128];
+    loop {
+        // SAFETY: the pointer and the size describe `buffer`, which is aligned and outlives the
+        // call.
+        let result = check(unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStreamInfo,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(buffer.as_slice()) as u32,
+            )
+        });
+        match result.map_err(|e| (e.raw_os_error().map(|code| code as u32), e)) {
+            Ok(()) => break,
+            Err((Some(ERROR_MORE_DATA), e)) if buffer.len() > 1 << 16 => return Err(e),
+            Err((Some(ERROR_MORE_DATA), _)) => buffer = vec![0; buffer.len() * 2],
+            // It has no streams, or its file system does not know what they are.
+            Err((Some(ERROR_HANDLE_EOF | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED), _)) => {
+                return Ok(Vec::new());
+            }
+            Err((_, e)) => return Err(e),
+        }
+    }
+    let bytes: Vec<u8> = buffer.iter().flat_map(|piece| piece.to_le_bytes()).collect();
+    let number = |place: usize| bytes[place..].first_chunk().copied().map_or(0, u32::from_le_bytes);
+    let mut found = Vec::new();
+    let mut place = 0;
+    // Each one: where the next one is, the length of its name in bytes, its size, the room that it
+    // takes, and its name.
+    while let Some(name) = bytes.get(place + 24..place + 24 + number(place + 4) as usize) {
+        let units: Vec<_> =
+            name.as_chunks().0.iter().map(|unit| u16::from_le_bytes(*unit)).collect();
+        let size = u64::from(number(place + 8)) | u64::from(number(place + 12)) << 32;
+        let name = OsString::from_wide(&units);
+        if name != "::$DATA" {
+            found.push((name, size));
+        }
+        match number(place) as usize {
+            0 => break,
+            next => place += next,
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the drive where a file is can keep more than one stream in each.
+pub fn keeps_streams(file: &File) -> bool {
+    let mut flags = 0;
+    // SAFETY: `flags` outlives the call, and a null pointer means that nobody wants the rest.
+    let result = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    result != 0 && flags & FILE_NAMED_STREAMS != 0
 }
 
 /// Whether it has more than its main stream.

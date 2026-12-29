@@ -1,18 +1,32 @@
 //! Where everything goes. Measures are in pixels of a normal screen, and get bigger with the scale
 //! of each screen when they are drawn.
 
-use crate::app::{App, Button, Ending, Panel, parts, settled, work};
+use crate::app::{
+    App, Asking, Button, Ending, Panel, Pending, Retry, is_watched, parts, settled, work,
+};
 use crate::canvas::Rect;
+use crate::looks::{ACCENTS, Shade, accent_name};
 use crate::pace::Speed;
 use crate::runner::Phase;
 use crate::words;
+use fiu_core::copy::{Active, Doing};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const WIDTH: f32 = 560.0;
+/// The window without anything below.
 pub const BASE: f32 = 144.0;
+/// How tall every button is, and the bar that holds them.
+const BAR: f32 = 32.0;
+/// Where the line of the progress ends and the buttons begin.
+pub const LINE: f32 = BASE - BAR;
 const MARGIN: f32 = 16.0;
 const RIGHT: f32 = WIDTH - MARGIN;
-/// Problems shown at most. The whole list can be copied.
-const LINES: usize = 4;
+/// Around the words of a button. The first one begins so that its icon follows the margin.
+const PAD: f32 = 12.0;
+/// Failures shown at most. The whole list can be copied.
+const FAILURES: usize = 4;
+const LATEST: usize = 5;
+const PENDING: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Font {
@@ -20,14 +34,17 @@ pub enum Font {
     Strong,
     /// 14 px, for what is read first.
     Title,
+    /// 12 px, for the buttons and the lists.
+    Small,
+    SmallStrong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Ink,
     Soft,
-    /// Over a button filled with ink.
-    Reverse,
+    Alert,
+    Accent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,18 +71,36 @@ pub enum Icon {
     Pause,
     GoOn,
     Stop,
+    Clock,
     Folder,
+    Files,
     Arrow,
     Check,
+    Down,
+    Up,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sign {
+    pub icon: Icon,
+    pub x: f32,
+    pub y: f32,
+    /// The side of the square that holds it.
+    pub size: f32,
+    pub tone: Tone,
+    /// It lights up with this button.
+    pub button: Option<Button>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Of the bar on top: only an icon.
-    Bare,
-    Plain,
-    Main,
+    /// Nothing around it until the mouse is over.
+    Flat,
+    /// The same, for the one that is chosen among several.
+    Chosen,
     Checkbox(bool),
+    /// One of the colors.
+    Swatch(usize, bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,12 +112,29 @@ pub struct Control {
     pub name: &'static str,
 }
 
-/// What the bar, the curve and the taskbar show.
+/// A plain rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fill {
+    pub at: Rect,
+    pub paint: Paint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    Panel,
+    AlertBack,
+    Rail,
+    /// The color of the person, and how much of it.
+    Accent(f32),
+    Gray(f32),
+}
+
+/// What the line, the curve and the taskbar show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bar {
     pub copied: f32,
     pub finished: f32,
-    /// Orange, or gray while nothing moves.
+    /// In color, or gray while nothing moves.
     pub alive: bool,
     pub state: State,
 }
@@ -101,8 +153,9 @@ pub enum State {
 pub struct View {
     pub height: f32,
     pub title: String,
+    pub fills: Vec<Fill>,
     pub texts: Vec<Text>,
-    pub icons: Vec<(Icon, f32, f32, Tone)>,
+    pub signs: Vec<Sign>,
     pub controls: Vec<Control>,
     pub bar: Bar,
 }
@@ -115,86 +168,142 @@ struct Builder<'a> {
     measure: Measure<'a>,
 }
 
+/// A button of a bar: what it does, its icon, its words, and whether it is the usual choice.
+type Item = (Button, Option<Icon>, &'static str, bool);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
 impl Builder<'_> {
     fn text(&mut self, words: impl Into<String>, at: Rect, font: Font, tone: Tone, align: Align) {
         self.view.texts.push(Text { words: words.into(), at, font, tone, align });
     }
 
-    fn icon_button(&mut self, button: Button, icon: Icon, name: &'static str, x: f32) {
-        let at = Rect::new(x, 92.0, 32.0, 32.0);
-        self.view.controls.push(Control { button, at, kind: Kind::Plain, name });
-        self.view.icons.push((icon, x + 9.0, 101.0, Tone::Ink));
+    /// Words on a line of 18 px, from one margin to the other or to where it says.
+    fn line(&mut self, words: impl Into<String>, y: f32, right: f32, font: Font, tone: Tone) {
+        self.text(words, Rect::new(MARGIN, y, right - MARGIN, 18.0), font, tone, Align::Left);
     }
 
-    /// Buttons with words, from left to right or, if `right`, ending at the right margin.
-    fn buttons(&mut self, y: f32, right: bool, buttons: &[(Button, &'static str, bool)]) {
-        const GAP: f32 = 6.0;
-        let font = |main: bool| if main { Font::Strong } else { Font::Normal };
-        let widths: Vec<f32> = buttons
+    fn fill(&mut self, at: Rect, paint: Paint) {
+        self.view.fills.push(Fill { at, paint });
+    }
+
+    fn sign(&mut self, icon: Icon, x: f32, y: f32, size: f32, tone: Tone) {
+        self.view.signs.push(Sign { icon, x, y, size, tone, button: None });
+    }
+
+    fn width(&self, words: &str, font: Font) -> f32 {
+        (self.measure)(words, font).ceil()
+    }
+
+    /// Some buttons in a row, one next to the other. Returns where they begin and end.
+    fn buttons(&mut self, y: f32, side: Side, items: &[Item]) -> (f32, f32) {
+        let font = |main: bool| if main { Font::SmallStrong } else { Font::Small };
+        let widths: Vec<f32> = items
             .iter()
-            .map(|(_, name, main)| (self.measure)(name, font(*main)).ceil() + 24.0)
+            .map(|&(_, icon, name, main)| {
+                let icon = if icon.is_some() { 18.0 } else { 0.0 };
+                self.width(name, font(main)) + 1.0 + icon + 2.0 * PAD
+            })
             .collect();
-        let total = widths.iter().sum::<f32>() + GAP * (buttons.len() - 1) as f32;
-        let mut x = if right { RIGHT - total } else { MARGIN };
-        for (&(button, name, main), width) in buttons.iter().zip(widths) {
-            let at = Rect::new(x, y, width, 32.0);
-            let kind = if main { Kind::Main } else { Kind::Plain };
-            self.view.controls.push(Control { button, at, kind, name });
-            let tone = if main { Tone::Reverse } else { Tone::Ink };
-            self.text(name, at, font(main), tone, Align::Center);
-            x += width + GAP;
+        let start = match side {
+            Side::Left => MARGIN - PAD,
+            Side::Right => RIGHT + PAD - widths.iter().sum::<f32>(),
+        };
+        let mut x = start;
+        for (&(button, icon, name, main), width) in items.iter().zip(widths) {
+            let at = Rect::new(x, y, width, BAR);
+            self.view.controls.push(Control { button, at, kind: Kind::Flat, name });
+            let mut from = x + PAD;
+            if let Some(icon) = icon {
+                let tone = Tone::Ink;
+                // The cross is drawn for the bar on top, in a smaller square.
+                let nudge = if icon == Icon::Close { 2.0 } else { 0.0 };
+                let (left, y, button) = (from + nudge, y + 10.0 + nudge, Some(button));
+                self.view.signs.push(Sign { icon, x: left, y, size: 12.0, tone, button });
+                from += 18.0;
+            }
+            let words = Rect::new(from, y + 7.0, x + width - PAD - from, 18.0);
+            self.text(name, words, font(main), Tone::Ink, Align::Left);
+            x += width;
         }
+        (start, x)
     }
 
     /// The first two rows: what on the left, and how on the right.
     fn header(&mut self, below: &str, right: &str, right_below: &str, route: Option<(&str, &str)>) {
-        let measure = self.measure;
-        let side = measure(right, Font::Title).max(measure(right_below, Font::Normal)).ceil() + 1.0;
+        let wide = self.width(right, Font::Title).max(self.width(right_below, Font::Normal));
+        let side = wide + 1.0;
         let room = RIGHT - MARGIN - if side > 1.0 { side + 24.0 } else { 0.0 };
         if let Some((from, to)) = route {
             // The arrow and the space around it.
             let for_names = room - 30.0;
-            let [a, b] = [from, to].map(|name| measure(name, Font::Title).ceil() + 1.0);
+            let [a, b] = [from, to].map(|name| self.width(name, Font::Title) + 1.0);
             // The long one yields, and if both are long, half each.
             let half = for_names / 2.0;
             let a = a.min(half.max(for_names - b));
             let b = b.min(for_names - a);
-            self.text(from, Rect::new(MARGIN, 38.0, a, 20.0), Font::Title, Tone::Ink, Align::Left);
-            self.view.icons.push((Icon::Arrow, MARGIN + a + 8.0, 44.5, Tone::Ink));
-            let to_at = Rect::new(MARGIN + a + 30.0, 38.0, b, 20.0);
+            self.text(from, Rect::new(MARGIN, 34.0, a, 20.0), Font::Title, Tone::Ink, Align::Left);
+            self.sign(Icon::Arrow, MARGIN + a + 8.0, 40.5, 14.0, Tone::Ink);
+            let to_at = Rect::new(MARGIN + a + 30.0, 34.0, b, 20.0);
             self.text(to, to_at, Font::Title, Tone::Ink, Align::Left);
         }
-        let below_at = Rect::new(MARGIN, 60.0, room, 18.0);
-        self.text(below, below_at, Font::Normal, Tone::Soft, Align::Left);
+        self.line(below, 55.0, MARGIN + room, Font::Normal, Tone::Soft);
         let right_at = |y, h| Rect::new(RIGHT - side, y, side, h);
-        self.text(right, right_at(38.0, 20.0), Font::Title, Tone::Ink, Align::Right);
-        self.text(right_below, right_at(60.0, 18.0), Font::Normal, Tone::Soft, Align::Right);
+        self.text(right, right_at(34.0, 20.0), Font::Title, Tone::Ink, Align::Right);
+        self.text(right_below, right_at(55.0, 18.0), Font::Normal, Tone::Soft, Align::Right);
     }
 
-    /// The third row: how many files, how many bytes and how much of everything.
-    fn numbers(&mut self, x: f32, files: String, bytes: String, part: Option<f32>, checked: bool) {
-        let mut x = x;
-        if checked {
-            self.view.icons.push((Icon::Check, x, 103.0, Tone::Ink));
+    /// The third row: how many files, how many failed, how many bytes and how much of everything.
+    fn numbers(&mut self, files: String, failed: u64, bytes: String, part: Option<f32>, ok: bool) {
+        const Y: f32 = 83.0;
+        let mut x = MARGIN;
+        if ok {
+            self.sign(Icon::Check, x, Y + 4.0, 12.0, Tone::Accent);
             x += 18.0;
         }
-        let row = |x: f32, w: f32| Rect::new(x, 99.0, w, 18.0);
-        self.text(files, row(x, 220.0), Font::Normal, Tone::Ink, Align::Left);
+        let width = self.width(&files, Font::Normal) + 1.0;
+        self.text(files, Rect::new(x, Y, width, 18.0), Font::Normal, Tone::Ink, Align::Left);
+        x += width + 14.0;
         let mut right = RIGHT;
         if let Some(part) = part {
-            let percent = format!("{} %", (part * 100.0).floor());
-            self.text(percent, row(RIGHT - 44.0, 44.0), Font::Strong, Tone::Ink, Align::Right);
-            right -= 50.0;
+            let at = Rect::new(RIGHT - 44.0, Y, 44.0, 18.0);
+            self.text(percent(part), at, Font::Strong, Tone::Ink, Align::Right);
+            right -= 52.0;
         }
-        self.text(bytes, row(right - 190.0, 190.0), Font::Normal, Tone::Soft, Align::Right);
+        let width = self.width(&bytes, Font::Normal) + 1.0;
+        let at = Rect::new(right - width, Y, width, 18.0);
+        self.text(bytes, at, Font::Normal, Tone::Soft, Align::Right);
+        if failed > 0 {
+            let at = Rect::new(x, Y, (right - width - 14.0 - x).max(0.0), 18.0);
+            self.text(words::with_trouble(failed), at, Font::Normal, Tone::Alert, Align::Left);
+        }
     }
 
-    fn panel(&mut self, title: String, detail: String) {
-        let row = |y, h| Rect::new(MARGIN, y, RIGHT - MARGIN, h);
-        self.text(title, row(158.0, 20.0), Font::Title, Tone::Ink, Align::Left);
-        self.text(detail, row(180.0, 18.0), Font::Normal, Tone::Soft, Align::Left);
-        self.view.height = 260.0;
+    /// Three pixels that say how far one thing is.
+    fn progress(&mut self, y: f32, copied: f32, finished: f32, alive: bool) {
+        let at = |part: f32| Rect::new(MARGIN, y, (RIGHT - MARGIN) * part.clamp(0.0, 1.0), 3.0);
+        let paint = |alpha| if alive { Paint::Accent(alpha) } else { Paint::Gray(alpha) };
+        self.fill(at(1.0), Paint::Rail);
+        self.fill(at(copied), paint(0.4));
+        self.fill(at(finished), paint(1.0));
     }
+}
+
+fn percent(part: f32) -> String {
+    format!("{} %", (part * 100.0 + 0.0001).floor())
+}
+
+fn part(of: u64, whole: u64) -> f32 {
+    if whole == 0 { 0.0 } else { (of as f64 / whole as f64).min(1.0) as f32 }
+}
+
+/// The name of a file, without where it is.
+fn name(path: &str) -> &str {
+    path.rsplit('\\').find(|part| !part.is_empty()).unwrap_or(path)
 }
 
 pub fn view(app: &App, measure: Measure) -> View {
@@ -203,46 +312,126 @@ pub fn view(app: &App, measure: Measure) -> View {
         view: View {
             height: BASE,
             title: "Fiu".into(),
+            fills: Vec::new(),
             texts: Vec::new(),
-            icons: Vec::new(),
+            signs: Vec::new(),
             controls: Vec::new(),
             bar,
         },
         measure,
     };
-    if !app.queue.is_empty() {
-        let at = Rect::new(56.0, 7.0, 340.0, 18.0);
-        b.text(words::queued(app.queue.len()), at, Font::Normal, Tone::Soft, Align::Left);
-    }
     if app.sight.is_some() {
         going(app, &mut b);
     } else if app.done.is_some() {
         done(app, &mut b);
+    } else if !app.pending.is_empty() {
+        pending(app, &mut b);
     } else {
-        let row = |y, h| Rect::new(MARGIN, y, RIGHT - MARGIN, h);
-        b.text(words::drop_here(), row(38.0, 20.0), Font::Title, Tone::Ink, Align::Left);
-        b.text(words::or_paste(), row(60.0, 18.0), Font::Normal, Tone::Soft, Align::Left);
-        b.buttons(
-            92.0,
-            false,
+        b.text(
+            words::drop_here(),
+            Rect::new(MARGIN, 34.0, RIGHT - MARGIN, 20.0),
+            Font::Title,
+            Tone::Ink,
+            Align::Left,
+        );
+        b.line(words::or_paste(), 55.0, RIGHT, Font::Normal, Tone::Soft);
+        actions(
+            app,
+            &mut b,
+            LINE,
             &[
-                (Button::ChooseFiles, words::choose_files(), false),
-                (Button::ChooseFolder, words::choose_folder(), false),
+                (Button::ChooseFiles, Some(Icon::Files), words::choose_files(), false),
+                (Button::ChooseFolder, Some(Icon::Folder), words::choose_folder(), false),
             ],
         );
     }
-    panel(app, &mut b);
-    // At the end, so that Tab begins with what matters.
+    match app.panel() {
+        Panel::Nothing => {}
+        Panel::Question(_) => question(app, &mut b),
+        Panel::Looks => looks(app, &mut b),
+        Panel::Detail => detail(app, &mut b),
+    }
+    top(app, &mut b);
+    b.view
+}
+
+/// The bar on top. At the end, so that Tab begins with what matters.
+fn top(app: &App, b: &mut Builder) {
+    let mut x = 56.0;
+    if !app.pending.is_empty() && (app.sight.is_some() || app.done.is_some()) {
+        let text = words::pending(app.pending.len());
+        let width = b.width(&text, Font::Small) + 1.0;
+        b.text(text, Rect::new(x, 7.0, width, 18.0), Font::Small, Tone::Soft, Align::Left);
+        if app.sight.is_none() {
+            let at = Rect::new(x - PAD, 0.0, width + 2.0 * PAD, BAR);
+            let name = words::take_up();
+            b.view.controls.push(Control { button: Button::Pending, at, kind: Kind::Flat, name });
+        }
+        x += width + 14.0;
+    }
+    if !app.queue.is_empty() {
+        let at = Rect::new(x, 7.0, 430.0 - x, 18.0);
+        b.text(words::queued(app.queue.len()), at, Font::Small, Tone::Soft, Align::Left);
+    }
     for (button, icon, name, x) in [
         (Button::Menu, Icon::Menu, words::menu(), 440.0),
         (Button::Minimize, Icon::Minimize, words::minimize(), 480.0),
         (Button::Close, Icon::Close, words::close(), 520.0),
     ] {
-        let at = Rect::new(x, 0.0, 40.0, 32.0);
-        b.view.controls.push(Control { button, at, kind: Kind::Bare, name });
-        b.view.icons.push((icon, x + 15.0, 11.0, Tone::Soft));
+        let at = Rect::new(x, 0.0, 40.0, BAR);
+        b.view.controls.push(Control { button, at, kind: Kind::Flat, name });
+        let lit = Some(button);
+        let sign = Sign { icon, x: x + 15.0, y: 11.0, size: 14.0, tone: Tone::Soft, button: lit };
+        b.view.signs.push(sign);
     }
-    b.view
+}
+
+/// The bar with the buttons, or what it asks before doing something that cannot be undone.
+fn actions(app: &App, b: &mut Builder, y: f32, items: &[Item]) {
+    b.fill(Rect::new(0.0, y, WIDTH, BAR), Paint::Panel);
+    let can_wait = app.sight.as_ref().is_some_and(|sight| sight.can_wait);
+    let (question, answers): (&str, Vec<Item>) = match app.asking() {
+        Asking::Nothing => {
+            b.buttons(y, Side::Left, items);
+            if app.can_open() && !matches!(app.panel(), Panel::Question(_) | Panel::Looks) {
+                let icon = if app.is_open { Icon::Up } else { Icon::Down };
+                b.buttons(
+                    y,
+                    Side::Right,
+                    &[(Button::Detail, Some(icon), words::files_button(), false)],
+                );
+            }
+            return;
+        }
+        Asking::Stop => {
+            let mut answers = vec![(Button::KeepCopying, None, words::keep_copying(), false)];
+            if can_wait {
+                answers.push((Button::Postpone, Some(Icon::Clock), words::postpone(), false));
+            }
+            answers.push((Button::StopForGood, Some(Icon::Stop), words::stop(), true));
+            (words::stop_question(), answers)
+        }
+        Asking::Close => {
+            let mut answers = vec![
+                (Button::KeepCopying, None, words::keep_copying(), false),
+                (Button::StopForGood, None, words::stop(), !can_wait),
+            ];
+            if can_wait {
+                let words = words::postpone_and_close();
+                answers.push((Button::Postpone, Some(Icon::Clock), words, true));
+            }
+            (words::close_question(), answers)
+        }
+        Asking::Forget => (
+            words::forget_question(),
+            vec![
+                (Button::KeepPending, None, words::no(), false),
+                (Button::ForgetForGood, None, words::forget_it(), true),
+            ],
+        ),
+    };
+    let (start, _) = b.buttons(y, Side::Right, &answers);
+    b.line(question, y + 7.0, start, Font::SmallStrong, Tone::Ink);
 }
 
 fn going(app: &App, b: &mut Builder) {
@@ -252,7 +441,7 @@ fn going(app: &App, b: &mut Builder) {
     let (done, all) = work(numbers, sight.verifies);
     let whole = numbers.all_found && numbers.found_bytes > 0;
     let there = (settled(numbers) + done).min(numbers.found_bytes);
-    let readable = (there as f64 / numbers.found_bytes.max(1) as f64) as f32;
+    let readable = part(there, numbers.found_bytes.max(1));
     let route = (sight.route.from.as_str(), sight.route.to.as_str());
     let waiting = sight.phase == Phase::Waiting;
 
@@ -269,45 +458,47 @@ fn going(app: &App, b: &mut Builder) {
     } else {
         app.pace.seconds_for(all - done).map(words::left).unwrap_or_default()
     };
+    let recovering =
+        !numbers.active.is_empty() && numbers.active.iter().all(|it| it.doing == Doing::Recovering);
     let (below, right, right_below) = if sight.stopping {
-        (words::what_arrived_stays().into(), words::finishing().into(), String::new())
+        let how = if sight.postponing { words::postponing() } else { words::finishing() };
+        (words::what_arrived_stays().into(), how.into(), String::new())
     } else if waiting {
         (words::plug_it().into(), words::waiting().into(), String::new())
     } else if sight.paused {
         (words::safe_so_far().into(), words::paused().into(), String::new())
     } else if sight.phase == Phase::Starting {
         (words::getting_ready().into(), String::new(), String::new())
+    } else if recovering {
+        (name.into_owned(), words::active_recovering().into(), String::new())
     } else {
         (name.into_owned(), speed, left)
     };
     b.header(&below, &right, &right_below, Some(route));
-
-    let mut x = MARGIN;
-    if !sight.stopping {
-        if !waiting {
-            let (button, icon, name) = if sight.paused {
-                (Button::GoOn, Icon::GoOn, words::keep_going())
-            } else {
-                (Button::Pause, Icon::Pause, words::pause())
-            };
-            b.icon_button(button, icon, name, x);
-            x += 38.0;
-        }
-        b.icon_button(Button::Stop, Icon::Stop, words::stop(), x);
-        x += 46.0;
-    }
-    let files = numbers.published_files + numbers.confirmed_files;
     b.numbers(
-        x,
-        words::files(files, numbers.found_files),
+        words::files(numbers.published_files + numbers.confirmed_files, numbers.found_files),
+        app.troubles().all,
         words::copied(
-            numbers.copied_bytes + numbers.confirmed_bytes,
+            numbers.copied_bytes + numbers.confirmed_bytes + numbers.kept_bytes,
             // What stays as it was is not going to be copied.
             numbers.found_bytes.saturating_sub(numbers.left_bytes),
         ),
         whole.then_some(readable),
         sight.verifies,
     );
+    let mut items: Vec<Item> = Vec::new();
+    if !sight.stopping {
+        if sight.paused {
+            items.push((Button::GoOn, Some(Icon::GoOn), words::keep_going(), true));
+        } else if !waiting {
+            items.push((Button::Pause, Some(Icon::Pause), words::pause(), false));
+        }
+        if sight.can_wait {
+            items.push((Button::Postpone, Some(Icon::Clock), words::postpone(), false));
+        }
+        items.push((Button::Stop, Some(Icon::Stop), words::stop(), false));
+    }
+    actions(app, b, LINE, &items);
 
     let state = if sight.question.is_some() || waiting {
         State::Asking
@@ -323,7 +514,7 @@ fn going(app: &App, b: &mut Builder) {
     let status = match state {
         State::Paused => words::paused().to_owned(),
         State::Asking if waiting => words::waiting().to_owned(),
-        _ if whole => format!("{} %", (readable * 100.0).floor()),
+        _ if whole => percent(readable),
         _ => words::counting().to_owned(),
     };
     b.view.title = format!("{status} · {} → {}", route.0, route.1);
@@ -331,111 +522,336 @@ fn going(app: &App, b: &mut Builder) {
 
 fn done(app: &App, b: &mut Builder) {
     let Some(done) = &app.done else { return };
-    let (right, below) = match done.ending {
-        Ending::Whole => (words::done(), words::each_checked().into()),
-        Ending::Unchecked => (words::done_unchecked(), words::not_checked().into()),
-        Ending::Skipped(count) => (words::done_unchecked(), words::skipped(count)),
-        Ending::Stopped => (words::stopped(), words::what_arrived_stays().into()),
-        Ending::WithTrouble => (words::with_problems(), words::what_arrived_stays().into()),
-    };
-    b.header(&below, right, "", Some((&done.route.from, &done.route.to)));
-    b.icon_button(Button::OpenFolder, Icon::Folder, words::open_folder(), MARGIN);
     let last = &done.last;
-    let (copied, finished) = parts(last, done.verifies);
-    let whole = !matches!(done.ending, Ending::Stopped | Ending::WithTrouble);
+    let index = app.pending.iter().position(|it| Some(it.old.id) == done.id);
+    let reached = index.and_then(|index| app.pending[index].old.reached);
+    let (right, below, right_below) = match done.ending {
+        Ending::Whole => (words::done(), words::each_checked().into(), ""),
+        Ending::Unchecked => (words::done_unchecked(), words::not_checked().into(), ""),
+        Ending::Skipped(count) => (words::done_unchecked(), words::skipped(count), ""),
+        Ending::Stopped => (words::stopped(), words::what_arrived_stays().into(), ""),
+        Ending::Postponed => {
+            (words::postponed(), words::unplug_them().into(), words::goes_on_from_there())
+        }
+        Ending::WithTrouble => (words::with_problems(), words::what_arrived_stays().into(), ""),
+    };
+    b.header(&below, right, right_below, Some((&done.route.from, &done.route.to)));
     let files = last.published_files + last.confirmed_files;
-    b.numbers(
-        MARGIN + 46.0,
-        words::files(files, last.found_files),
-        words::size(last.published_bytes + last.confirmed_bytes),
-        None,
-        done.verifies && files > 0,
-    );
-    let (copied, finished) = if whole { (1.0, 1.0) } else { (copied, finished) };
+    let troubles = app.troubles();
+    let whole = !matches!(done.ending, Ending::Stopped | Ending::Postponed | Ending::WithTrouble);
+    let (mut copied, mut finished) = parts(last, done.verifies);
+    if whole {
+        (copied, finished) = (1.0, 1.0);
+    }
+    let (mut bytes, mut readable) = (words::size(last.safe_bytes()), None);
+    if let Some(reached) = reached.filter(|it| it.total > 0 && done.ending == Ending::Postponed) {
+        bytes = words::copied(reached.done, reached.total);
+        copied = part(reached.done, reached.total);
+        finished = copied;
+        readable = Some(copied);
+    }
+    let checked = done.verifies && files > 0;
+    b.numbers(words::files(files, last.found_files), troubles.all, bytes, readable, checked);
+    let open = (Button::OpenFolder, Some(Icon::Folder), words::open_folder(), false);
+    let mut items = vec![open];
+    if let (Some(index), Ending::Postponed) = (index, done.ending) {
+        items = vec![
+            (Button::PickUp(index), Some(Icon::GoOn), words::take_up(), true),
+            (Button::Forget(index), Some(Icon::Close), words::forget(), false),
+        ];
+    }
+    actions(app, b, LINE, &items);
     b.view.bar = Bar { copied, finished, alive: whole, state: State::Nothing };
     b.view.title = format!("{right} · {} → {}", done.route.from, done.route.to);
 }
 
-fn panel(app: &App, b: &mut Builder) {
-    match app.panel() {
-        Panel::Nothing => {}
-        Panel::Stop => {
-            b.panel(words::stop_question().into(), words::stop_detail().into());
-            b.buttons(
-                212.0,
-                true,
-                &[
-                    (Button::StopForGood, words::stop_for_good(), false),
-                    (Button::ForLater, words::for_later(), false),
-                    (Button::KeepCopying, words::keep_copying(), true),
-                ],
-            );
-        }
-        Panel::Question(question) => {
-            b.panel(
-                words::exists(&question.name),
-                words::sides(&question.arriving, &question.there),
-            );
-            let name = words::same_for_all();
-            let width = (b.measure)(name, Font::Normal).ceil();
-            let at = Rect::new(MARGIN, 212.0, width + 24.0, 32.0);
-            let kind = Kind::Checkbox(app.same_for_all);
-            b.view.controls.push(Control { button: Button::SameForAll, at, kind, name });
-            let at = Rect::new(MARGIN + 24.0, 219.0, width + 2.0, 18.0);
-            b.text(name, at, Font::Normal, Tone::Ink, Align::Left);
-            b.buttons(
-                212.0,
-                true,
-                &[
-                    (Button::Skip, words::skip(), false),
-                    (Button::Replace, words::replace(), false),
-                    (Button::KeepBoth, words::keep_both(), true),
-                ],
-            );
-        }
-        Panel::Troubles => {
-            let all: u64 = app.troubles.iter().map(|t| t.lines.len() as u64 + t.more).sum();
-            let row = |y: f32, h| Rect::new(MARGIN, y, RIGHT - MARGIN, h);
-            let title = words::problems(all);
-            b.text(title, row(158.0, 20.0), Font::Title, Tone::Ink, Align::Left);
-            let mut y = 182.0;
-            let shown = if all as usize > LINES { LINES - 1 } else { LINES };
-            for (path, why) in app.troubles.iter().flat_map(|t| &t.lines).take(shown) {
-                let name = path.rsplit('\\').find(|part| !part.is_empty()).unwrap_or(path);
-                let text = format!("{name}: {why}");
-                b.text(text, row(y, 18.0), Font::Normal, Tone::Soft, Align::Left);
-                y += 20.0;
-            }
-            if all as usize > LINES {
-                let text = words::and_more(all - shown as u64);
-                b.text(text, row(y, 18.0), Font::Normal, Tone::Soft, Align::Left);
-                y += 20.0;
-            }
-            let mut buttons = vec![(Button::CopyList, words::copy_list(), false)];
-            if app.can_retry() {
-                buttons.push((Button::Retry, words::retry(), false));
-            }
-            buttons.push((Button::Fine, words::fine(), true));
-            b.buttons(y + 12.0, true, &buttons);
-            b.view.height = y + 12.0 + 32.0 + 16.0;
-        }
-        Panel::Offer(route) => {
-            b.panel(words::left_halfway().into(), format!("{} → {}", route.from, route.to));
-            b.buttons(
-                212.0,
-                true,
-                &[
-                    (Button::Forget, words::forget(), false),
-                    (Button::PickUp, words::keep_going(), true),
-                ],
-            );
+/// The copies that are waiting for somebody, when there is nothing else to show.
+fn pending(app: &App, b: &mut Builder) {
+    let title = Rect::new(MARGIN, 34.0, RIGHT - MARGIN, 20.0);
+    let count = app.pending.len();
+    b.text(words::pending_copies(count), title, Font::Title, Tone::Ink, Align::Left);
+    b.line(words::safe_whenever(), 55.0, RIGHT, Font::Normal, Tone::Soft);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs());
+    let mut y = 84.0;
+    for (index, pending) in app.pending.iter().take(PENDING).enumerate() {
+        pending_row(b, y, index, pending, now);
+        y += 60.0;
+    }
+    if count > PENDING {
+        let more = words::and_more((count - PENDING) as u64);
+        b.line(more, y, RIGHT, Font::Small, Tone::Soft);
+        y += 24.0;
+    }
+    let mut items = Vec::new();
+    if app.pending.iter().filter(|pending| pending.is_here != Some(false)).count() > 1 {
+        items.push((Button::PickUpAll, Some(Icon::GoOn), words::take_up_all(), true));
+    }
+    items.push((Button::ChooseFiles, Some(Icon::Files), words::copy_something_else(), false));
+    actions(app, b, y, &items);
+    b.view.height = y + BAR;
+}
+
+fn pending_row(b: &mut Builder, y: f32, index: usize, pending: &Pending, now: u64) {
+    let at = Rect::new(RIGHT + PAD - 30.0, y, 30.0, BAR);
+    let button = Button::Forget(index);
+    b.view.controls.push(Control { button, at, kind: Kind::Flat, name: words::forget() });
+    let sign = Sign {
+        icon: Icon::Close,
+        x: at.x + 10.0,
+        y: y + 11.0,
+        size: 14.0,
+        tone: Tone::Soft,
+        button: None,
+    };
+    b.view.signs.push(sign);
+    let mut right = at.x;
+    if pending.is_here == Some(false) {
+        let width = b.width(words::no_drive(), Font::Small) + 1.0;
+        let words = Rect::new(right - PAD - width, y + 7.0, width, 18.0);
+        b.text(words::no_drive(), words, Font::Small, Tone::Soft, Align::Right);
+        right -= width + 2.0 * PAD;
+    } else {
+        let width = b.width(words::take_up(), Font::SmallStrong) + 1.0 + 18.0 + 2.0 * PAD;
+        let at = Rect::new(right - width, y, width, BAR);
+        let (button, name) = (Button::PickUp(index), words::take_up());
+        b.view.controls.push(Control { button, at, kind: Kind::Flat, name });
+        let (x, y) = (at.x + PAD, y + 10.0);
+        let (icon, tone, button) = (Icon::GoOn, Tone::Ink, Some(button));
+        b.view.signs.push(Sign { icon, x, y, size: 12.0, tone, button });
+        let words = Rect::new(x + 18.0, y - 3.0, width - 18.0 - 2.0 * PAD, 18.0);
+        b.text(name, words, Font::SmallStrong, Tone::Ink, Align::Left);
+        right -= width;
+    }
+    let route = format!("{} → {}", pending.route.from, pending.route.to);
+    let mut detail = words::cut_short().to_owned();
+    let mut far = 0.0;
+    if let Some(reached) = pending.old.reached {
+        detail = words::postponed_ago(now.saturating_sub(reached.at));
+        if reached.total > 0 {
+            far = part(reached.done, reached.total);
+            detail = format!("{}. {detail}", words::copied(reached.done, reached.total));
+            let at = Rect::new(right - 48.0, y + 7.0, 40.0, 18.0);
+            b.text(percent(far), at, Font::Small, Tone::Soft, Align::Right);
+            right -= 52.0;
         }
     }
+    b.line(route, y + 7.0, right, Font::Strong, Tone::Ink);
+    b.line(detail, y + 26.0, RIGHT, Font::Small, Tone::Soft);
+    b.progress(y + 47.0, far, far, false);
+}
+
+/// A file arrives where there is another one.
+fn question(app: &App, b: &mut Builder) {
+    let Panel::Question(question) = app.panel() else { return };
+    let title = Rect::new(MARGIN, BASE + 14.0, RIGHT - MARGIN, 20.0);
+    b.text(words::exists(&question.name), title, Font::Title, Tone::Ink, Align::Left);
+    let sides = words::sides(&question.arriving, &question.there);
+    b.line(sides, BASE + 35.0, RIGHT, Font::Normal, Tone::Soft);
+    let y = BASE + 64.0;
+    b.fill(Rect::new(0.0, y, WIDTH, BAR), Paint::Panel);
+    let name = words::same_for_all();
+    let width = b.width(name, Font::Small) + 1.0;
+    let at = Rect::new(MARGIN, y, width + 22.0, BAR);
+    let kind = Kind::Checkbox(app.same_for_all);
+    b.view.controls.push(Control { button: Button::SameForAll, at, kind, name });
+    let at = Rect::new(MARGIN + 22.0, y + 7.0, width, 18.0);
+    b.text(name, at, Font::Small, Tone::Ink, Align::Left);
+    b.buttons(
+        y,
+        Side::Right,
+        &[
+            (Button::Skip, None, words::skip(), false),
+            (Button::Replace, None, words::replace(), false),
+            (Button::KeepBoth, None, words::keep_both(), true),
+        ],
+    );
+    b.view.height = y + BAR;
+}
+
+/// The colors. All of them at once, so that choosing is only looking.
+fn looks(app: &App, b: &mut Builder) {
+    const FROM: f32 = 80.0;
+    // The list of pending copies may be taller than the rest.
+    let top = b.view.height;
+    b.line(words::theme(), top + 16.0, FROM, Font::Small, Tone::Soft);
+    let mut x = FROM;
+    for shade in Shade::ALL {
+        let name = shade.name();
+        let chosen = app.looks.shade == shade;
+        let font = if chosen { Font::SmallStrong } else { Font::Small };
+        let width = b.width(name, Font::SmallStrong) + 1.0 + 2.0 * PAD;
+        let at = Rect::new(x, top + 9.0, width, BAR);
+        let kind = if chosen { Kind::Chosen } else { Kind::Flat };
+        b.view.controls.push(Control { button: Button::Shade(shade), at, kind, name });
+        let words = Rect::new(x, top + 16.0, width, 18.0);
+        b.text(name, words, font, Tone::Ink, Align::Center);
+        x += width;
+    }
+    b.line(words::color(), top + 56.0, FROM, Font::Small, Tone::Soft);
+    let mut x = FROM;
+    for accent in 0..ACCENTS.len() {
+        let at = Rect::new(x, top + 49.0, BAR, BAR);
+        let kind = Kind::Swatch(accent, app.looks.accent == accent);
+        let name = accent_name(accent);
+        b.view.controls.push(Control { button: Button::Accent(accent), at, kind, name });
+        x += BAR;
+    }
+    let at = Rect::new(x + PAD, top + 56.0, 110.0, 18.0);
+    b.text(accent_name(app.looks.accent), at, Font::Small, Tone::Ink, Align::Left);
+    b.buttons(top + 49.0, Side::Right, &[(Button::LooksReady, None, words::ready(), true)]);
+    b.view.height = top + 90.0;
+}
+
+/// The files: the ones in course, the ones that failed and the last ones to arrive.
+fn detail(app: &App, b: &mut Builder) {
+    let mut y = BASE + 10.0;
+    let shot = match (&app.sight, &app.done) {
+        (Some(sight), _) => &sight.now,
+        (None, Some(done)) => &done.last,
+        _ => return,
+    };
+    let is_going = app.sight.is_some();
+    if is_going {
+        // The biggest ones, and always the same room, so that nothing jumps.
+        let mut files: Vec<&Active> = shot.active.iter().filter(|it| is_watched(it)).collect();
+        if files.is_empty() {
+            files.extend(shot.active.iter().find(|file| file.doing != Doing::Waiting));
+        }
+        for place in 0..app.lanes {
+            if let Some(file) = files.get(place) {
+                active(b, y, file, app.is_moving());
+            }
+            y += 40.0;
+        }
+    } else {
+        for file in shot.halfway.iter().take(2) {
+            active(b, y, file, false);
+            y += 40.0;
+        }
+    }
+    y = failures(app, b, y);
+    let found = usize::try_from(shot.found_files).unwrap_or(LATEST);
+    let rows = if is_going { LATEST.min(found.max(1)) } else { shot.latest.len().min(LATEST) };
+    if rows > 0 {
+        b.line(words::latest(), y, RIGHT, Font::Small, Tone::Soft);
+        y += 22.0;
+    }
+    for place in 0..rows {
+        let first = place == 0;
+        let height = if first { 30.0 } else { 24.0 };
+        if first {
+            b.fill(Rect::new(0.0, y, WIDTH, height), Paint::Panel);
+        }
+        if first && shot.latest.is_empty() {
+            b.line(words::none_yet(), y + 6.0, RIGHT, Font::Normal, Tone::Soft);
+        }
+        if let Some(file) = shot.latest.get(place) {
+            let row = y + (height - 18.0) / 2.0;
+            let (font, tone) = match place {
+                0 => (Font::Strong, Tone::Ink),
+                1 => (Font::Normal, Tone::Ink),
+                _ => (Font::Normal, Tone::Soft),
+            };
+            let sign = if first { Tone::Accent } else { Tone::Soft };
+            b.sign(Icon::Check, MARGIN, row + 4.0, 12.0, sign);
+            let ago = words::ago(app.now.saturating_duration_since(file.at).as_secs());
+            let at = Rect::new(RIGHT - 90.0, row, 90.0, 18.0);
+            b.text(ago, at, Font::Small, Tone::Soft, Align::Right);
+            let at = Rect::new(RIGHT - 180.0, row, 80.0, 18.0);
+            b.text(words::size(file.size), at, Font::Small, Tone::Soft, Align::Right);
+            let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let at = Rect::new(MARGIN + 20.0, row, RIGHT - 190.0 - MARGIN - 20.0, 18.0);
+            b.text(name, at, font, tone, Align::Left);
+        }
+        y += height;
+    }
+    b.view.height = y + 10.0;
+}
+
+fn active(b: &mut Builder, y: f32, file: &Active, alive: bool) {
+    let doing = match file.doing {
+        _ if !alive && file.copied < file.size => words::active_halfway(),
+        Doing::Waiting => words::active_waiting(),
+        Doing::Recovering => words::active_recovering(),
+        Doing::Copying => words::active_copying(),
+        Doing::Checking => words::active_checking(),
+    };
+    let done = if file.doing == Doing::Checking { file.compared } else { file.copied };
+    let mut right = RIGHT;
+    if file.size > 0 {
+        let at = Rect::new(RIGHT - 40.0, y, 40.0, 18.0);
+        b.text(percent(part(done, file.size)), at, Font::SmallStrong, Tone::Ink, Align::Right);
+        right -= 48.0;
+    }
+    let how = format!("{doing}, {}", words::part_of(done, file.size));
+    let width = b.width(&how, Font::Small) + 1.0;
+    let at = Rect::new(right - width, y, width, 18.0);
+    b.text(how, at, Font::Small, Tone::Soft, Align::Right);
+    let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    b.line(name, y, right - width - 14.0, Font::Normal, Tone::Ink);
+    b.progress(y + 23.0, part(file.copied, file.size), part(file.compared, file.size), alive);
+}
+
+/// Returns where the next thing goes.
+fn failures(app: &App, b: &mut Builder, y: f32) -> f32 {
+    let troubles = app.troubles();
+    if troubles.all == 0 {
+        return y;
+    }
+    let shown = if troubles.all as usize > FAILURES { FAILURES - 1 } else { FAILURES };
+    let rows = troubles.list.len().min(shown);
+    let more = troubles.all - rows as u64;
+    let height = BAR + 24.0 * (rows as f32 + f32::from(more > 0)) + 6.0;
+    b.fill(Rect::new(0.0, y, WIDTH, height), Paint::AlertBack);
+    let retry_all: &'static str = words::retry_all();
+    let mut items = vec![(Button::CopyList, None, words::copy_list(), false)];
+    if troubles.retry_all == Retry::Now {
+        items.push((Button::RetryAll, None, retry_all, true));
+    }
+    let (start, _) = b.buttons(y, Side::Right, &items);
+    b.line(words::problems(troubles.all), y + 7.0, start, Font::Strong, Tone::Alert);
+    let mut row = y + BAR;
+    for (index, (failure, retry)) in troubles.list.iter().take(rows).enumerate() {
+        let mut right = RIGHT;
+        let words = match retry {
+            Retry::No => "",
+            Retry::Now => words::retry(),
+            Retry::AtTheEnd => words::at_the_end(),
+        };
+        if !words.is_empty() {
+            let width = b.width(words, Font::Small) + 1.0;
+            right -= width;
+            let tone = if *retry == Retry::Now { Tone::Ink } else { Tone::Soft };
+            b.text(words, Rect::new(right, row + 3.0, width, 18.0), Font::Small, tone, Align::Left);
+            if *retry == Retry::Now {
+                let at = Rect::new(right - PAD, row, width + 2.0 * PAD, 24.0);
+                let button = Button::Retry(index);
+                b.view.controls.push(Control { button, at, kind: Kind::Flat, name: words });
+            }
+            right -= PAD + 8.0;
+        }
+        let name = name(&failure.path);
+        let wide = (b.width(name, Font::Normal) + 1.0).min((right - MARGIN) * 0.5);
+        let at = Rect::new(MARGIN, row + 3.0, wide, 18.0);
+        b.text(name, at, Font::Normal, Tone::Ink, Align::Left);
+        let from = MARGIN + wide + 12.0;
+        let at = Rect::new(from, row + 3.0, right - from, 18.0);
+        b.text(failure.why.clone(), at, Font::Small, Tone::Alert, Align::Left);
+        row += 24.0;
+    }
+    if more > 0 {
+        b.line(words::and_more(more), row + 3.0, RIGHT, Font::Small, Tone::Soft);
+    }
+    y + height + 10.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::looks::Looks;
+    use fiu_core::operation::Store;
+    use fiu_lab::folder::Folder;
+    use std::time::{Duration, Instant};
 
     /// Every button can be pressed, and none is on top of another.
     #[track_caller]
@@ -454,10 +870,92 @@ mod tests {
         assert!(view.texts.iter().all(|text| text.at.x >= 0.0 && text.at.x + text.at.w <= WIDTH));
     }
 
+    fn measure(text: &str, font: Font) -> f32 {
+        let each = if matches!(font, Font::Small | Font::SmallStrong) { 6.4 } else { 7.2 };
+        text.chars().count() as f32 * each
+    }
+
+    #[track_caller]
+    fn look(app: &App) -> View {
+        let view = view(app, &measure);
+        assert_tidy(&view);
+        view
+    }
+
+    #[track_caller]
+    fn until(app: &mut App, enough: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !enough(app) {
+            assert!(start.elapsed() < Duration::from_secs(20), "it takes too long");
+            std::thread::sleep(Duration::from_millis(5));
+            app.tick(Instant::now());
+            look(app);
+        }
+    }
+
     #[test]
     fn everything_fits_in_every_state() {
-        let measure = |text: &str, _: Font| text.chars().count() as f32 * 7.2;
-        let app = App::new(None, true);
-        assert_tidy(&view(&app, &measure));
+        let folder = Folder::new();
+        let (from, to) = (folder.join("some photos of a very long trip"), folder.join("to"));
+        for path in [&from, &to] {
+            std::fs::create_dir(path).unwrap();
+        }
+        let mut held = Vec::new();
+        for number in 0..12 {
+            let file = from.join(format!("a rather long name for a file {number}.jpg"));
+            std::fs::write(&file, vec![7; 2000]).unwrap();
+            if number % 2 == 0 {
+                held.push(std::fs::File::options().append(true).open(file).unwrap());
+            }
+        }
+        std::fs::write(folder.join("loose.txt"), "loose").unwrap();
+        std::fs::write(to.join("loose.txt"), "mine").unwrap();
+        let store = || Some(Store::at(folder.join("state")));
+        let mut app = App::new(store(), true, Looks::default());
+        assert_eq!(look(&app).height, BASE);
+        app.is_dressing = true;
+        assert!(look(&app).height > BASE);
+        app.is_dressing = false;
+
+        app.copy(vec![folder.join("loose.txt"), from.clone()], &to);
+        app.press(Button::Detail, Instant::now());
+        look(&app);
+        until(&mut app, |app| matches!(app.panel(), Panel::Question(_)));
+        let press = |app: &mut App, button| {
+            app.press(button, Instant::now());
+            look(app)
+        };
+        until(&mut app, |app| app.troubles().all == 6);
+        press(&mut app, Button::Retry(0));
+        for button in [Button::Close, Button::KeepCopying, Button::Stop, Button::KeepCopying] {
+            press(&mut app, button);
+        }
+        press(&mut app, Button::Skip);
+        until(&mut app, |app| !app.is_busy());
+        let open = look(&app);
+        assert!(open.texts.iter().any(|text| text.words == words::problems(5 + 1)));
+        assert!(open.texts.iter().any(|text| text.words == words::and_more(3)));
+        press(&mut app, Button::Detail);
+
+        // Several pending ones, more than there is room for.
+        for number in 0..7 {
+            std::fs::create_dir(folder.join(&format!("to {number}"))).unwrap();
+            std::fs::write(folder.join(&format!("to {number}/loose.txt")), "mine").unwrap();
+            app.copy(vec![folder.join("loose.txt")], &folder.join(&format!("to {number}")));
+            until(&mut app, |app| matches!(app.panel(), Panel::Question(_)));
+            press(&mut app, Button::Postpone);
+            until(&mut app, |app| !app.is_busy());
+        }
+        assert_eq!(app.done.as_ref().unwrap().ending, Ending::Postponed);
+        press(&mut app, Button::Forget(0));
+        press(&mut app, Button::KeepPending);
+        press(&mut app, Button::Pending);
+        let app = &mut App::new(store(), true, Looks::default());
+        let list = look(app);
+        assert!(list.texts.iter().any(|text| text.words == words::and_more(3)), "{}", list.height);
+        app.pending[1].is_here = Some(false);
+        look(app);
+        app.is_dressing = true;
+        assert!(look(app).height > list.height);
     }
 }

@@ -1,9 +1,15 @@
 //! How the copy is going. Whoever wants to show it looks whenever it likes: the engine never waits
 //! for a screen, and nothing piles up if nobody looks.
 
+use super::report::{MAX_PROBLEMS, Problem};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+/// How many of the last files are remembered.
+const LATEST: usize = 8;
 
 #[derive(Default)]
 pub struct Progress {
@@ -17,9 +23,53 @@ pub struct Progress {
     confirmed_files: AtomicU64,
     confirmed_bytes: AtomicU64,
     left_bytes: AtomicU64,
+    kept_bytes: AtomicU64,
+    again_files: AtomicU64,
+    again_bytes: AtomicU64,
     conflicts: AtomicU64,
     errors: AtomicU64,
-    current: Mutex<PathBuf>,
+    files: Mutex<Files>,
+    problems: Mutex<Vec<Arc<Problem>>>,
+}
+
+#[derive(Default)]
+struct Files {
+    next: u64,
+    current: PathBuf,
+    active: Vec<(u64, Active)>,
+    latest: VecDeque<Latest>,
+    halfway: Vec<Active>,
+}
+
+/// A file that is being copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Active {
+    /// The real path of the source. Only its name is fit to be shown.
+    pub path: PathBuf,
+    pub size: u64,
+    /// How much of it is at the destination, by this run or an earlier one.
+    pub copied: u64,
+    /// How much of that was read back and compared.
+    pub compared: u64,
+    pub doing: Doing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    /// Big files take turns.
+    Waiting,
+    /// Comparing what an earlier run left of it, to go on from there.
+    Recovering,
+    Copying,
+    Checking,
+}
+
+/// A file that has just arrived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Latest {
+    pub path: PathBuf,
+    pub size: u64,
+    pub at: Instant,
 }
 
 /// The numbers at one moment. They are read one by one, so they may be slightly apart.
@@ -40,14 +90,33 @@ pub struct Snapshot {
     pub confirmed_bytes: u64,
     /// Of files that were looked at and will not arrive.
     pub left_bytes: u64,
+    /// Of files that an earlier run left halfway: what did not have to be copied again. Neither
+    /// `copied_bytes` nor `compared_bytes` count them.
+    pub kept_bytes: u64,
     pub conflicts: u64,
     pub errors: u64,
     /// The last file that was started, by its real path. Only its name is fit to be shown.
     pub current: PathBuf,
+    /// The ones that are in course, from the first to begin to the last.
+    pub active: Vec<Active>,
+    /// The last ones to arrive, newest first.
+    pub latest: Vec<Latest>,
+    /// The ones that stay halfway for another time.
+    pub halfway: Vec<Active>,
+}
+
+impl Snapshot {
+    /// What is at the destination and does not have to be copied again, in bytes.
+    pub fn safe_bytes(&self) -> u64 {
+        self.published_bytes
+            + self.confirmed_bytes
+            + self.halfway.iter().map(|file| file.copied).sum::<u64>()
+    }
 }
 
 impl Progress {
     pub fn look(&self) -> Snapshot {
+        let files = self.files();
         Snapshot {
             found_files: self.found_files.load(Relaxed),
             found_bytes: self.found_bytes.load(Relaxed),
@@ -59,10 +128,18 @@ impl Progress {
             confirmed_files: self.confirmed_files.load(Relaxed),
             confirmed_bytes: self.confirmed_bytes.load(Relaxed),
             left_bytes: self.left_bytes.load(Relaxed),
+            kept_bytes: self.kept_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
-            current: self.current.lock().map(|path| path.clone()).unwrap_or_default(),
+            current: files.current.clone(),
+            active: files.active.iter().map(|(_, file)| file.clone()).collect(),
+            latest: files.latest.iter().cloned().collect(),
+            halfway: files.halfway.clone(),
         }
+    }
+
+    fn files(&self) -> MutexGuard<'_, Files> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn found(&self, bytes: u64) {
@@ -75,14 +152,15 @@ impl Progress {
     }
 
     pub(super) fn started(&self, file: &Path) {
-        if let Ok(mut current) = self.current.lock() {
-            file.clone_into(&mut current);
-        }
+        file.clone_into(&mut self.files().current);
     }
 
-    pub(super) fn published(&self, bytes: u64) {
+    fn published(&self, file: Active) {
         self.published_files.fetch_add(1, Relaxed);
-        self.published_bytes.fetch_add(bytes, Relaxed);
+        self.published_bytes.fetch_add(file.size, Relaxed);
+        let latest = &mut self.files().latest;
+        latest.truncate(LATEST - 1);
+        latest.push_front(Latest { path: file.path, size: file.size, at: Instant::now() });
     }
 
     pub(super) fn confirmed(&self, bytes: u64) {
@@ -94,8 +172,32 @@ impl Progress {
         self.left_bytes.fetch_add(bytes, Relaxed);
     }
 
+    /// An earlier run left this here, but it has to be looked at from the beginning: it is no longer
+    /// there, or it was halfway. If it is still good, it will be counted as something new.
+    pub(super) fn again(&self, files: u64, bytes: u64) {
+        self.again_files.fetch_add(files, Relaxed);
+        self.again_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    /// How much of what earlier runs did is counted anew, in files and in bytes.
+    pub(crate) fn counted_again(&self) -> (u64, u64) {
+        (self.again_files.load(Relaxed), self.again_bytes.load(Relaxed))
+    }
+
     pub(super) fn conflict(&self) {
         self.conflicts.fetch_add(1, Relaxed);
+    }
+
+    /// What went wrong so far. Only the first [`MAX_PROBLEMS`], as in the summary.
+    pub fn problems(&self) -> Vec<Arc<Problem>> {
+        self.problems.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn problem(&self, problem: &Arc<Problem>) {
+        let mut problems = self.problems.lock().unwrap_or_else(PoisonError::into_inner);
+        if problems.len() < MAX_PROBLEMS {
+            problems.push(Arc::clone(problem));
+        }
     }
 
     pub(super) fn error(&self) {
@@ -103,42 +205,93 @@ impl Progress {
     }
 
     /// Follows one file, and forgets its bytes if it does not get to the end.
-    pub(super) fn follow(&self, size: u64) -> Follow<'_> {
-        Follow { progress: self, size, copied: 0, compared: 0, finished: false }
+    pub(super) fn follow(&self, path: &Path, size: u64, doing: Doing) -> Follow<'_> {
+        let mut files = self.files();
+        let id = files.next;
+        files.next += 1;
+        let path = path.to_owned();
+        files.active.push((id, Active { path, size, copied: 0, compared: 0, doing }));
+        Follow { progress: self, id, size, copied: 0, compared: 0, kept: 0, end: End::Forgotten }
     }
+}
+
+/// What becomes of a file once nobody follows it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    Forgotten,
+    Published,
+    Halfway,
 }
 
 pub(super) struct Follow<'a> {
     progress: &'a Progress,
+    id: u64,
     size: u64,
+    /// By this run, and so are the ones compared.
     copied: u64,
     compared: u64,
-    finished: bool,
+    kept: u64,
+    end: End,
 }
 
 impl Follow<'_> {
-    /// `total` counts from the start of the file. Its extra streams are not part of its size.
+    fn change(&self, change: impl FnOnce(&mut Active)) {
+        let mut files = self.progress.files();
+        if let Some((_, file)) = files.active.iter_mut().find(|(id, _)| *id == self.id) {
+            change(file);
+        }
+    }
+
+    pub fn now(&self, doing: Doing) {
+        self.change(|file| file.doing = doing);
+    }
+
+    /// This much was already there, and it is the same.
+    pub fn kept(&mut self, more: u64) {
+        self.progress.kept_bytes.fetch_add(more, Relaxed);
+        self.kept += more;
+        self.change(|file| (file.copied, file.compared) = (self.kept, self.kept));
+    }
+
+    /// `total` counts what this run did. The extra streams of a file are not part of its size.
     pub fn copied(&mut self, total: u64) {
-        let total = total.min(self.size).max(self.copied);
+        let total = total.min(self.size - self.kept).max(self.copied);
         self.progress.copied_bytes.fetch_add(total - self.copied, Relaxed);
         self.copied = total;
+        self.change(|file| file.copied = self.kept + total);
     }
 
     pub fn compared(&mut self, more: u64) {
         self.progress.compared_bytes.fetch_add(more, Relaxed);
         self.compared += more;
+        self.change(|file| file.compared = self.kept + self.compared);
     }
 
-    pub fn finish(&mut self) {
-        self.finished = true;
+    pub fn publish(&mut self) {
+        self.end = End::Published;
+    }
+
+    /// It stays there for another time.
+    pub fn postpone(&mut self) {
+        self.end = End::Halfway;
     }
 }
 
 impl Drop for Follow<'_> {
     fn drop(&mut self) {
-        if !self.finished {
+        let mut files = self.progress.files();
+        let Some(place) = files.active.iter().position(|(id, _)| *id == self.id) else { return };
+        let (_, file) = files.active.remove(place);
+        if self.end == End::Halfway {
+            files.halfway.push(file.clone());
+        }
+        drop(files);
+        if self.end == End::Published {
+            self.progress.published(file);
+        } else {
             self.progress.copied_bytes.fetch_sub(self.copied, Relaxed);
             self.progress.compared_bytes.fetch_sub(self.compared, Relaxed);
+            self.progress.kept_bytes.fetch_sub(self.kept, Relaxed);
         }
     }
 }

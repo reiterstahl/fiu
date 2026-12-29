@@ -306,3 +306,36 @@ fn what_makes_no_sense_is_rejected_before_creating_anything() {
     assert_eq!(fs::read_to_string(folder.join("other")).unwrap(), "other");
     assert!(File::open(folder.join("other:hidden")).is_err());
 }
+
+/// Such as the note that says that it came from the internet, or whatever another program put there.
+#[test]
+fn the_other_streams_arrive_and_are_checked_too() {
+    for (bytes, stream) in [(9, 40), (BIG, 40), (BIG, (3 << 20) + 11)] {
+        let folder = Folder::new();
+        fs::write(folder.join("from"), sample(bytes)).unwrap();
+        for name in ["from:Zone.Identifier", "from:other"] {
+            fs::write(folder.join(name), sample(stream)).unwrap();
+        }
+        let damage = DoAt(Step::Copied, |file: &Path| {
+            let temporary = &temporaries(file.parent().unwrap())[0];
+            let mut path = temporary.as_os_str().to_owned();
+            path.push(":other");
+            let mut other = File::options().write(true).open(path).unwrap();
+            other.seek(SeekFrom::End(-3)).unwrap();
+            other.write_all(b"!").unwrap();
+        });
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        let report = copy(&from, &to, Verify::Blake3, &damage);
+        assert!(
+            matches!(&report.outcome, Outcome::Failed { stage: Stage::Comparing, .. }),
+            "{report:?}"
+        );
+        assert_untouched(&folder, &sample(bytes));
+
+        let report = copy(&from, &to, Verify::Blake3, &Unattended);
+        assert!(matches!(report.outcome, Outcome::Published { .. }), "{report:?}");
+        for name in ["to:Zone.Identifier", "to:other"] {
+            assert!(fs::read(folder.join(name)).unwrap() == sample(stream), "{name}");
+        }
+    }
+}

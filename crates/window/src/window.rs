@@ -2,8 +2,9 @@
 
 use crate::app::{App, Button, Effect};
 use crate::canvas::Canvas;
+use crate::looks::{ACCENTS, Shade, readable};
 use crate::pace::Speed;
-use crate::paint::{DARK, LIGHT, Motion, Scene, Theme, Touch, paint};
+use crate::paint::{DARK, LIGHT, Motion, OLED, Scene, Theme, Touch, paint};
 use crate::view::{Align, Font, Tone, View, WIDTH, view};
 use crate::visit::{Step, Visit};
 use crate::{system, words};
@@ -51,6 +52,8 @@ const TICK: usize = 1;
 const LIVELY: u32 = 16;
 /// While it is only waiting, or nobody sees it.
 const SLOW: u32 = 200;
+/// While only the time goes by.
+const LAZY: u32 = 1000;
 /// While it may end before anybody has to see it.
 const QUICK: u32 = 30;
 /// Something arrived from another window of Fiu.
@@ -64,6 +67,7 @@ const MENU_FILES: usize = 1;
 const MENU_FOLDER: usize = 2;
 const MENU_VERIFY: usize = 3;
 const MENU_EXPLORER: usize = 4;
+const MENU_LOOKS: usize = 5;
 
 struct Window {
     handle: HWND,
@@ -110,7 +114,7 @@ fn with<T>(work: impl FnOnce(&mut Window) -> T) -> Option<T> {
 struct Fonts {
     /// Only to measure.
     dc: HDC,
-    list: [HFONT; 3],
+    list: [HFONT; 5],
 }
 
 impl Fonts {
@@ -146,7 +150,9 @@ impl Fonts {
             _ = DeleteObject(probe.into());
             let is_there = face[..length - 1] == *modern.as_wide();
             let name = if is_there { modern } else { w!("Segoe UI") };
-            Self { dc, list: [make(name, 13.0, 400), make(name, 13.0, 600), make(name, 14.0, 600)] }
+            let list = [(13.0, 400), (13.0, 600), (14.0, 600), (12.0, 400), (12.0, 600)]
+                .map(|(size, weight)| make(name, size, weight));
+            Self { dc, list }
         }
     }
 
@@ -236,7 +242,11 @@ impl Drop for Surface {
 
 impl Window {
     fn theme(&self) -> &'static Theme {
-        if self.dark { &DARK } else { &LIGHT }
+        match (self.app.looks.shade, self.dark) {
+            (Shade::Oled, _) => &OLED,
+            (Shade::Dark, _) | (Shade::Windows, true) => &DARK,
+            (Shade::Light, _) | (Shade::Windows, false) => &LIGHT,
+        }
     }
 
     fn look_again(&mut self) {
@@ -256,6 +266,7 @@ impl Window {
             self.surface = Surface::new(width, height);
         }
         let theme = self.theme();
+        let accent = readable(ACCENTS[self.app.looks.accent], theme.background);
         let total = match (&self.app.sight, &self.app.done) {
             (Some(sight), _) => Some(sight.now.found_bytes),
             (None, Some(done)) => Some(done.last.found_bytes),
@@ -266,6 +277,7 @@ impl Window {
         let scene = Scene {
             view: &self.view,
             theme,
+            accent,
             motion: &self.motion,
             curve: total.map(|total| (&self.app.pace, total)),
             touch: self.touch,
@@ -279,7 +291,8 @@ impl Window {
             let color = match text.tone {
                 Tone::Ink => theme.ink,
                 Tone::Soft => theme.soft,
-                Tone::Reverse => theme.background,
+                Tone::Alert => theme.alert,
+                Tone::Accent => accent,
             };
             let at = text.at.scaled(self.scale);
             let mut place = RECT {
@@ -348,6 +361,9 @@ impl Window {
         match (self.app.is_busy() || self.visit.is_some(), moving && !minimized) {
             (_, true) => Some(LIVELY),
             (true, false) => Some(SLOW),
+            _ if self.app.is_looking() => Some(SLOW),
+            // Only to say how long ago something was.
+            _ if self.app.has_clock() && !minimized => Some(LAZY),
             (false, false) => None,
         }
     }
@@ -375,7 +391,9 @@ impl Window {
             }
             VK_RETURN | VK_SPACE if self.touch.focus.is_some() => self.touch.focus,
             VK_SPACE => [Button::Pause, Button::GoOn].into_iter().find(|&b| has(b)),
-            VK_ESCAPE if self.app.asking_to_stop => Some(Button::KeepCopying),
+            VK_ESCAPE if has(Button::KeepCopying) => Some(Button::KeepCopying),
+            VK_ESCAPE if has(Button::KeepPending) => Some(Button::KeepPending),
+            VK_ESCAPE if has(Button::LooksReady) => Some(Button::LooksReady),
             VK_ESCAPE => {
                 self.touch.focus = None;
                 None
@@ -477,6 +495,10 @@ fn perform(handle: HWND, effect: Effect) {
         Effect::Minimize => unsafe { _ = ShowWindow(handle, SW_MINIMIZE) },
         Effect::Open(folder) => system::open(handle, &folder),
         Effect::CopyText(text) => system::copy_text(handle, &text),
+        Effect::Wear(looks) => {
+            system::save_looks(looks);
+            dress(handle);
+        }
         // SAFETY: the window is ours, and the structure says its size.
         Effect::CallAttention => unsafe {
             if GetForegroundWindow() != handle && IsWindowVisible(handle).as_bool() {
@@ -549,6 +571,7 @@ fn menu(handle: HWND) {
             let mark = if yes { MF_CHECKED } else { MF_UNCHECKED };
             add(MF_STRING | mark, MENU_EXPLORER, words::explorer_menu());
         }
+        add(MF_STRING, MENU_LOOKS, words::looks());
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | MF_GRAYED, 0, &words::about());
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, corner.x, corner.y, None, handle, None);
@@ -561,6 +584,10 @@ fn menu(handle: HWND) {
         MENU_VERIFY => {
             system::save_verifies(!verify);
             with(|window| window.app.verify = !verify);
+        }
+        MENU_LOOKS => {
+            with(|window| window.app.is_dressing ^= true);
+            update(handle, Vec::new());
         }
         MENU_EXPLORER => system::save_copies_for_explorer(explorer == Some(false)),
         _ => {}
@@ -661,6 +688,18 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             })?;
             update(handle, effects);
             nothing
+        }
+        // Anywhere that is not a button: it shows the files, or puts them away.
+        WM_NCLBUTTONDBLCLK if wparam.0 == HTCAPTION as usize => {
+            let effects = with(|window| window.app.press(Button::Detail, Instant::now()))?;
+            update(handle, effects);
+            nothing
+        }
+        // A drive came or went.
+        WM_DEVICECHANGE => {
+            with(|window| window.app.look_for_drives());
+            update(handle, Vec::new());
+            None
         }
         WM_RBUTTONUP | WM_NCRBUTTONUP => {
             menu(handle);
@@ -798,7 +837,8 @@ unsafe extern "system" fn procedure(
 
 /// Shadow, round corners and the color of what Windows draws around.
 fn dress(handle: HWND) {
-    let dark = BOOL::from(system::is_dark());
+    let is_dark = with(|window| !std::ptr::eq(window.theme(), &LIGHT));
+    let dark = BOOL::from(is_dark.unwrap_or_else(system::is_dark));
     let corners = DWMWCP_ROUND;
     let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
     // SAFETY: each length is that of the value next to it. Windows 10 does not know about corners.
@@ -976,7 +1016,7 @@ pub fn run() -> windows::core::Result<()> {
             None,
         )?;
         let scale = GetDpiForWindow(handle) as f32 / 96.0;
-        let app = App::new(Store::of_this_person(), system::verifies());
+        let app = App::new(Store::of_this_person(), system::verifies(), system::looks());
         let fonts = Fonts::new(scale);
         let first = view(&app, &|text, font| fonts.measure(text, font, scale));
         WINDOW.with(|window| {

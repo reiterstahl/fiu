@@ -7,7 +7,7 @@ use fiu_core::awake::Awake;
 use fiu_core::checkpoint::Unattended;
 use fiu_core::control::Control;
 use fiu_core::copy::{
-    Clash, Decision, Judge, Progress, Request, Side, Snapshot, Summary, Verify, copy,
+    Clash, Decision, Judge, Problem, Progress, Request, Side, Snapshot, Summary, Verify, copy,
 };
 use fiu_core::journal::Order;
 use fiu_core::operation::{Operation, Ran, Store, Unfinished, Wanted, is_running};
@@ -35,7 +35,44 @@ pub struct Wish {
 #[derive(Clone, Debug)]
 pub enum Job {
     New(Wish),
-    Resume(Box<Unfinished>),
+    Resume(Box<Again>),
+}
+
+/// A copy that already began.
+#[derive(Clone, Debug)]
+pub struct Again {
+    pub old: Unfinished,
+    /// Out of what is missing, only these. `None` for everything.
+    pub among: Option<Vec<PathBuf>>,
+    /// What failed before and nobody asked to try now.
+    pub carried: Vec<Failure>,
+    /// Others like those, that did not fit in any list.
+    pub more: u64,
+}
+
+impl From<Unfinished> for Job {
+    fn from(old: Unfinished) -> Self {
+        Self::Resume(Box::new(Again { old, among: None, carried: Vec::new(), more: 0 }))
+    }
+}
+
+/// A file that was not copied, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub path: String,
+    pub why: String,
+    /// To be able to ask for it again.
+    pub relative: Option<PathBuf>,
+}
+
+impl From<&Problem> for Failure {
+    fn from(problem: &Problem) -> Self {
+        Self {
+            path: problem.path.display().to_string(),
+            why: words::trouble::why(&problem.trouble),
+            relative: problem.relative.clone(),
+        }
+    }
 }
 
 impl Job {
@@ -44,14 +81,14 @@ impl Job {
             Self::New(wish) => {
                 Route::of(&wish.source, "", &wish.destination, "", wish.only.as_deref())
             }
-            Self::Resume(old) => Route::of_order(&old.order),
+            Self::Resume(again) => Route::of_order(&again.old.order),
         }
     }
 
     pub fn verifies(&self) -> bool {
         match self {
             Self::New(wish) => wish.verify,
-            Self::Resume(old) => old.order.verify == Verify::Blake3,
+            Self::Resume(again) => again.old.order.verify == Verify::Blake3,
         }
     }
 
@@ -74,7 +111,7 @@ pub struct Route {
 }
 
 impl Route {
-    fn of_order(order: &Order) -> Self {
+    pub fn of_order(order: &Order) -> Self {
         let (from, to) = (&order.source, &order.destination);
         let [from_label, to_label] = [from, to].map(|place| place.label.to_string_lossy());
         Self::of(&from.shown, &from_label, &to.shown, &to_label, order.only.as_deref())
@@ -138,6 +175,7 @@ pub struct End {
 }
 
 struct Inside {
+    id: Option<u64>,
     phase: Phase,
     route: Route,
     verifies: bool,
@@ -147,6 +185,8 @@ struct Inside {
     /// What to do with all the others that already exist.
     always: Option<Decision>,
     forget: bool,
+    /// Whether what is missing is written down somewhere.
+    can_wait: bool,
     end: Option<End>,
 }
 
@@ -163,12 +203,19 @@ struct Shared {
 
 /// What the window needs to know at one moment.
 pub struct Sight {
+    /// The number of its journal.
+    pub id: Option<u64>,
     pub phase: Phase,
     pub route: Route,
     pub verifies: bool,
     pub paused: bool,
     pub stopping: bool,
+    /// It stops only for now.
+    pub postponing: bool,
+    /// Whether it can be left for later.
+    pub can_wait: bool,
     pub now: Snapshot,
+    pub problems: Vec<Arc<Problem>>,
     pub question: Option<Question>,
 }
 
@@ -177,6 +224,7 @@ impl Running {
         let shared = Arc::new(Shared {
             control: Control::new(),
             inside: Mutex::new(Inside {
+                id: None,
                 phase: Phase::Starting,
                 route: job.route(),
                 verifies: job.verifies(),
@@ -185,6 +233,7 @@ impl Running {
                 answer: None,
                 always: None,
                 forget: false,
+                can_wait: false,
                 end: None,
             }),
             answered: Condvar::new(),
@@ -201,12 +250,16 @@ impl Running {
         let control = &self.shared.control;
         let inside = self.shared.inside();
         Sight {
+            id: inside.id,
             phase: inside.phase,
             route: inside.route.clone(),
             verifies: inside.verifies,
             paused: control.is_paused(),
             stopping: control.is_cancelled(),
+            postponing: control.is_postponed(),
+            can_wait: inside.can_wait,
             now: inside.progress.look(),
+            problems: inside.progress.problems(),
             question: inside.question.clone(),
         }
     }
@@ -219,10 +272,16 @@ impl Running {
         self.shared.control.go_on();
     }
 
-    /// Ends as soon as it can. What arrived stays, and the rest is kept for later or forgotten.
-    pub fn stop(&self, forget: bool) {
-        self.shared.inside().forget |= forget;
+    /// Ends as soon as it can. What arrived stays, and the rest is forgotten.
+    pub fn stop(&self) {
+        self.shared.inside().forget = true;
         self.shared.control.cancel();
+        self.shared.answered.notify_all();
+    }
+
+    /// Ends as soon as it can, and lets the drives go. The rest is kept, even in the middle of a file.
+    pub fn postpone(&self) {
+        self.shared.control.postpone();
         self.shared.answered.notify_all();
     }
 
@@ -277,10 +336,16 @@ impl Shared {
         let begun = match (&job, store) {
             (_, None) => Err(missing()),
             (Job::New(wish), Some(store)) => begin(store, wish),
-            (Job::Resume(old), Some(store)) => store.resume(old.id),
+            (Job::Resume(again), Some(store)) => store.resume(again.old.id),
         };
         match (begun, store, job) {
-            (Ok(operation), Some(store), _) => self.finish(operation, store),
+            (Ok(operation), Some(store), job) => {
+                let among = match job {
+                    Job::Resume(again) => again.among,
+                    Job::New(_) => None,
+                };
+                self.finish(operation, store, among.as_deref())
+            }
             (Err(error), _, _) if is_running(&error) => self.failed(words::already_running()),
             // Without a journal it can be copied all the same. If the paths are wrong, the engine
             // explains it better.
@@ -312,9 +377,15 @@ impl Shared {
     }
 
     /// Runs it to the end. If a drive goes away, it waits for that same drive.
-    fn finish(&self, operation: Operation, store: &Store) -> End {
-        let old = Unfinished { id: operation.id(), order: operation.order().clone() };
-        self.inside().route = Route::of_order(&old.order);
+    fn finish(&self, operation: Operation, store: &Store, among: Option<&[PathBuf]>) -> End {
+        let old =
+            Unfinished { id: operation.id(), order: operation.order().clone(), reached: None };
+        {
+            let mut inside = self.inside();
+            inside.route = Route::of_order(&old.order);
+            inside.can_wait = true;
+            inside.id = Some(old.id);
+        }
         let mut operation = Some(operation);
         let mut end =
             End { summary: None, trouble: None, later: Some(old.clone()), last: self.last() };
@@ -327,7 +398,8 @@ impl Shared {
                 inside.progress = progress.clone();
                 inside.phase = Phase::Copying;
             }
-            let side = match now.run(&self.control, &progress, Some(self), &Unattended) {
+            let side = match now.run_among(among, &self.control, &progress, Some(self), &Unattended)
+            {
                 Ran::Finished(summary) => {
                     return End {
                         summary: Some(summary),
@@ -363,6 +435,10 @@ impl Shared {
         }
         if self.inside().forget && store.forget(old.id).is_ok() {
             end.later = None;
+        } else {
+            // With how far it got.
+            let all = store.unfinished().unwrap_or_default();
+            end.later = all.into_iter().find(|it| it.id == old.id).or(end.later);
         }
         end
     }

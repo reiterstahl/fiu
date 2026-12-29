@@ -4,10 +4,11 @@
 use fiu_core::checkpoint::Unattended;
 use fiu_core::copy::{Outcome, Rejection, Verify};
 use fiu_core::win32::{
-    CopyEvent, Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
+    CopyEvent, Identity, Next, copy_new, delete_after_clearing, delete_read_only, identity,
+    rename_new,
 };
 use fiu_lab::disk::{FileSystem, VirtualDisk};
-use fiu_lab::folder::{copy, temporaries};
+use fiu_lab::folder::{Folder, copy, sample, temporaries};
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
@@ -75,7 +76,7 @@ fn what_copyfile2_keeps() {
         permissions.set_readonly(true);
         fs::set_permissions(&from, permissions).unwrap();
 
-        copy_new(&from, &to, &mut |_| true).unwrap();
+        copy_new(&from, &to, &mut |_| Next::GoOn).unwrap();
         let (before, after) = (fs::metadata(&from).unwrap(), fs::metadata(&to).unwrap());
         println!(
             "{file_system:?}: same modified date: {}; same created date: {}",
@@ -128,7 +129,8 @@ fn what_does_not_fit_in_simple_file_systems() {
         for name in ["note", "huge"] {
             // Enough to know whether it fits, without writing it all.
             let result = copy_new(&from.join(name), &to.join(name), &mut |event| {
-                name == "note" || !matches!(event, CopyEvent::Bytes(_))
+                let is_enough = name == "huge" && matches!(event, CopyEvent::Bytes(_));
+                if is_enough { Next::Cancel } else { Next::GoOn }
             });
             println!("{file_system:?}, {name}: {result:?}");
         }
@@ -172,6 +174,31 @@ fn whether_identity_survives() {
         );
         if file_system == FileSystem::Ntfs {
             assert_eq!((first, renamed), (renamed, replugged));
+        }
+    }
+}
+
+/// The documentation says that stopping leaves the file there. It does not.
+#[test]
+fn windows_leaves_what_it_wrote_only_if_we_say_it_is_a_pause() {
+    let folder = Folder::new();
+    let from = folder.join("from");
+    fs::write(&from, sample(20 << 20)).unwrap();
+    for (next, stays) in [(Next::Cancel, false), (Next::Stop, true)] {
+        let to = folder.join(&format!("{next:?}"));
+        let result = copy_new(&from, &to, &mut |event| match event {
+            CopyEvent::Bytes(done) if done > 5 << 20 => next,
+            _ => Next::GoOn,
+        });
+        println!("{next:?}: {result:?}");
+        assert!(result.is_err());
+        assert_eq!(to.exists(), stays);
+        if stays {
+            // And it writes its own notes over the beginning, to go on later in its own way.
+            let (from, to) = (fs::read(&from).unwrap(), fs::read(&to).unwrap());
+            let (head, rest) = to.split_at(1 << 20);
+            assert!(rest.len() > 3 << 20 && head != &from[..1 << 20]);
+            assert!(*rest == from[1 << 20..to.len()]);
         }
     }
 }

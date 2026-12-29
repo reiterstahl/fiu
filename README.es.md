@@ -49,7 +49,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, poner otras copias en cola y decidir qué hacer con lo que ya existe.
+**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer, poner otras copias en cola y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los últimos que llegaron y los que fallaron, para reintentarlos. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
 
 También puede hacer las copias del Explorador: copiás y pegás, o arrastrás, como siempre, y las hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
 
@@ -64,7 +64,7 @@ fiu copy D:\Fotos E:\Fotos --jobs 4
 
 Antes de darle a una copia su nombre final, Fiu la manda al disco, la vuelve a leer desde ahí y la compara con el original. Eso lleva tiempo, sobre todo con miles de archivos chicos. `--verify none` se lo salta.
 
-Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra letra. La ventana te la ofrece sola. Un archivo grande que quedó por la mitad empieza de nuevo.
+Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra letra. También podés posponerla vos: Fiu suelta los discos y la deja en pendientes. Los archivos de 16 MB o más siguen desde donde iban, y lo que ya había se vuelve a comparar con el original.
 
 ## Tecnología
 

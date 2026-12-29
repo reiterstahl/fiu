@@ -3,6 +3,7 @@
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Problems kept with all their details. The rest are only counted, so that a disk with a million
 /// unreadable files does not fill the memory.
@@ -135,17 +136,23 @@ pub struct Summary {
     pub skipped: u64,
     pub conflicts: u64,
     pub errors: u64,
+    /// Files that are missing and that nobody asked for this time.
+    pub untried: u64,
     /// At least one of the errors may not happen the next time, such as a file that was in use.
     pub worth_retrying: bool,
     /// The first [`MAX_PROBLEMS`], in the order they happened.
-    pub problems: Vec<Problem>,
+    pub problems: Vec<Arc<Problem>>,
     /// Windows' own folders at the root of a drive, such as the recycle bin.
     pub left_out: Vec<PathBuf>,
 }
 
 impl Summary {
     pub fn is_complete(&self) -> bool {
-        self.rejected.is_none() && !self.is_halfway() && self.conflicts == 0 && self.errors == 0
+        self.rejected.is_none()
+            && !self.is_halfway()
+            && self.conflicts == 0
+            && self.errors == 0
+            && self.untried == 0
     }
 
     /// It stopped before the end.
@@ -156,7 +163,11 @@ impl Summary {
 
 #[derive(Debug)]
 pub struct Problem {
+    /// As the person knows it.
     pub path: PathBuf,
+    /// The same from the root of the copy, to be able to ask for it again. `None` if it is not about
+    /// one file or folder in particular.
+    pub relative: Option<PathBuf>,
     pub trouble: Trouble,
 }
 

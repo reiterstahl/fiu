@@ -3,8 +3,11 @@
 use crate::awake::Awake;
 use crate::checkpoint::Checkpoint;
 use crate::control::Control;
-use crate::copy::{Judge, Progress, Request, Side, Summary, Verify, copy, final_name, random};
-use crate::journal::{self, Journal, Order};
+use crate::copy::{
+    Judge, Problem, Progress, Request, Side, Summary, Trouble, Verify, clean, copy, final_name,
+    random,
+};
+use crate::journal::{self, Journal, Order, Reached};
 use crate::volume::Place;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
@@ -30,6 +33,8 @@ pub struct Wanted<'a> {
 pub struct Unfinished {
     pub id: u64,
     pub order: Order,
+    /// How far it was. `None` if it ended abruptly.
+    pub reached: Option<Reached>,
 }
 
 impl Store {
@@ -48,7 +53,10 @@ impl Store {
     pub fn unfinished(&self) -> io::Result<Vec<Unfinished>> {
         let mut found: Vec<_> = journal::list(&self.0)?
             .into_iter()
-            .filter_map(|id| Some(Unfinished { id, order: journal::peek(&self.0, id).ok()? }))
+            .filter_map(|id| {
+                let (order, reached) = journal::peek(&self.0, id).ok()?;
+                Some(Unfinished { id, order, reached })
+            })
             .collect();
         found.sort_by_key(|unfinished| (unfinished.order.started, unfinished.id));
         Ok(found)
@@ -91,9 +99,16 @@ impl Store {
         Journal::open(&self.0, id).map(Operation)
     }
 
-    /// Gives up on a copy. What it had already copied stays.
+    /// Gives up on a copy. The files that had already arrived stay, and what was halfway is deleted if
+    /// its drive is here. If it cannot be, the copy is not forgotten either.
     pub fn forget(&self, id: u64) -> io::Result<()> {
-        self.resume(id)?.0.remove()
+        let journal = self.resume(id)?.0;
+        if let Some(destination) = journal.order().destination.find()
+            && let Some(left) = clean(&journal, &destination).pop()
+        {
+            return Err(left.error);
+        }
+        journal.remove()
     }
 }
 
@@ -132,13 +147,27 @@ impl Operation {
         judge: Option<&dyn Judge>,
         checkpoint: &dyn Checkpoint,
     ) -> Ran {
+        self.run_among(None, control, progress, judge, checkpoint)
+    }
+
+    /// The same, but trying only these out of what is missing. They are given from the root of the
+    /// copy, as in [`Problem::relative`].
+    pub fn run_among(
+        self,
+        among: Option<&[PathBuf]>,
+        control: &Control,
+        progress: &Progress,
+        judge: Option<&dyn Judge>,
+        checkpoint: &dyn Checkpoint,
+    ) -> Ran {
         let Order { source, destination, only, verify, jobs, .. } = self.0.order();
         let Some(source) = source.find() else { return Ran::Missing(Side::Source) };
         let Some(destination) = destination.find() else {
             return Ran::Missing(Side::Destination);
         };
         let _awake = Awake::new();
-        let summary = copy(&Request {
+        let mut summary = copy(&Request {
+            among,
             verify: *verify,
             only: only.as_deref(),
             jobs: *jobs,
@@ -148,17 +177,53 @@ impl Operation {
             ..Request::new(&source, &destination, control, progress)
         });
         // A rejection may be about a source that is gone, but only if it was there before.
-        let later = summary.is_halfway()
-            || summary.worth_retrying
-            || summary.rejected.is_some() && self.0.is_resumed();
-        if !later {
+        let is_later = |summary: &Summary| {
+            summary.is_halfway()
+                || summary.worth_retrying
+                || summary.untried > 0
+                || summary.rejected.is_some() && self.0.is_resumed()
+        };
+        if !is_later(&summary) {
+            // Nobody will come back for what was being kept, so it cannot stay there unnoticed.
+            for left in clean(&self.0, &destination) {
+                summary.errors += 1;
+                summary.worth_retrying = true;
+                let trouble = Trouble::Leftover(left.error);
+                let problem = Problem { path: left.path, relative: None, trouble };
+                summary.problems.push(problem.into());
+            }
+        }
+        if !is_later(&summary) {
             // At worst it will be offered again, and there will be nothing to do.
             let _ = self.0.remove();
             return Ran::Finished(summary);
         }
         // If the drive went away, the last files are in doubt, and so they must stay.
-        let settled = if summary.lost.is_some() { Ok(()) } else { self.0.settle() };
+        let settled = self.0.settle(self.reached(progress), summary.lost.is_none());
         Ran::Halfway(summary, settled.err())
+    }
+
+    fn reached(&self, progress: &Progress) -> Reached {
+        let now = progress.look();
+        let mut reached = Reached {
+            done: now.safe_bytes(),
+            total: if now.all_found { now.found_bytes } else { 0 },
+            files: now.published_files + now.confirmed_files,
+            at: journal::now(),
+        };
+        // It may have stopped before going through everything that earlier runs had done. The rest is
+        // still there, as far as anybody knows.
+        if let Some(before) = self.0.reached()
+            && (reached.total == 0 || reached.total == before.total)
+        {
+            reached.total = before.total;
+            let (files, bytes) = progress.counted_again();
+            let new = reached.done - now.confirmed_bytes;
+            reached.done = reached.done.max(before.done.saturating_sub(bytes) + new);
+            reached.files =
+                reached.files.max(before.files.saturating_sub(files) + now.published_files);
+        }
+        reached
     }
 }
 

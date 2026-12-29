@@ -1,6 +1,7 @@
 //! What the window asks of Windows and is not about windows: preferences, the clipboard, the
 //! dialogs to choose files and the taskbar.
 
+use crate::looks::Looks;
 use crate::view::{Bar, State};
 use crate::words;
 use std::ffi::{OsString, c_void};
@@ -34,6 +35,8 @@ const EXPLORER: PCWSTR = w!("Explorer");
 const LIBRARY: PCWSTR =
     w!("Software\\Classes\\CLSID\\{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}\\InprocServer32");
 const FOLDER: PCWSTR = w!("LastFolder");
+const SHADE: PCWSTR = w!("Theme");
+const ACCENT: PCWSTR = w!("Accent");
 
 fn number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let (mut value, mut length) = (0_u32, 4_u32);
@@ -83,6 +86,16 @@ pub fn copies_for_explorer() -> Option<bool> {
 
 pub fn save_copies_for_explorer(yes: bool) {
     save_yes(EXPLORER, yes);
+}
+
+pub fn looks() -> Looks {
+    Looks::saved(number(KEY, SHADE).unwrap_or(0), number(KEY, ACCENT).unwrap_or(0))
+}
+
+pub fn save_looks(looks: Looks) {
+    for (name, value) in [(SHADE, looks.shade as u32), (ACCENT, looks.accent as u32)] {
+        save(name, REG_DWORD, (&raw const value).cast(), 4);
+    }
 }
 
 fn text(key: PCWSTR, name: PCWSTR) -> Option<HSTRING> {

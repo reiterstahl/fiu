@@ -1,22 +1,28 @@
 //! What the window is doing and what each click means. It never talks to Windows about windows: it
 //! returns what it needs, and so it can be tested without a screen.
 
+use crate::looks::{Looks, Shade};
 use crate::pace::{Pace, Reached};
-use crate::runner::{End, Job, Phase, Question, Route, Running, Sight, Wish};
+use crate::runner::{Again, End, Failure, Job, Phase, Question, Route, Running, Sight, Wish};
 use crate::words;
-use fiu_core::copy::{Decision, Problem, Snapshot, Summary};
-use fiu_core::operation::Store;
+use fiu_core::copy::{Decision, Snapshot, Summary};
+use fiu_core::operation::{Store, Unfinished};
 use fiu_core::volume::Place;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+use std::{mem, thread};
 
 /// How often the numbers change. Faster than this nobody can read them.
 const READABLE: Duration = Duration::from_millis(200);
 /// How long a copy may take to stop before the window closes anyway.
 const PATIENCE: Duration = Duration::from_secs(8);
+/// A file from this size on is watched on its own.
+const BIG: u64 = 16 << 20;
 
+/// The ones with a number are about that one in the list that is on the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Menu,
@@ -26,20 +32,30 @@ pub enum Button {
     ChooseFolder,
     Pause,
     GoOn,
+    Postpone,
     Stop,
+    StopForGood,
+    KeepCopying,
     OpenFolder,
+    /// Opens or closes what is below.
+    Detail,
     Skip,
     Replace,
     KeepBoth,
     SameForAll,
-    StopForGood,
-    ForLater,
-    KeepCopying,
-    Retry,
+    Retry(usize),
+    RetryAll,
     CopyList,
-    Fine,
-    PickUp,
-    Forget,
+    /// The list of copies that are waiting.
+    Pending,
+    PickUp(usize),
+    PickUpAll,
+    Forget(usize),
+    ForgetForGood,
+    KeepPending,
+    Shade(Shade),
+    Accent(usize),
+    LooksReady,
 }
 
 /// What the window has to do for it.
@@ -55,6 +71,8 @@ pub enum Effect {
     Minimize,
     Open(PathBuf),
     CopyText(String),
+    /// Remember the colors.
+    Wear(Looks),
     /// Everything ended while the person may be looking somewhere else.
     CallAttention,
     Exit,
@@ -62,18 +80,43 @@ pub enum Effect {
 
 /// A copy that ended with something to say.
 pub struct Trouble {
-    pub job: Option<Job>,
-    pub lines: Vec<(String, String)>,
-    /// Problems that did not fit in the list.
-    pub more: u64,
+    /// To try again, if there is a point.
+    old: Option<Unfinished>,
+    failures: Vec<Failure>,
+    /// Those that did not fit in the list.
+    more: u64,
 }
 
+/// What failed, however many copies it comes from.
+pub struct Troubles<'a> {
+    pub list: Vec<(&'a Failure, Retry)>,
+    pub all: u64,
+    pub retry_all: Retry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    No,
+    Now,
+    /// Somebody already asked for it, and it will be when the rest is done.
+    AtTheEnd,
+}
+
+/// What goes below.
 pub enum Panel<'a> {
     Nothing,
-    Stop,
     Question(&'a Question),
-    Troubles,
-    Offer(Route),
+    Looks,
+    Detail,
+}
+
+/// What the bar with the buttons asks, instead of offering what it usually does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    Nothing,
+    Stop,
+    Close,
+    Forget,
 }
 
 /// How the last one ended, while there is nothing else to show.
@@ -84,6 +127,7 @@ pub enum Ending {
     /// So many stayed as they were because the person said so.
     Skipped(u64),
     Stopped,
+    Postponed,
     WithTrouble,
 }
 
@@ -92,50 +136,91 @@ pub struct Done {
     pub route: Route,
     pub last: Snapshot,
     pub verifies: bool,
+    /// Which one it is among the pending ones.
+    pub id: Option<u64>,
+}
+
+/// A copy that is waiting for somebody to resume it.
+pub struct Pending {
+    pub old: Unfinished,
+    pub route: Route,
+    /// `None` until somebody looks.
+    pub is_here: Option<bool>,
+}
+
+impl Pending {
+    fn new(old: Unfinished) -> Self {
+        Self { route: Route::of_order(&old.order), old, is_here: None }
+    }
 }
 
 pub struct App {
     store: Option<Store>,
     pub verify: bool,
+    pub looks: Looks,
     running: Option<(Job, Running)>,
     pub queue: VecDeque<Job>,
-    /// Copies of other days that were left halfway.
-    offers: VecDeque<Job>,
-    pub troubles: Vec<Trouble>,
+    /// From the oldest to the newest.
+    pub pending: Vec<Pending>,
+    /// Which of them have both drives here. Asking may take a while, so another thread does it.
+    drives: Option<Receiver<(u64, bool)>>,
+    troubles: Vec<Trouble>,
+    /// What failed in the one that is running.
+    failures: Vec<Failure>,
+    /// What to try again when it ends. Nothing inside means everything.
+    again: Option<Vec<PathBuf>>,
     pub sight: Option<Sight>,
     /// The numbers to write, which change less often than the drawing.
     pub numbers: Snapshot,
     numbers_at: Option<Instant>,
+    /// How many big files have gone at once, to leave room for them.
+    pub lanes: usize,
+    pub now: Instant,
     pub pace: Pace,
     pub done: Option<Done>,
-    pub asking_to_stop: bool,
-    pub same_for_all: bool,
-    /// Whether the question about stopping comes from closing the window.
+    /// Whether the person wants to see the files.
+    pub is_open: bool,
+    pub is_dressing: bool,
+    asking_to_stop: bool,
+    /// Whether that question comes from closing the window.
     closing_after: bool,
+    asking_to_forget: Option<u64>,
+    pub same_for_all: bool,
     /// Since when it waits to close.
     closing: Option<Instant>,
 }
 
 impl App {
-    pub fn new(store: Option<Store>, verify: bool) -> Self {
-        let offers = store.as_ref().and_then(|store| store.unfinished().ok()).unwrap_or_default();
-        Self {
+    pub fn new(store: Option<Store>, verify: bool, looks: Looks) -> Self {
+        let old = store.as_ref().and_then(|store| store.unfinished().ok()).unwrap_or_default();
+        let mut app = Self {
             store,
             verify,
+            looks,
             running: None,
             queue: VecDeque::new(),
-            offers: offers.into_iter().map(|old| Job::Resume(old.into())).collect(),
+            pending: old.into_iter().map(Pending::new).collect(),
+            drives: None,
             troubles: Vec::new(),
+            failures: Vec::new(),
+            again: None,
             sight: None,
             numbers: Snapshot::default(),
             numbers_at: None,
+            lanes: 1,
+            now: Instant::now(),
             pace: Pace::new(),
             done: None,
+            is_open: false,
+            is_dressing: false,
             asking_to_stop: false,
-            same_for_all: false,
             closing_after: false,
+            asking_to_forget: None,
+            same_for_all: false,
             closing: None,
-        }
+        };
+        app.look_for_drives();
+        app
     }
 
     pub fn is_busy(&self) -> bool {
@@ -152,31 +237,101 @@ impl App {
         self.sight.as_ref().is_some_and(|sight| sight.phase == Phase::Copying && !sight.paused)
     }
 
+    /// Whether it is waiting for the answer of the other thread.
+    pub fn is_looking(&self) -> bool {
+        self.drives.is_some()
+    }
+
+    /// Whether what is on the screen gets old by itself.
+    pub fn has_clock(&self) -> bool {
+        self.is_open || self.done.is_none() && !self.pending.is_empty()
+    }
+
+    /// Whether there is something that the person has to see.
+    pub fn speaks(&self) -> bool {
+        let sight = self.sight.as_ref();
+        sight.is_some_and(|it| it.phase == Phase::Waiting || it.question.is_some())
+            || self.asking() != Asking::Nothing
+            || !self.troubles.is_empty()
+    }
+
     pub fn panel(&self) -> Panel<'_> {
-        if self.asking_to_stop && self.is_busy() {
-            return Panel::Stop;
+        if let Some(sight) = &self.sight
+            && let Some(question) = &sight.question
+            && !sight.stopping
+        {
+            return Panel::Question(question);
         }
-        if let Some(sight) = &self.sight {
-            return match &sight.question {
-                Some(question) if !sight.stopping => Panel::Question(question),
-                _ => Panel::Nothing,
-            };
-        }
-        match self.offers.front() {
-            _ if !self.troubles.is_empty() => Panel::Troubles,
-            Some(offer) => Panel::Offer(offer.route()),
-            None => Panel::Nothing,
+        match self {
+            _ if self.is_dressing => Panel::Looks,
+            _ if self.is_open && self.can_open() => Panel::Detail,
+            _ => Panel::Nothing,
         }
     }
 
-    pub fn can_retry(&self) -> bool {
-        self.troubles.iter().any(|trouble| trouble.job.is_some())
+    /// Whether there are files to talk about.
+    pub fn can_open(&self) -> bool {
+        self.sight.is_some() || self.done.is_some()
+    }
+
+    pub fn asking(&self) -> Asking {
+        match self {
+            _ if self.asking_to_stop && self.closing_after => Asking::Close,
+            _ if self.asking_to_stop => Asking::Stop,
+            _ if self.asking_to_forget.is_some() => Asking::Forget,
+            _ => Asking::Nothing,
+        }
+    }
+
+    pub fn troubles(&self) -> Troubles<'_> {
+        let mut list = Vec::new();
+        let (mut all, mut can_retry) = (0, false);
+        for trouble in &self.troubles {
+            all += trouble.failures.len() as u64 + trouble.more;
+            can_retry |= trouble.old.is_some();
+            list.extend(trouble.failures.iter().map(|failure| {
+                let can = trouble.old.is_some() && failure.relative.is_some();
+                (failure, if can { Retry::Now } else { Retry::No })
+            }));
+        }
+        let mut at_the_end = false;
+        if let Some(sight) = &self.sight {
+            let more = match &self.running {
+                Some((Job::Resume(again), _)) => again.more,
+                _ => 0,
+            };
+            all += self.failures.len() as u64 + more;
+            list.extend(self.failures.iter().map(|failure| {
+                let retry = match (&failure.relative, &self.again) {
+                    _ if !sight.can_wait || sight.stopping => Retry::No,
+                    (_, Some(among)) if is_among(failure, among) => Retry::AtTheEnd,
+                    (Some(_), _) => Retry::Now,
+                    (None, _) => Retry::No,
+                };
+                can_retry |= retry == Retry::Now;
+                at_the_end |= retry == Retry::AtTheEnd;
+                (failure, retry)
+            }));
+        }
+        let retry_all = match (can_retry, at_the_end) {
+            (true, _) => Retry::Now,
+            (false, true) => Retry::AtTheEnd,
+            _ => Retry::No,
+        };
+        Troubles { list, all, retry_all }
     }
 
     /// The person chose where to copy those.
     pub fn copy(&mut self, sources: Vec<PathBuf>, folder: &Path) {
         if self.closing.is_some() {
             return;
+        }
+        if !self.is_busy() && !self.troubles.is_empty() {
+            // Whoever begins something else has already seen how the last one ended.
+            for trouble in mem::take(&mut self.troubles) {
+                self.pending.extend(trouble.old.map(Pending::new));
+            }
+            self.is_open = false;
         }
         for wish in wishes(sources, folder, self.verify) {
             self.enqueue(Job::New(wish));
@@ -195,17 +350,23 @@ impl App {
         let Some(job) = self.queue.pop_front() else { return };
         let running = Running::start(job.clone(), self.store.clone());
         self.sight = Some(running.look());
+        self.failures = carried(&job).to_vec();
         self.running = Some((job, running));
+        self.again = None;
         self.numbers = Snapshot::default();
         self.numbers_at = None;
+        self.lanes = 1;
         self.pace = Pace::new();
         self.done = None;
+        self.asking_to_forget = None;
         self.same_for_all = false;
     }
 
     /// Looks at how it goes.
     pub fn tick(&mut self, at: Instant) -> Vec<Effect> {
-        let Some((_, running)) = &mut self.running else {
+        self.now = at;
+        self.hear_of_drives();
+        let Some((job, running)) = &mut self.running else {
             return if self.closing.is_some() { vec![Effect::Exit] } else { Vec::new() };
         };
         let end = running.take_end();
@@ -226,6 +387,15 @@ impl App {
             self.numbers = sight.now.clone();
             self.numbers_at = Some(at);
         }
+        let big = sight.now.active.iter().filter(|file| is_watched(file)).count();
+        self.lanes = self.lanes.max(big.min(2));
+        let carried = carried(job);
+        if carried.len() + sight.problems.len() != self.failures.len() {
+            let new = sight.problems.iter().map(|problem| Failure::from(&**problem));
+            self.failures = carried.iter().cloned().chain(new).collect();
+        }
+        // Whoever asks again for a copy that was waiting is going on with that one.
+        self.pending.retain(|pending| Some(pending.old.id) != sight.id);
         let (route, verifies) = (sight.route.clone(), sight.verifies);
         self.sight = Some(sight);
         if let Some(end) = end {
@@ -239,29 +409,45 @@ impl App {
     }
 
     fn ended(&mut self, end: End, route: Route, verifies: bool) -> Vec<Effect> {
-        self.running = None;
+        let job = self.running.take().map(|(job, _)| job);
         self.sight = None;
         self.asking_to_stop = false;
+        self.closing_after = false;
+        self.failures.clear();
         let stopped = end.summary.as_ref().is_some_and(|summary| summary.cancelled)
             || (end.summary.is_none() && end.trouble.is_none());
-        let lines = lines(&end, &route);
-        let more = end.summary.as_ref().map_or(0, untold);
-        let later = end.later.map(|old| Job::Resume(old.into()));
+        let mut failures = job.as_ref().map(carried).unwrap_or_default().to_vec();
+        failures.extend(lines(&end, &route));
+        let mut more = end.summary.as_ref().map_or(0, untold);
+        if let Some(Job::Resume(again)) = &job {
+            more += again.more;
+        }
         let skipped = end.summary.as_ref().map_or(0, |summary| summary.skipped);
-        let ending = match (stopped, lines.is_empty(), verifies) {
+        let ending = match (stopped, failures.is_empty(), verifies) {
+            (true, ..) if end.later.is_some() => Ending::Postponed,
             (true, ..) => Ending::Stopped,
             (_, false, _) => Ending::WithTrouble,
             _ if skipped > 0 => Ending::Skipped(skipped),
             (.., true) => Ending::Whole,
             (.., false) => Ending::Unchecked,
         };
-        if stopped {
-            self.offers.extend(later);
-        } else if !lines.is_empty() {
-            self.troubles.push(Trouble { job: later, lines, more });
-        }
+        let id = end.later.as_ref().map(|old| old.id);
         self.numbers = end.last.clone();
-        self.done = Some(Done { ending, route, last: end.last, verifies });
+        self.done = Some(Done { ending, route, last: end.last, verifies, id });
+        match (stopped, end.later, self.again.take()) {
+            (true, later, _) => {
+                self.pending.extend(later.map(Pending::new));
+                self.look_for_drives();
+            }
+            (false, Some(old), Some(among)) => {
+                self.queue.push_front(try_again(old, among, failures, more));
+            }
+            (false, old, _) if !failures.is_empty() => {
+                self.troubles.push(Trouble { old, failures, more });
+                self.is_open = true;
+            }
+            _ => {}
+        }
         if self.closing.is_some() {
             return vec![Effect::Exit];
         }
@@ -270,6 +456,7 @@ impl App {
     }
 
     pub fn press(&mut self, button: Button, at: Instant) -> Vec<Effect> {
+        self.now = at;
         let running = self.running.as_ref().map(|(_, running)| running);
         match (button, running) {
             (Button::Menu, _) => return vec![Effect::Menu],
@@ -287,14 +474,13 @@ impl App {
             (Button::GoOn, Some(running)) => running.go_on(),
             (Button::Stop, Some(_)) => self.asking_to_stop = true,
             (Button::KeepCopying, _) => self.keep_copying(),
-            (Button::StopForGood | Button::ForLater, Some(running)) => {
-                let forget = button == Button::StopForGood;
-                running.stop(forget);
-                self.asking_to_stop = false;
-                self.leave_queue(forget);
-                if std::mem::take(&mut self.closing_after) {
-                    self.closing = Some(at);
-                }
+            (Button::StopForGood, Some(running)) => {
+                running.stop();
+                self.leave(at, true);
+            }
+            (Button::Postpone, Some(running)) => {
+                running.postpone();
+                self.leave(at, false);
             }
             (Button::Skip, Some(running)) => running.answer(Decision::Skip, self.same_for_all),
             (Button::Replace, Some(running)) => {
@@ -308,32 +494,57 @@ impl App {
                 let folder = self.done.as_ref().map(|done| done.route.folder.clone());
                 return folder.map(Effect::Open).into_iter().collect();
             }
-            (Button::Retry, _) => {
-                let troubles = std::mem::take(&mut self.troubles);
-                for job in troubles.into_iter().filter_map(|trouble| trouble.job) {
-                    self.enqueue(job);
-                }
-            }
+            (Button::Detail, _) => self.is_open ^= self.can_open(),
+            (Button::Retry(index), _) => self.retry(index),
+            (Button::RetryAll, _) => self.retry_all(),
             (Button::CopyList, _) => return vec![Effect::CopyText(self.list())],
-            // What could be tried again is offered some other day.
-            (Button::Fine, _) => self.troubles.clear(),
-            (Button::PickUp, _) => {
-                let offer = self.offers.pop_front();
-                offer.into_iter().for_each(|job| self.enqueue(job));
-            }
-            (Button::Forget, _) => {
-                if let (Some(Job::Resume(old)), Some(store)) =
-                    (self.offers.pop_front(), &self.store)
-                {
-                    // If it fails, it will be offered again.
-                    let _ = store.forget(old.id);
+            (Button::Pending, None) => {
+                for trouble in mem::take(&mut self.troubles) {
+                    self.pending.extend(trouble.old.map(Pending::new));
                 }
+                self.done = None;
+                self.is_open = false;
+                self.look_for_drives();
             }
-            (_, None) => {}
+            (Button::PickUp(index), _) if index < self.pending.len() => {
+                let pending = self.pending.remove(index);
+                self.enqueue(pending.old.into());
+            }
+            (Button::PickUpAll, _) => {
+                let (here, gone): (Vec<_>, Vec<_>) = mem::take(&mut self.pending)
+                    .into_iter()
+                    .partition(|pending| pending.is_here != Some(false));
+                self.pending = gone;
+                here.into_iter().for_each(|pending| self.enqueue(pending.old.into()));
+            }
+            (Button::Forget(index), _) => {
+                self.asking_to_forget = self.pending.get(index).map(|pending| pending.old.id);
+            }
+            (Button::KeepPending, _) => self.asking_to_forget = None,
+            (Button::ForgetForGood, _) => self.forget(),
+            (Button::Shade(shade), _) => {
+                self.looks.shade = shade;
+                return vec![Effect::Wear(self.looks)];
+            }
+            (Button::Accent(accent), _) => {
+                self.looks.accent = accent;
+                return vec![Effect::Wear(self.looks)];
+            }
+            (Button::LooksReady, _) => self.is_dressing = false,
+            _ => {}
         }
         // The answer has to be seen at once.
         self.sight = self.running.as_ref().map(|(_, running)| running.look());
         Vec::new()
+    }
+
+    /// After asking the copy to end. If the window was closing, those in the queue do not begin.
+    fn leave(&mut self, at: Instant, forget: bool) {
+        self.asking_to_stop = false;
+        if mem::take(&mut self.closing_after) {
+            self.leave_queue(forget);
+            self.closing = Some(at);
+        }
     }
 
     pub fn keep_copying(&mut self) {
@@ -344,7 +555,7 @@ impl App {
     /// The computer is shutting down. It says whether everything is already stopped.
     pub fn shut_down(&mut self, at: Instant) -> bool {
         if let (Some((_, running)), None) = (&self.running, self.closing) {
-            running.stop(false);
+            running.postpone();
             self.closing = Some(at);
             self.leave_queue(false);
         }
@@ -360,24 +571,153 @@ impl App {
         }
     }
 
+    fn retry(&mut self, index: usize) {
+        let mut before = 0;
+        for place in 0..self.troubles.len() {
+            let trouble = &self.troubles[place];
+            let end = before + trouble.failures.len();
+            if index < end {
+                let relative = trouble.failures[index - before].relative.clone();
+                if let (Some(relative), Some(_)) = (relative, &trouble.old) {
+                    let Trouble { old, failures, more } = self.troubles.remove(place);
+                    let job = old.map(|old| try_again(old, vec![relative], failures, more));
+                    job.into_iter().for_each(|job| self.enqueue(job));
+                }
+                return;
+            }
+            before = end;
+        }
+        let relative = self.failures.get(index - before).and_then(|it| it.relative.clone());
+        match (&mut self.again, relative) {
+            // Everything is already in.
+            (Some(among), _) if among.is_empty() => {}
+            (Some(among), relative) => among.extend(relative),
+            (again, Some(relative)) => *again = Some(vec![relative]),
+            _ => {}
+        }
+    }
+
+    fn retry_all(&mut self) {
+        if self.is_busy() && !self.failures.is_empty() {
+            self.again = Some(Vec::new());
+        }
+        let (some, none): (Vec<_>, Vec<_>) =
+            mem::take(&mut self.troubles).into_iter().partition(|trouble| trouble.old.is_some());
+        self.troubles = none;
+        for old in some.into_iter().filter_map(|trouble| trouble.old) {
+            self.enqueue(old.into());
+        }
+        // What cannot be tried again was already seen.
+        self.troubles.clear();
+    }
+
+    fn forget(&mut self) {
+        let Some(id) = self.asking_to_forget.take() else { return };
+        let Some(place) = self.pending.iter().position(|pending| pending.old.id == id) else {
+            return;
+        };
+        if let Some(Err(error)) = self.store.as_ref().map(|store| store.forget(id)) {
+            let failures = vec![Failure {
+                path: self.pending[place].route.from.clone(),
+                why: words::trouble::system(&error),
+                relative: None,
+            }];
+            self.troubles.push(Trouble { old: None, failures, more: 0 });
+            self.is_open = true;
+            return;
+        }
+        self.pending.remove(place);
+        if self.done.as_ref().is_some_and(|done| done.id == Some(id)) {
+            self.done = None;
+        }
+    }
+
+    /// Finds out which of the pending ones can go on now.
+    pub fn look_for_drives(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let places: Vec<(u64, Place, Place)> = self
+            .pending
+            .iter()
+            .map(|Pending { old, .. }| {
+                (old.id, old.order.source.clone(), old.order.destination.clone())
+            })
+            .collect();
+        let (tell, hear) = channel();
+        // If nobody listens anymore, it ends.
+        thread::spawn(move || {
+            for (id, from, to) in places {
+                if tell.send((id, from.find().is_some() && to.find().is_some())).is_err() {
+                    return;
+                }
+            }
+        });
+        self.drives = Some(hear);
+    }
+
+    fn hear_of_drives(&mut self) {
+        while let Some(drives) = &self.drives {
+            match drives.try_recv() {
+                Ok((id, is_here)) => {
+                    if let Some(it) = self.pending.iter_mut().find(|it| it.old.id == id) {
+                        it.is_here = Some(is_here);
+                    }
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.drives = None,
+            }
+        }
+    }
+
     /// Every problem, to paste somewhere else.
     fn list(&self) -> String {
+        let troubles = self.troubles();
         let mut text = String::new();
-        for trouble in &self.troubles {
-            for (path, why) in &trouble.lines {
-                text += &format!("{path}\t{why}\r\n");
-            }
-            if trouble.more > 0 {
-                text += &format!("{}\r\n", words::and_more(trouble.more));
-            }
+        for (Failure { path, why, .. }, _) in &troubles.list {
+            text += &format!("{path}\t{why}\r\n");
+        }
+        let more = troubles.all - troubles.list.len() as u64;
+        if more > 0 {
+            text += &format!("{}\r\n", words::and_more(more));
         }
         text
     }
 }
 
+/// Whether it is worth showing how far it is, and not only its name.
+pub fn is_watched(file: &fiu_core::copy::Active) -> bool {
+    file.size >= BIG && file.doing != fiu_core::copy::Doing::Waiting
+}
+
+fn carried(job: &Job) -> &[Failure] {
+    match job {
+        Job::Resume(again) => &again.carried,
+        Job::New(_) => &[],
+    }
+}
+
+/// Whether trying those also tries this one. An empty list means everything.
+fn is_among(failure: &Failure, among: &[PathBuf]) -> bool {
+    among.is_empty()
+        || failure.relative.as_ref().is_some_and(|it| among.iter().any(|path| it.starts_with(path)))
+}
+
+fn try_again(old: Unfinished, among: Vec<PathBuf>, failures: Vec<Failure>, more: u64) -> Job {
+    if among.is_empty() {
+        return old.into();
+    }
+    // What is not about one file will be told again if it is still there.
+    let carried = failures
+        .into_iter()
+        .filter(|failure| failure.relative.is_some() && !is_among(failure, &among))
+        .collect();
+    Job::Resume(Box::new(Again { old, among: Some(among), carried, more }))
+}
+
 /// Done without having to copy it now.
 pub fn settled(now: &Snapshot) -> u64 {
-    now.confirmed_bytes + now.left_bytes
+    now.confirmed_bytes + now.left_bytes + now.kept_bytes
 }
 
 /// The work that is done, and all there is to do. Copying a file is half of the work if it is also
@@ -398,32 +738,27 @@ pub fn parts(now: &Snapshot, verifies: bool) -> (f32, f32) {
     let part =
         |bytes: u64| ((bytes + settled(now)) as f64 / now.found_bytes as f64).min(1.0) as f32;
     let finished = if verifies { now.compared_bytes } else { now.published_bytes };
-    (part(now.copied_bytes), part(finished))
+    // A file that arrives counts whole, even if part of it was already there.
+    (part(now.copied_bytes), part(finished.min(now.copied_bytes)))
 }
 
 fn untold(summary: &Summary) -> u64 {
     (summary.conflicts + summary.errors).saturating_sub(summary.problems.len() as u64)
 }
 
-fn lines(end: &End, route: &Route) -> Vec<(String, String)> {
+fn lines(end: &End, route: &Route) -> Vec<Failure> {
     let mut lines = Vec::new();
     if let Some(summary) = &end.summary {
         if let Some((path, reason)) = &summary.rejected {
-            lines.push((shown(path), words::trouble::rejection(*reason).into()));
+            let why = words::trouble::rejection(*reason).into();
+            lines.push(Failure { path: path.display().to_string(), why, relative: None });
         }
-        lines.extend(
-            summary
-                .problems
-                .iter()
-                .map(|Problem { path, trouble }| (shown(path), words::trouble::why(trouble))),
-        );
+        lines.extend(summary.problems.iter().map(|problem| Failure::from(&**problem)));
     }
-    lines.extend(end.trouble.iter().map(|why| (route.from.clone(), why.clone())));
+    let whole =
+        |why: &String| Failure { path: route.from.clone(), why: why.clone(), relative: None };
+    lines.extend(end.trouble.iter().map(whole));
     lines
-}
-
-fn shown(path: &Path) -> String {
-    path.display().to_string()
 }
 
 /// What to copy, for some things that are dropped on a folder. Those that come from the same folder
@@ -491,7 +826,7 @@ mod tests {
             for name in ["photos/1.jpg", "photos/2.jpg", "photos/trip/3.jpg", "loose.txt"] {
                 fs::write(folder.join(name), name.repeat(1000)).unwrap();
             }
-            let app = App::new(Some(Self::store(&folder)), true);
+            let app = App::new(Some(Self::store(&folder)), true, Looks::default());
             Self { folder, app }
         }
 
@@ -580,7 +915,7 @@ mod tests {
             scene.press(button);
             // The one inside `trip` arrives the first time, and from then on it exists too.
             scene.until(|app| !app.is_busy());
-            assert!(scene.app.troubles.is_empty(), "{button:?}");
+            assert_eq!(scene.app.troubles().all, 0, "{button:?}");
             match button {
                 Button::Skip => {
                     assert_ended(&scene.app, Ending::Skipped(2));
@@ -598,7 +933,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_it_for_later_offers_it_the_next_time() {
+    fn closing_while_it_copies_leaves_everything_pending() {
         let mut scene = Scene::new();
         fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
         // The question holds it still.
@@ -606,27 +941,70 @@ mod tests {
         scene.drop_on_backup(&["photos/1.jpg"]);
         scene.until(is_asking);
         assert_eq!(scene.press(Button::Close), []);
-        assert!(matches!(scene.app.panel(), Panel::Stop), "it does not close without asking");
+        assert_eq!(scene.app.asking(), Asking::Close, "it does not close without asking");
         assert_eq!(scene.press(Button::KeepCopying), []);
-        assert!(is_asking(&scene.app));
+        assert_eq!(scene.app.asking(), Asking::Nothing);
         scene.press(Button::Close);
-        scene.press(Button::ForLater);
+        scene.press(Button::Postpone);
         let effects = scene.until(|app| !app.is_busy());
         assert_eq!(effects, [Effect::Exit]);
 
-        scene.app = App::new(Some(Scene::store(&scene.folder)), true);
-        for left in [1, 0] {
-            assert!(matches!(scene.app.panel(), Panel::Offer(_)));
-            scene.press(Button::PickUp);
-            scene.until(|app| !app.is_busy() || is_asking(app));
-            if is_asking(&scene.app) {
-                scene.press(Button::Replace);
-                scene.until(|app| !app.is_busy());
-            }
-            assert_eq!(scene.app.offers.len(), left);
-        }
+        scene.app = App::new(Some(Scene::store(&scene.folder)), true, Looks::default());
+        assert_eq!(scene.app.pending.len(), 2);
+        scene.until(|app| !app.is_looking());
+        assert!(scene.app.pending.iter().all(|pending| pending.is_here == Some(true)));
+        scene.press(Button::PickUpAll);
+        scene.until(is_asking);
+        scene.press(Button::Replace);
+        scene.until(|app| !app.is_busy());
+        assert!(scene.app.pending.is_empty());
         assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
         assert!(scene.folder.join("backup/1.jpg").exists());
+        assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn asking_again_for_a_pending_copy_goes_on_with_it() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        for _ in 0..2 {
+            scene.drop_on_backup(&["loose.txt"]);
+            scene.until(is_asking);
+            scene.press(Button::Postpone);
+            scene.until(|app| !app.is_busy());
+            assert_ended(&scene.app, Ending::Postponed);
+            assert_eq!(scene.app.pending.len(), 1);
+        }
+    }
+
+    #[test]
+    fn postponing_lets_the_next_one_begin_and_can_be_resumed() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        scene.drop_on_backup(&["loose.txt"]);
+        scene.drop_on_backup(&["photos"]);
+        scene.until(is_asking);
+        scene.press(Button::Postpone);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+        assert_eq!(scene.reads("photos/1.jpg"), "photos/1.jpg".repeat(1000));
+        assert_eq!(scene.app.pending.len(), 1);
+        assert!(scene.app.pending[0].old.reached.is_some());
+
+        scene.press(Button::PickUp(0));
+        scene.until(is_asking);
+        scene.press(Button::Postpone);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Postponed);
+        // It asks before forgetting it, and then there is nothing to show.
+        scene.press(Button::Forget(0));
+        assert_eq!(scene.app.asking(), Asking::Forget);
+        scene.press(Button::KeepPending);
+        assert_eq!(scene.app.pending.len(), 1);
+        scene.press(Button::Forget(0));
+        scene.press(Button::ForgetForGood);
+        assert!(scene.app.pending.is_empty() && scene.app.done.is_none());
+        assert_eq!(scene.reads("loose.txt"), "mine");
         assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
     }
 
@@ -642,11 +1020,11 @@ mod tests {
             Job::New(jobs.pop().unwrap()).keep(&store).unwrap();
         };
         save(!verify);
-        scene.app = App::new(Some(store.clone()), !verify);
-        assert!(matches!(scene.app.panel(), Panel::Offer(_)));
+        scene.app = App::new(Some(store.clone()), !verify, Looks::default());
+        assert_eq!(scene.app.pending.len(), 1);
         // The same copy was requested again while the offer was on screen.
         save(verify);
-        scene.press(Button::PickUp);
+        scene.press(Button::PickUp(0));
         scene.until(|app| !app.is_busy());
         let last = &scene.app.done.as_ref().unwrap().last;
         assert!(last.published_bytes > 0);
@@ -687,14 +1065,59 @@ mod tests {
         scene.drop_on_backup(&["photos"]);
         scene.until(|app| !app.is_busy());
         assert_ended(&scene.app, Ending::WithTrouble);
-        assert!(matches!(scene.app.panel(), Panel::Troubles) && scene.app.can_retry());
+        assert!(matches!(scene.app.panel(), Panel::Detail));
+        assert_eq!(scene.app.troubles().retry_all, Retry::Now);
         let [Effect::CopyText(list)] = &scene.press(Button::CopyList)[..] else { panic!() };
         assert!(list.contains("1.jpg\t"), "{list}");
         drop(busy);
-        scene.press(Button::Retry);
+        scene.press(Button::RetryAll);
         scene.until(|app| !app.is_busy());
         assert_ended(&scene.app, Ending::Whole);
-        assert!(scene.app.troubles.is_empty());
+        assert_eq!(scene.app.troubles().all, 0);
+    }
+
+    #[test]
+    fn one_file_can_be_tried_again_without_forgetting_the_others() {
+        let mut scene = Scene::new();
+        let hold = |name| fs::File::options().append(true).open(scene.folder.join(name)).unwrap();
+        let (first, second) = (hold("photos/1.jpg"), hold("photos/2.jpg"));
+        scene.drop_on_backup(&["photos"]);
+        scene.until(|app| !app.is_busy());
+        let find = |app: &App, name: &str| {
+            app.troubles().list.iter().position(|(it, _)| it.path.ends_with(name)).unwrap()
+        };
+        drop(first);
+        let index = find(&scene.app, "1.jpg");
+        scene.press(Button::Retry(index));
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::WithTrouble);
+        assert_eq!(scene.app.troubles().all, 1, "the other one is still there");
+        assert_eq!(scene.reads("photos/1.jpg"), "photos/1.jpg".repeat(1000));
+        drop(second);
+        let index = find(&scene.app, "2.jpg");
+        scene.press(Button::Retry(index));
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+        assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_fails_while_it_copies_is_tried_again_at_the_end() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        let file = scene.folder.join("photos/1.jpg");
+        let busy = fs::File::options().append(true).open(file).unwrap();
+        // The question holds it still.
+        scene.drop_on_backup(&["photos", "loose.txt"]);
+        scene.until(|app| is_asking(app) && app.troubles().all == 1);
+        drop(busy);
+        assert_eq!(scene.app.troubles().list[0].1, Retry::Now);
+        scene.press(Button::Retry(0));
+        assert_eq!(scene.app.troubles().list[0].1, Retry::AtTheEnd);
+        scene.press(Button::Skip);
+        scene.until(|app| !app.is_busy());
+        assert_eq!(scene.app.troubles().all, 0);
+        assert_eq!(scene.reads("photos/1.jpg"), "photos/1.jpg".repeat(1000));
     }
 
     #[test]
@@ -705,8 +1128,11 @@ mod tests {
         scene.app.copy(sources, &folder);
         scene.until(|app| !app.is_busy());
         assert_ended(&scene.app, Ending::WithTrouble);
-        assert!(!scene.app.can_retry());
-        assert_eq!(scene.press(Button::Fine), []);
+        assert_eq!(scene.app.troubles().retry_all, Retry::No);
+        // Beginning something else is enough to put it away.
+        scene.drop_on_backup(&["photos"]);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
         assert!(matches!(scene.app.panel(), Panel::Nothing));
     }
 

@@ -106,7 +106,7 @@ fn bad_paths_have_their_own_code() {
 
 /// Ctrl+C cannot be sent to a single process, but Ctrl+Break goes through the same handler.
 #[test]
-fn control_break_cancels_and_cleans_up() {
+fn control_break_leaves_the_rest_for_later() {
     let folder = Folder::new();
     let (from, to) = (folder.join("from"), folder.join("to"));
     let state = folder.join("state");
@@ -131,7 +131,7 @@ fn control_break_cancels_and_cleans_up() {
     println!("it took {:?} to stop", start.elapsed());
     assert_code(&out, 130);
     assert!(!to.exists());
-    assert!(temporaries(folder.path()).is_empty());
+    assert_eq!(temporaries(folder.path()).len(), 1);
 
     // Something shorter to pick up.
     File::options().write(true).open(&from).unwrap().set_len(5000).unwrap();
@@ -147,6 +147,7 @@ fn control_break_cancels_and_cleans_up() {
     assert_code(&out, 0);
     assert!(String::from_utf8_lossy(&out.stdout).contains("Copied 1 file,"), "{out:?}");
     assert_eq!(fs::read(&to).unwrap(), [0; 5000]);
+    assert!(temporaries(folder.path()).is_empty());
     let out = fiu(&["resume"]);
     assert_code(&out, 0);
     assert!(String::from_utf8_lossy(&out.stdout).contains("no unfinished"), "{out:?}");
