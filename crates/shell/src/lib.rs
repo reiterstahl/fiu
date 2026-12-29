@@ -1,8 +1,8 @@
 //! What the Explorer asks when somebody drops or pastes files in a folder.
 //!
 //! It lives inside the Explorer, so it does as little as possible: it adds "Copy with Fiu" and,
-//! between drives, "Move with Fiu" to the
-//! menu that Windows prepares and, if the person wants, makes it the default. Fiu itself runs apart.
+//! between drives, "Move with Fiu" to the menu that Windows prepares and, if the person wants, makes
+//! it the default. Fiu itself runs apart.
 //! Whenever something is not as expected it leaves the menu as it was, and Windows copies as usual.
 #![cfg(windows)]
 
@@ -17,8 +17,13 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::IClassFactory;
 use windows::core::{BOOL, GUID, HRESULT, Interface};
 
-/// The same as in installer/fiu.nsi and in crates/window/src/system.rs.
-const CLASS: GUID = GUID::from_u128(0x6f1b9d52_3c0e_4d7a_9a5e_f10c0b1e2d47);
+/// Whoever the installer says that we are. The Explorer never lets go of a library, so every version
+/// has another name and another number: the last eight digits, which installer/fiu.nsi chooses.
+const CLASS: GUID = GUID::from_u128(0x6f1b_9d52_3c0e_4d7a_9a5e_f10c_0000_0000);
+
+fn is_ours(class: &GUID) -> bool {
+    class.to_u128() >> 32 == CLASS.to_u128() >> 32
+}
 
 /// A panic must never reach the Explorer: it would close every window that the person has open.
 fn guarded<T>(work: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
@@ -40,7 +45,7 @@ unsafe extern "system" fn DllGetClassObject(
         // SAFETY: they are not null, and Windows says that they are valid.
         unsafe {
             *object = std::ptr::null_mut();
-            if *class != CLASS {
+            if !is_ours(&*class) {
                 return Err(CLASS_E_CLASSNOTAVAILABLE.into());
             }
             let factory: IClassFactory = Factory.into();
