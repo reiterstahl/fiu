@@ -30,6 +30,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Fiu"
 !define PATHS "Software\Microsoft\Windows\CurrentVersion\App Paths\fiuw.exe"
 
+; The library that the Explorer loads. The same number as in crates/shell/src/lib.rs.
+!define CLASS "{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}"
+!define CLASSES "Software\Classes"
+
 !define MUI_ICON "..\arte\fiu.ico"
 !define MUI_UNICON "..\arte\fiu.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "..\arte\instalador.bmp"
@@ -42,9 +46,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\fiuw.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "$(OPEN)"
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
+; It is not a readme: it is the only other box that this page can have.
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(EXPLORER)"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION UseInExplorer
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+; For the next page only.
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowFinish
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE LeaveFinish
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -65,8 +76,9 @@ ${PHRASE} TITLE "Install Fiu" "Instalar Fiu"
 ${PHRASE} WELCOME "A file copier that cares about your files arriving whole.$\r$\n$\r$\nIt installs for your user only, without administrator permissions." \
   "Un copiador al que le importa que tus archivos lleguen enteros.$\r$\n$\r$\nSe instala solo para tu usuario, sin permisos de administrador."
 ${PHRASE} READY "Fiu is ready" "Fiu está listo"
-${PHRASE} FINISH "Drag files or folders onto its window and choose where the copy goes.$\r$\n$\r$\nYou can also right-click them, Send to, Fiu." \
-  "Arrastrá archivos o carpetas a su ventana y elegí dónde dejar la copia.$\r$\n$\r$\nTambién podés hacer clic derecho sobre ellos, Enviar a, Fiu."
+${PHRASE} FINISH "Copy and paste as always, or drag files onto its window and choose where the copy goes." \
+  "Copiá y pegá como siempre, o arrastrá archivos a su ventana y elegí dónde dejar la copia."
+${PHRASE} EXPLORER "Use Fiu for the copies of Explorer" "Usar Fiu al copiar en el Explorador"
 ${PHRASE} OPEN "Open Fiu" "Abrir Fiu"
 ${PHRASE} STILL_OPEN "Fiu is copying, or it is still open. Close it to continue." "Fiu está copiando o sigue abierto. Cerralo para continuar."
 ${PHRASE} NEEDS "Fiu needs 64-bit Windows 10 or later." "Fiu necesita Windows 10 o posterior, de 64 bits."
@@ -95,12 +107,45 @@ ${PHRASE} NEEDS "Fiu needs 64-bit Windows 10 or later." "Fiu necesita Windows 10
   Sleep 200
 !macroend
 
+; The Explorer may have the library loaded. Then it cannot be deleted, but it can be moved away, and
+; the Explorer goes on with the old one until it ends.
+!macro PUT_LIBRARY_AWAY
+  Delete "$INSTDIR\fiu_shell.dll"
+  ${If} ${FileExists} "$INSTDIR\fiu_shell.dll"
+    GetTempFileName $0
+    Delete "$0"
+    ClearErrors
+    Rename "$INSTDIR\fiu_shell.dll" "$0"
+    ${If} ${Errors}
+      ; The folder for temporary files is in another drive.
+      System::Call 'kernel32::GetTickCount() i.r0'
+      Rename "$INSTDIR\fiu_shell.dll" "$INSTDIR\fiu_shell.$0.old"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; So that the Explorer notices without starting again.
+!macro TELL_EXPLORER
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
 Section "Fiu"
+  ; This installer is a 32-bit program, and Windows would keep the library where only those look.
+  SetRegView 64
   !insertmacro CLOSE_FIU
   SetOutPath "$INSTDIR"
   File "${FROM}\fiuw.exe"
   File "${FROM}\fiu.exe"
   File "..\LICENSE"
+  Delete "$INSTDIR\fiu_shell.*.old"
+  !insertmacro PUT_LIBRARY_AWAY
+  File "${FROM}\fiu_shell.dll"
+  WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}" "" "Fiu"
+  WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "" "$INSTDIR\fiu_shell.dll"
+  WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "ThreadingModel" "Apartment"
+  WriteRegStr HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
+  WriteRegStr HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
+  !insertmacro TELL_EXPLORER
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
   CreateShortcut "$SMPROGRAMS\Fiu.lnk" "$INSTDIR\fiuw.exe"
   CreateShortcut "$SENDTO\Fiu.lnk" "$INSTDIR\fiuw.exe"
@@ -119,6 +164,28 @@ Section "Fiu"
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" $0
 SectionEnd
 
+; Nobody becomes the copier of the Explorer without asking: a silent installation leaves it as it was.
+Function UseInExplorer
+  WriteRegDWORD HKCU "Software\Fiu" "Explorer" 1
+FunctionEnd
+
+; Whoever said no before does not have to say it again.
+Function ShowFinish
+  ClearErrors
+  ReadRegDWORD $0 HKCU "Software\Fiu" "Explorer"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 = 0
+    ${NSD_Uncheck} $mui.FinishPage.ShowReadme
+  ${EndIf}
+FunctionEnd
+
+Function LeaveFinish
+  ${NSD_GetState} $mui.FinishPage.ShowReadme $0
+  ${If} $0 <> ${BST_CHECKED}
+    WriteRegDWORD HKCU "Software\Fiu" "Explorer" 0
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
   ${IfNot} ${RunningX64}
   ${OrIfNot} ${AtLeastWin10}
@@ -129,7 +196,12 @@ FunctionEnd
 
 ; What is left of unfinished copies stays: they are the person's, and another version can go on.
 Section "Uninstall"
+  SetRegView 64
   !insertmacro CLOSE_FIU
+  DeleteRegKey HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu"
+  DeleteRegKey HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu"
+  DeleteRegKey HKCU "${CLASSES}\CLSID\${CLASS}"
+  !insertmacro TELL_EXPLORER
   DeleteRegKey HKCU "Software\Fiu"
   DeleteRegKey HKCU "${PATHS}"
   DeleteRegKey HKCU "${UNINSTALL}"
@@ -139,6 +211,8 @@ Section "Uninstall"
   Delete "$INSTDIR\fiuw.exe"
   Delete "$INSTDIR\fiu.exe"
   Delete "$INSTDIR\LICENSE"
+  !insertmacro PUT_LIBRARY_AWAY
+  Delete "$INSTDIR\fiu_shell.*.old"
   Delete "$INSTDIR\Desinstalar.exe"
   RMDir "$INSTDIR"
 SectionEnd

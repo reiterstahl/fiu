@@ -142,6 +142,11 @@ impl App {
         self.running.is_some()
     }
 
+    /// Whether it is on its way out, and takes nothing else.
+    pub fn is_closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
     /// Whether something is moving on the screen.
     pub fn is_moving(&self) -> bool {
         self.sight.as_ref().is_some_and(|sight| sight.phase == Phase::Copying && !sight.paused)

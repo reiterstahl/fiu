@@ -5,17 +5,18 @@ use crate::canvas::Canvas;
 use crate::pace::Speed;
 use crate::paint::{DARK, LIGHT, Motion, Scene, Theme, Touch, paint};
 use crate::view::{Align, Font, Tone, View, WIDTH, view};
+use crate::visit::{Step, Visit};
 use crate::{system, words};
 use fiu_core::operation::Store;
 use std::cell::RefCell;
 use std::ffi::{OsString, c_void};
 use std::mem;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
-    SIZE, WPARAM,
+    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
+    POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -50,14 +51,19 @@ const TICK: usize = 1;
 const LIVELY: u32 = 16;
 /// While it is only waiting, or nobody sees it.
 const SLOW: u32 = 200;
+/// While it may end before anybody has to see it.
+const QUICK: u32 = 30;
 /// Something arrived from another window of Fiu.
 const INBOX: u32 = WM_APP;
 /// To recognise what other copies of this program send.
 const FILES: usize = 0x0046_4955;
+/// The same, on behalf of the Explorer.
+const VISIT: usize = FILES + 1;
 
 const MENU_FILES: usize = 1;
 const MENU_FOLDER: usize = 2;
 const MENU_VERIFY: usize = 3;
+const MENU_EXPLORER: usize = 4;
 
 struct Window {
     handle: HWND,
@@ -77,12 +83,18 @@ struct Window {
     pace: Option<u32>,
     blocking_shutdown: bool,
     inbox: Vec<Request>,
+    /// While it is here only because the Explorer called it.
+    visit: Option<Visit>,
+    /// It is being destroyed.
+    gone: bool,
 }
 
 /// What comes from the command line, from here or from another window.
 struct Request {
     files: Vec<PathBuf>,
     to: Option<PathBuf>,
+    /// Whether it comes from the Explorer, and not from somebody who opened Fiu.
+    visit: bool,
 }
 
 thread_local! {
@@ -312,12 +324,28 @@ impl Window {
         effects
     }
 
+    /// What to do with a window that nobody opened.
+    fn visit(&mut self) -> Step {
+        let Some(visit) = &mut self.visit else { return Step::Stay };
+        if !self.inbox.is_empty() {
+            return Step::Stay;
+        }
+        visit.step(&self.app, self.followed, Instant::now())
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.visit.as_ref().is_some_and(Visit::is_hidden)
+    }
+
     /// The timer it needs now.
     fn wanted_pace(&self) -> Option<u32> {
         // SAFETY: the window is ours.
         let minimized = unsafe { IsIconic(self.handle) }.as_bool();
         let moving = self.motion.is_moving(&self.view) || self.app.is_moving() && !self.motion.calm;
-        match (self.app.is_busy(), moving && !minimized) {
+        if self.is_hidden() {
+            return Some(QUICK);
+        }
+        match (self.app.is_busy() || self.visit.is_some(), moving && !minimized) {
             (_, true) => Some(LIVELY),
             (true, false) => Some(SLOW),
             (false, false) => None,
@@ -436,7 +464,7 @@ fn perform(handle: HWND, effect: Effect) {
     match effect {
         Effect::Choose { folder } => {
             let files = system::choose(handle, folder);
-            receive(handle, Request { files, to: None });
+            receive(handle, Request { files, to: None, visit: false });
         }
         Effect::AskDestination(files) => {
             if let Some(folder) = system::choose_destination(handle) {
@@ -451,7 +479,7 @@ fn perform(handle: HWND, effect: Effect) {
         Effect::CopyText(text) => system::copy_text(handle, &text),
         // SAFETY: the window is ours, and the structure says its size.
         Effect::CallAttention => unsafe {
-            if GetForegroundWindow() != handle {
+            if GetForegroundWindow() != handle && IsWindowVisible(handle).as_bool() {
                 _ = FlashWindowEx(&FLASHWINFO {
                     cbSize: size_of::<FLASHWINFO>() as u32,
                     hwnd: handle,
@@ -461,13 +489,25 @@ fn perform(handle: HWND, effect: Effect) {
                 });
             }
         },
-        // SAFETY: the window is ours.
-        Effect::Exit => unsafe { _ = DestroyWindow(handle) },
+        Effect::Exit => {
+            // Something that has just arrived is not left without an answer.
+            let leave = |window: &mut Window| {
+                window.gone = window.inbox.is_empty();
+                window.gone
+            };
+            if with(leave) == Some(true) {
+                // SAFETY: the window is ours.
+                unsafe { _ = DestroyWindow(handle) };
+            }
+        }
     }
 }
 
 fn receive(handle: HWND, request: Request) {
-    let Request { files, to } = request;
+    let Request { files, to, visit } = request;
+    if !visit {
+        stay(handle);
+    }
     match to {
         _ if files.is_empty() => {}
         Some(folder) => {
@@ -478,8 +518,21 @@ fn receive(handle: HWND, request: Request) {
     }
 }
 
+/// Somebody wants the window: it is no longer here only because of the Explorer.
+fn stay(handle: HWND) {
+    if with(|window| window.visit.take().is_some_and(|visit| visit.is_hidden())) == Some(true) {
+        // SAFETY: the window is ours.
+        unsafe {
+            _ = ShowWindow(handle, SW_SHOWNORMAL);
+            _ = SetForegroundWindow(handle);
+        }
+    }
+}
+
 fn menu(handle: HWND) {
+    stay(handle);
     let Some((verify, scale)) = with(|window| (window.app.verify, window.scale)) else { return };
+    let explorer = system::copies_for_explorer();
     let mut corner = POINT { x: (440.0 * scale) as i32, y: (32.0 * scale) as i32 };
     // SAFETY: the menu is ours, lives through the calls and is destroyed here.
     let chosen = unsafe {
@@ -492,6 +545,10 @@ fn menu(handle: HWND) {
         add(MF_SEPARATOR, 0, "");
         let mark = if verify { MF_CHECKED } else { MF_UNCHECKED };
         add(MF_STRING | mark, MENU_VERIFY, words::verify_menu());
+        if let Some(yes) = explorer {
+            let mark = if yes { MF_CHECKED } else { MF_UNCHECKED };
+            add(MF_STRING | mark, MENU_EXPLORER, words::explorer_menu());
+        }
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | MF_GRAYED, 0, &words::about());
         let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, corner.x, corner.y, None, handle, None);
@@ -505,6 +562,7 @@ fn menu(handle: HWND) {
             system::save_verifies(!verify);
             with(|window| window.app.verify = !verify);
         }
+        MENU_EXPLORER => system::save_copies_for_explorer(explorer == Some(false)),
         _ => {}
     }
 }
@@ -547,6 +605,15 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         WM_TIMER => {
             let effects = with(Window::tick)?;
             update(handle, effects);
+            match with(Window::visit).unwrap_or(Step::Stay) {
+                Step::Stay => {}
+                // SAFETY: the window is ours.
+                Step::Show => unsafe {
+                    _ = ShowWindow(handle, SW_SHOWNORMAL);
+                    _ = SetForegroundWindow(handle);
+                },
+                Step::Leave => perform(handle, Effect::Exit),
+            }
             nothing
         }
         WM_MOUSEMOVE => {
@@ -603,7 +670,10 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             let key = VIRTUAL_KEY(wparam.0 as u16);
             // SAFETY: it only asks about the keyboard.
             if key == VK_V && unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 {
-                receive(handle, Request { files: system::copied_files(handle), to: None });
+                receive(
+                    handle,
+                    Request { files: system::copied_files(handle), to: None, visit: false },
+                );
                 return nothing;
             }
             let effects = with(|window| window.key(key))?;
@@ -611,7 +681,10 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             nothing
         }
         WM_PASTE => {
-            receive(handle, Request { files: system::copied_files(handle), to: None });
+            receive(
+                handle,
+                Request { files: system::copied_files(handle), to: None, visit: false },
+            );
             nothing
         }
         WM_DROPFILES => {
@@ -622,22 +695,22 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
                 DragFinish(drop);
                 _ = SetForegroundWindow(handle);
             }
-            post(handle, Request { files, to: None });
+            post(handle, Request { files, to: None, visit: false });
             nothing
         }
         WM_COPYDATA => {
             // SAFETY: with this message Windows passes this structure, and it lives until we answer.
             let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
-            if data.dwData != FILES || data.lpData.is_null() {
+            // On its way out it takes nothing: whoever sends it tries again, and opens another.
+            let takes = with(|window| !window.gone && !window.app.is_closing()) == Some(true);
+            if !takes || !matches!(data.dwData, FILES | VISIT) || data.lpData.is_null() {
                 return None;
             }
             // SAFETY: Windows copied that many bytes for us. They may not be aligned.
             let bytes = unsafe {
                 std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize)
             };
-            let text: Vec<u16> =
-                bytes.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
-            post(handle, unpack(&text));
+            post(handle, unpack(&units(bytes), data.dwData == VISIT));
             Some(LRESULT(1))
         }
         INBOX => {
@@ -751,18 +824,36 @@ fn is_calm() -> bool {
     !animates.as_bool()
 }
 
-/// `fiuw [files…] [--to folder]`
-fn from_arguments() -> Request {
-    let mut request = Request { files: Vec::new(), to: None };
+/// `fiuw [files…] [--to folder]`, or `fiuw --list file` from the Explorer. `None` if there was a list
+/// and it could not be read.
+fn from_arguments() -> Option<Request> {
+    let mut request = Request { files: Vec::new(), to: None, visit: false };
     let mut arguments = std::env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         if argument == "--to" {
             request.to = arguments.next().and_then(|folder| std::path::absolute(folder).ok());
+        } else if argument == "--list" {
+            return read_list(Path::new(&arguments.next()?));
         } else {
             request.files.extend(std::path::absolute(argument).ok());
         }
     }
-    request
+    Some(request)
+}
+
+/// What the library of the Explorer wrote. Nobody else needs it, so it is deleted.
+fn read_list(list: &Path) -> Option<Request> {
+    let bytes = std::fs::read(list).ok()?;
+    let request = unpack(&units(&bytes), true);
+    let is_ours = |name: &str| name.starts_with("request-") && name.ends_with(".txt");
+    if list.file_name().and_then(|name| name.to_str()).is_some_and(is_ours) {
+        let _ = std::fs::remove_file(list);
+    }
+    (request.to.is_some() && !request.files.is_empty()).then_some(request)
+}
+
+fn units(bytes: &[u8]) -> Vec<u16> {
+    bytes.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect()
 }
 
 /// To send it to the window that is already open: the destination, or nothing, and the files.
@@ -776,50 +867,79 @@ fn pack(request: &Request) -> Vec<u16> {
     text
 }
 
-fn unpack(text: &[u16]) -> Request {
+fn unpack(text: &[u16], visit: bool) -> Request {
     let mut parts = text.split(|&c| c == 0).map(|part| PathBuf::from(OsString::from_wide(part)));
     let to = parts.next().filter(|to| !to.as_os_str().is_empty());
-    Request { files: parts.collect(), to }
+    Request { files: parts.collect(), to, visit }
+}
+
+/// Gives it to the window that is open, if it is there and takes it.
+fn hand_over(request: &Request) -> bool {
+    // SAFETY: the texts and the data live through the calls.
+    unsafe {
+        let Ok(other) = FindWindowW(CLASS, None) else { return false };
+        let mut process = 0;
+        GetWindowThreadProcessId(other, Some(&mut process));
+        _ = AllowSetForegroundWindow(process);
+        let text = pack(request);
+        let data = COPYDATASTRUCT {
+            dwData: if request.visit { VISIT } else { FILES },
+            cbData: (text.len() * 2) as u32,
+            lpData: text.as_ptr().cast_mut().cast(),
+        };
+        // Whoever pastes in the Explorer did not ask for the window that they put away.
+        if !request.visit && IsIconic(other).as_bool() {
+            _ = ShowWindow(other, SW_RESTORE);
+        }
+        if IsWindowVisible(other).as_bool() && !IsIconic(other).as_bool() {
+            _ = SetForegroundWindow(other);
+        }
+        let mut answer = 0;
+        let sent = SendMessageTimeoutW(
+            other,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM((&raw const data) as isize),
+            SMTO_ABORTIFHUNG,
+            10_000,
+            Some(&mut answer),
+        );
+        sent.0 != 0 && answer == 1
+    }
 }
 
 /// Everything goes to the same window: two copies at once to the same drive only get in the way.
-fn hand_over(request: &Request) -> bool {
-    // It may be just starting.
-    for _ in 0..40 {
-        // SAFETY: the texts and the data live through the calls.
+/// It says whether this one has to open it.
+fn is_first(request: &Request) -> windows::core::Result<bool> {
+    // The other may be just starting, or about to leave.
+    for _ in 0..200 {
+        // SAFETY: the name lives through the call. If it is new, it lasts as long as the program.
         unsafe {
-            if let Ok(other) = FindWindowW(CLASS, None) {
-                let mut process = 0;
-                GetWindowThreadProcessId(other, Some(&mut process));
-                _ = AllowSetForegroundWindow(process);
-                let text = pack(request);
-                let data = COPYDATASTRUCT {
-                    dwData: FILES,
-                    cbData: (text.len() * 2) as u32,
-                    lpData: text.as_ptr().cast_mut().cast(),
-                };
-                if IsIconic(other).as_bool() {
-                    _ = ShowWindow(other, SW_RESTORE);
-                }
-                _ = SetForegroundWindow(other);
-                let data = LPARAM((&raw const data) as isize);
-                return SendMessageW(other, WM_COPYDATA, None, Some(data)).0 == 1;
+            let only_one = CreateMutexW(None, false, w!("Local\\Fiu"))?;
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return Ok(true);
             }
+            _ = CloseHandle(only_one);
+        }
+        if hand_over(request) {
+            return Ok(false);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    false
+    Ok(true)
 }
 
 pub fn run() -> windows::core::Result<()> {
     words::speak_spanish(system::is_spanish());
-    let request = from_arguments();
+    let Some(request) = from_arguments() else {
+        alert(words::lost_list());
+        return Ok(());
+    };
+    if !is_first(&request)? {
+        return Ok(());
+    }
     // SAFETY: the usual way to create a window. Everything passed lives through each call.
     unsafe {
-        let _only_one = CreateMutexW(None, false, w!("Local\\Fiu"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS && hand_over(&request) {
-            return Ok(());
-        }
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         // The icon of the program.
@@ -876,13 +996,17 @@ pub fn run() -> windows::core::Result<()> {
                 pace: None,
                 blocking_shutdown: false,
                 inbox: Vec::new(),
+                visit: request.visit.then(|| Visit::new(Instant::now())),
+                gone: false,
             });
         });
         dress(handle);
         center(handle, scale);
         update(handle, Vec::new());
         DragAcceptFiles(handle, true);
-        _ = ShowWindow(handle, SW_SHOWNORMAL);
+        if !request.visit {
+            _ = ShowWindow(handle, SW_SHOWNORMAL);
+        }
         if !request.files.is_empty() {
             post(handle, request);
         }
@@ -916,7 +1040,10 @@ fn center(handle: HWND, scale: f32) {
 
 /// Without a window there is nowhere else to say it.
 pub fn complain(error: &windows::core::Error) {
-    let text = HSTRING::from(format!("{}\n{}", words::no_window(), error.message()));
+    alert(&format!("{}\n{}", words::no_window(), error.message()));
+}
+
+fn alert(text: &str) {
     // SAFETY: the texts live through the call.
-    unsafe { MessageBoxW(None, &text, w!("Fiu"), MB_OK | MB_ICONERROR) };
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Fiu"), MB_OK | MB_ICONERROR) };
 }
