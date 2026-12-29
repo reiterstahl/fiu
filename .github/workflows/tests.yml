@@ -35,3 +35,18 @@ jobs:
           FIU_LAB: "1"
         run: cargo test --locked -p fiu-lab --no-fail-fast -- --ignored --nocapture --test-threads=1
       - run: cargo build --release --locked
+      - name: The real program copies, and resumes having nothing to do
+        shell: pwsh
+        run: |
+          $fiu = "target\release\fiu.exe"
+          & $fiu --version
+          & $fiu copy docs "$env:RUNNER_TEMP\docs copy" --jobs 4
+          if ($LASTEXITCODE) { throw "copy returned $LASTEXITCODE" }
+          & $fiu resume
+          if ($LASTEXITCODE) { throw "resume returned $LASTEXITCODE" }
+          (Get-FileHash $fiu).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fiu
+          path: target/release/fiu.exe
+          retention-days: 7
