@@ -98,6 +98,37 @@ fn what_copyfile2_keeps() {
     }
 }
 
+/// What the simpler file systems cannot keep, and how Windows tells about it.
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn what_does_not_fit_in_simple_file_systems() {
+    let source = VirtualDisk::create(FileSystem::Ntfs, 64).expect(WHY);
+    let from = source.root().unwrap();
+    fs::write(from.join("note"), "content").unwrap();
+    fs::write(from.join("note:stream"), "extra").unwrap();
+    let huge = File::create(from.join("huge")).unwrap();
+    // It takes no space, only claims it.
+    assert!(
+        std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(from.join("huge"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    huge.set_len(5 << 30).unwrap();
+    drop(huge);
+    for file_system in [FileSystem::ExFat, FileSystem::Fat32] {
+        let disk = VirtualDisk::create(file_system, 100).expect(WHY);
+        let to = disk.root().unwrap();
+        for name in ["note", "huge"] {
+            let result = copy_new(&from.join(name), &to.join(name), &mut |_| true);
+            println!("{file_system:?}, {name}: {result:?}");
+        }
+        assert_eq!(fs::read_to_string(to.join("note")).unwrap(), "content");
+    }
+}
+
 #[test]
 #[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
 fn whether_identity_survives() {
