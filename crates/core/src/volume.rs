@@ -71,6 +71,16 @@ pub fn root(real: &Path) -> &Path {
     real.ancestors().last().unwrap_or(real)
 }
 
+/// For Windows the root of a shared folder also ends in `\`, and without it, it says that the name is
+/// wrong. When that folder is the whole path, nobody has put it.
+fn wide_root(root: &Path) -> Vec<u16> {
+    let mut root = root.as_os_str().to_owned();
+    if !root.as_encoded_bytes().ends_with(b"\\") {
+        root.push("\\");
+    }
+    wide(&root)
+}
+
 /// The path that a person would recognise: with a letter, and without the prefix for long paths.
 pub fn friendly(real: &Path) -> PathBuf {
     let root = root(real);
@@ -117,7 +127,7 @@ pub fn is_present(root: &Path) -> bool {
 
 /// The serial number, which changes when the drive is formatted, and the label.
 fn information(root: &Path) -> io::Result<(u32, OsString)> {
-    let root = wide(root.as_os_str());
+    let root = wide_root(root);
     let (mut serial, mut label) = (0, [0_u16; 64]);
     let mut before = 0;
     // An empty card reader must give an error, not open a window asking for a card.
@@ -145,7 +155,7 @@ fn information(root: &Path) -> io::Result<(u32, OsString)> {
 /// Whether the drive cannot hold a file of that size however empty it is. Windows only says that
 /// there is no space.
 pub fn is_too_big(root: &Path, size: u64) -> bool {
-    let root = wide(root.as_os_str());
+    let root = wide_root(root);
     let mut name = [0_u16; 32];
     // SAFETY: `root` is null-terminated, the length passed is that of `name`, and every output that
     // is null is optional.
@@ -170,7 +180,7 @@ pub fn is_too_big(root: &Path, size: u64) -> bool {
 pub fn is_nimble(real: &Path) -> bool {
     const FIXED: u32 = 3;
     let root = root(real);
-    let name = wide(root.as_os_str());
+    let name = wide_root(root);
     // SAFETY: `name` is null-terminated.
     if unsafe { GetDriveTypeW(name.as_ptr()) } != FIXED {
         return false;
@@ -202,7 +212,7 @@ pub fn is_nimble(real: &Path) -> bool {
 }
 
 fn capacity(root: &Path) -> io::Result<u64> {
-    let root = wide(root.as_os_str());
+    let root = wide_root(root);
     let mut total = 0;
     // SAFETY: `root` is null-terminated and the null outputs are optional.
     check(unsafe {

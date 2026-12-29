@@ -49,7 +49,7 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, queue other copies and decide what to do with what already exists.
+**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone, queue other copies and decide what to do with what already exists. A double click shows the files: the ones in progress, the latest to arrive and the ones that failed, to try them again. You choose the colors, with a solid black theme for OLED screens.
 
 It can also make the copies of Explorer: you copy and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving, duplicating in the same folder and whatever needs an administrator stay with Windows.
 
@@ -64,7 +64,7 @@ fiu copy D:\Photos E:\Photos --jobs 4
 
 Before giving a copy its final name, Fiu sends it to the drive, reads it back from there and compares it with the original. That takes time, above all with thousands of small files. `--verify none` skips it.
 
-If the copy is cut short, `fiu resume` goes on with it, even if the drive comes back with another letter. The window offers it by itself. A big file that was halfway starts again.
+If the copy is cut short, `fiu resume` goes on with it, even if the drive comes back with another letter. You can also postpone it yourself: Fiu lets the drives go and keeps it as pending. Files of 16 MB or more go on from where they were, and what was already there is compared with the original again.
 
 ## Technology
 

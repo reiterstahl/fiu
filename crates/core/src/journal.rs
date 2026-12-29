@@ -86,6 +86,21 @@ enum Record {
     Skipped(Key),
     /// Somebody chose to keep both, and this is the name of the one that arrives.
     Kept(Key, OsString),
+    /// The temporary with this number is for this file, and it is worth keeping.
+    Halfway(PathBuf, u64),
+    /// How far it was when it stopped.
+    Reached(Reached),
+}
+
+/// How far a copy was when it stopped, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reached {
+    pub done: u64,
+    /// Zero if it had not finished looking.
+    pub total: u64,
+    pub files: u64,
+    /// Seconds since 1970.
+    pub at: u64,
 }
 
 /// What somebody decided about a name that was taken.
@@ -102,6 +117,10 @@ pub struct Journal {
     folders: HashSet<Key>,
     files: HashMap<Key, Done>,
     resolved: HashMap<Key, Resolved>,
+    /// The temporaries that earlier runs left, and that nobody has asked for yet.
+    halfway: Mutex<HashMap<Key, (PathBuf, u64)>>,
+    /// The last time that it stopped.
+    reached: Option<Reached>,
     /// Files published after this moment are in doubt.
     doubt_from: u64,
     resumed: bool,
@@ -142,6 +161,8 @@ impl Journal {
             folders: HashSet::new(),
             files: HashMap::new(),
             resolved: HashMap::new(),
+            halfway: Mutex::default(),
+            reached: None,
             doubt_from: doubt_from.unwrap_or(u64::MAX),
             resumed: false,
             temporaries: AtomicU64::new(0),
@@ -160,7 +181,8 @@ impl Journal {
         let mut reader = BufReader::new(&mut file);
         let (mut order, mut end) = read_order(&mut reader)?;
         let (mut folders, mut files) = (HashSet::new(), HashMap::new());
-        let mut resolved = HashMap::new();
+        let (mut resolved, mut halfway) = (HashMap::new(), HashMap::new());
+        let mut reached = None;
         let (mut last, mut settled) = (0, true);
         while let Some((record, bytes)) = read(&mut reader)? {
             match record {
@@ -170,11 +192,18 @@ impl Journal {
                 Record::File(key, done) => {
                     last = last.max(done.at);
                     settled = false;
+                    halfway.remove(&key);
                     files.insert(key, done);
                 }
                 Record::Settled => settled = true,
                 Record::Skipped(key) => drop(resolved.insert(key, Resolved::Skipped)),
                 Record::Kept(key, name) => drop(resolved.insert(key, Resolved::Kept(name))),
+                Record::Halfway(relative, number) => {
+                    // If it had already arrived, somebody deleted it since then.
+                    files.remove(&key(&relative));
+                    halfway.insert(key(&relative), (relative, number));
+                }
+                Record::Reached(how_far) => reached = Some(how_far),
             }
             end += bytes;
         }
@@ -186,6 +215,8 @@ impl Journal {
             folders,
             files,
             resolved,
+            halfway: Mutex::new(halfway),
+            reached,
             resumed: true,
             ..Self::new(id, order, file, doubt_from)
         })
@@ -221,6 +252,44 @@ impl Journal {
         self.temporaries.fetch_add(1, Ordering::Relaxed)
     }
 
+    pub(crate) fn reached(&self) -> Option<Reached> {
+        self.reached
+    }
+
+    /// From now on this temporary is not garbage. It goes to the drive at once: if the power went out
+    /// in a big file, nobody would know what that temporary was.
+    pub(crate) fn began(&self, relative: &Path, number: u64) {
+        self.append(&Record::Halfway(relative.to_owned(), number));
+        let mut writer = self.lock();
+        if writer.error.is_none() {
+            writer.error = writer.file.sync_all().err();
+            writer.flushed = Instant::now();
+        }
+    }
+
+    /// The temporary that an earlier run left of a file. It is only told once.
+    pub(crate) fn take_halfway(&self, relative: &Path) -> Option<u64> {
+        Some(self.halfways().remove(&key(relative))?.1)
+    }
+
+    /// Whether there may still be a use for a temporary, given its name.
+    pub(crate) fn may_need(&self, name: &OsStr) -> bool {
+        self.halfways().values().any(|&(_, number)| *name == *self.temporary(number))
+    }
+
+    /// The ones that nobody asked for: where they are, from the root of the copy, and their number.
+    pub(crate) fn unclaimed(&self) -> Vec<(PathBuf, u64)> {
+        self.halfways().values().cloned().collect()
+    }
+
+    fn halfways(&self) -> MutexGuard<'_, HashMap<Key, (PathBuf, u64)>> {
+        self.halfway.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn temporary(&self, number: u64) -> String {
+        format!("{}{number:x}.tmp", self.prefix())
+    }
+
     /// Whether we created it in an earlier run.
     pub(crate) fn knows_folder(&self, relative: &Path) -> bool {
         self.folders.contains(&key(relative))
@@ -236,6 +305,11 @@ impl Journal {
                 && done.source_written == source.last_write_time()
                 && done.written == there.last_write_time()
         })
+    }
+
+    /// Whether an earlier run left it there, for sure or not.
+    pub(crate) fn knows_file(&self, relative: &Path) -> bool {
+        self.files.contains_key(&key(relative))
     }
 
     pub(crate) fn resolved(&self, relative: &Path) -> Option<Resolved> {
@@ -271,9 +345,12 @@ impl Journal {
         self.append(&Record::File(key(relative), done));
     }
 
-    /// Nothing is halfway, although there is more to do.
-    pub fn settle(&self) -> io::Result<()> {
-        self.append(&Record::Settled);
+    /// Writes down how far it was. With `sure`, it stopped in an orderly way and nothing is in doubt.
+    pub fn settle(&self, reached: Reached, sure: bool) -> io::Result<()> {
+        self.append(&Record::Reached(reached));
+        if sure {
+            self.append(&Record::Settled);
+        }
         let mut writer = self.lock();
         match writer.error.take() {
             Some(error) => Err(error),
@@ -306,7 +383,9 @@ impl Journal {
         if writer.error.is_some() {
             return;
         }
-        if writer.preserve_doubt && matches!(record, Record::File(..) | Record::Settled) {
+        if writer.preserve_doubt
+            && matches!(record, Record::File(..) | Record::Reached(_) | Record::Settled)
+        {
             if let Err(error) = self.preserve_doubt(&mut writer.file) {
                 writer.error = Some(error);
                 return;
@@ -326,13 +405,26 @@ impl Journal {
     }
 }
 
-/// What a journal is about, even if a copy is using it.
-pub fn peek(folder: &Path, id: u64) -> io::Result<Order> {
-    let file = File::options()
+/// What a journal is about, even if a copy is using it, and how far it was if it stopped in an
+/// orderly way.
+pub fn peek(folder: &Path, id: u64) -> io::Result<(Order, Option<Reached>)> {
+    let mut file = File::options()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(folder.join(name(id)))?;
-    Ok(read_order(&mut BufReader::new(file))?.0)
+    let order = read_order(&mut BufReader::new(&mut file))?.0;
+    // It is the last thing that gets written, and it always takes the same. A journal can be long,
+    // and this is asked every time the window opens.
+    let length = |record| frame(&record).len() as i64;
+    let last = length(Record::Reached(Reached::default()));
+    let reached = [last, last + length(Record::Settled)].into_iter().find_map(|from_the_end| {
+        file.seek(SeekFrom::End(-from_the_end)).ok()?;
+        match read(&mut file).ok()?? {
+            (Record::Reached(reached), _) => Some(reached),
+            _ => None,
+        }
+    });
+    Ok((order, reached))
 }
 
 /// The journals in a folder. If there is no folder, there are none.
@@ -430,6 +522,15 @@ fn frame(record: &Record) -> Vec<u8> {
             bytes.extend(key);
             put_text(&mut bytes, name);
         }
+        Record::Halfway(relative, number) => {
+            bytes.push(b'H');
+            put(&mut bytes, &[*number]);
+            put_text(&mut bytes, relative.as_os_str());
+        }
+        Record::Reached(Reached { done, total, files, at }) => {
+            bytes.push(b'R');
+            put(&mut bytes, &[*done, *total, *files, *at]);
+        }
     }
     let length = (bytes.len() - 4) as u32;
     bytes[..4].copy_from_slice(&length.to_le_bytes());
@@ -494,6 +595,16 @@ impl Pieces<'_> {
             [b'S'] => Record::Settled,
             [b'N'] => Record::Skipped(self.take()?),
             [b'K'] => Record::Kept(self.take()?, self.text()?),
+            [b'H'] => {
+                let number = self.number()?;
+                Record::Halfway(self.text()?.into(), number)
+            }
+            [b'R'] => Record::Reached(Reached {
+                done: self.number()?,
+                total: self.number()?,
+                files: self.number()?,
+                at: self.number()?,
+            }),
             _ => return None,
         };
         self.0.is_empty().then_some(record)
@@ -593,11 +704,15 @@ mod tests {
         journal.folder(Path::new("a"));
         journal.file(Path::new("a/compared"), &metadata, &metadata, true);
         journal.file(Path::new("a/not"), &metadata, &metadata, false);
-        assert_eq!(peek(&folder.0, 9).unwrap(), order_at(&journal));
+        assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), None));
         assert_eq!(Journal::open(&folder.0, 9).err().unwrap().kind(), ErrorKind::ResourceBusy);
         journal.skipped(Path::new("a/skipped"));
         journal.kept(Path::new("a/kept"), OsStr::new("kept (2)"));
-        journal.settle().unwrap();
+        journal.began(Path::new("a/halfway"), 3);
+        journal.began(Path::new("a/compared later"), 4);
+        journal.file(Path::new("a/compared later"), &metadata, &metadata, true);
+        let reached = Reached { done: 5, total: 7, files: 2, at: 11 };
+        journal.settle(reached, true).unwrap();
         drop(journal);
 
         assert_eq!(list(&folder.0).unwrap(), [9]);
@@ -607,7 +722,12 @@ mod tests {
         let is_done =
             |journal: &Journal, name| journal.is_done(Path::new(name), &metadata, &metadata);
         assert!(is_done(&journal, "a/compared"));
-        assert_eq!(*journal.order(), peek(&folder.0, 9).unwrap());
+        assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), Some(reached)));
+        assert_eq!(journal.unclaimed(), [(PathBuf::from("a/halfway"), 3)]);
+        assert!(journal.may_need(OsStr::new(".fiu-0000000000000009-3.tmp")));
+        assert!(!journal.may_need(OsStr::new(".fiu-0000000000000009-4.tmp")));
+        assert_eq!(journal.take_halfway(Path::new("a/halfway")), Some(3));
+        assert_eq!(journal.take_halfway(Path::new("a/halfway")), None);
         assert_eq!(journal.resolved(Path::new("a/skipped")), Some(Resolved::Skipped));
         let kept = Some(Resolved::Kept("kept (2)".into()));
         assert_eq!(journal.resolved(Path::new("a/kept")), kept);
@@ -616,19 +736,16 @@ mod tests {
         // An abrupt end puts the last moments in doubt.
         journal.file(Path::new("late"), &metadata, &metadata, true);
         drop(journal);
+        assert_eq!(peek(&folder.0, 9).unwrap().1, None);
         let journal = Journal::open(&folder.0, 9).unwrap();
         assert!(!is_done(&journal, "a/compared") && !is_done(&journal, "late"));
         // Stopping immediately, before the first comparison, must keep that uncertainty.
-        journal.settle().unwrap();
+        journal.settle(Reached::default(), true).unwrap();
         drop(journal);
         let journal = Journal::open(&folder.0, 9).unwrap();
         assert!(!is_done(&journal, "late"));
         journal.remove().unwrap();
         assert!(list(&folder.0).unwrap().is_empty());
-    }
-
-    fn order_at(journal: &Journal) -> Order {
-        journal.order().clone()
     }
 
     #[test]
@@ -650,12 +767,14 @@ mod tests {
         assert!(!is_done(&retry, pending));
         assert!(!is_done(&retry, checked));
         retry.file(checked, &metadata, &metadata, true);
-        retry.settle().unwrap(); // Cancelled before reaching the other file.
+        retry.settle(Reached::default(), true).unwrap(); // Cancelled before reaching the other file.
         drop(retry);
 
         let next = Journal::open(&folder.0, 1).unwrap();
         assert!(is_done(&next, checked));
         assert!(!is_done(&next, pending));
+        drop(next);
+        assert_eq!(peek(&folder.0, 1).unwrap().1, Some(Reached::default()));
     }
 
     #[test]

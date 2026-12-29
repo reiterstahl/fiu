@@ -2,18 +2,24 @@
 
 use crate::app::Button;
 use crate::canvas::{Canvas, Color, Rect, Shape};
+use crate::looks::{ACCENTS, readable};
 use crate::pace::Pace;
-use crate::view::{BASE, Icon, Kind, Tone, View, WIDTH};
+use crate::view::{Icon, Kind, LINE, Paint, Sign, Tone, View, WIDTH};
 use std::time::Duration;
 
 pub struct Theme {
     pub background: Color,
     pub ink: Color,
     pub soft: Color,
-    rail: Color,
-    panel: Color,
-    /// How much ink a button has.
-    button: f32,
+    /// Where a line has not arrived yet.
+    pub rail: Color,
+    /// Behind the buttons.
+    pub panel: Color,
+    /// A button with the mouse over it, and while it is pressed.
+    pub hover: Color,
+    pub pressed: Color,
+    pub alert: Color,
+    pub alert_back: Color,
     /// How strong the curve is.
     strength: f32,
 }
@@ -22,9 +28,12 @@ pub const LIGHT: Theme = Theme {
     background: Color(0xFF_FFFF),
     ink: Color(0x16_181D),
     soft: Color(0x58_5D69),
-    rail: Color(0xE9_EBEF),
+    rail: Color(0xE1_E4EA),
     panel: Color(0xF1_F2F5),
-    button: 0.08,
+    hover: Color(0xD9_DDE5),
+    pressed: Color(0xC9_CED8),
+    alert: Color(0xA3_2A10),
+    alert_back: Color(0xFF_F0EC),
     strength: 0.2,
 };
 
@@ -32,13 +41,29 @@ pub const DARK: Theme = Theme {
     background: Color(0x1B_1D23),
     ink: Color(0xF6_F7FA),
     soft: Color(0xB4_B9C4),
-    rail: Color(0x2C_2F38),
-    panel: Color(0x24_272F),
-    button: 0.12,
+    rail: Color(0x34_3843),
+    panel: Color(0x26_2932),
+    hover: Color(0x43_4957),
+    pressed: Color(0x50_5665),
+    alert: Color(0xFF_9A84),
+    alert_back: Color(0x2B_211F),
     strength: 0.32,
 };
 
-const ORANGE: Color = Color(0xFF_4F2E);
+/// Black everywhere, and thin lines instead of other backgrounds.
+pub const OLED: Theme = Theme {
+    background: Color(0),
+    ink: Color(0xF6_F7FA),
+    soft: Color(0xA6_ABB7),
+    rail: Color(0x24_262D),
+    panel: Color(0),
+    hover: Color(0x2A_2D36),
+    pressed: Color(0x3A_3E4A),
+    alert: Color(0xFF_9A84),
+    alert_back: Color(0),
+    strength: 0.34,
+};
+
 const GRAY: Color = Color(0x8A_909E);
 
 /// The letters of the logo, and its lightning bolt.
@@ -51,7 +76,7 @@ const BOLT: &str = "M121 -8H148L131 9H147L111 39L118 19H101Z";
 pub struct Motion {
     copied: f32,
     finished: f32,
-    /// From gray to orange.
+    /// From gray to the color.
     life: f32,
     shine: f32,
     /// The person asked Windows for less movement.
@@ -103,6 +128,8 @@ pub struct Touch {
 pub struct Scene<'a> {
     pub view: &'a View,
     pub theme: &'a Theme,
+    /// The one that the person chose, ready to be seen over the background.
+    pub accent: Color,
     pub motion: &'a Motion,
     /// The speed so far, and how many bytes the whole width stands for.
     pub curve: Option<(&'a Pace, u64)>,
@@ -111,91 +138,130 @@ pub struct Scene<'a> {
 }
 
 pub fn paint(canvas: &mut Canvas, scene: &Scene) {
-    let &Scene { view, theme, motion, scale, .. } = scene;
+    let &Scene { view, theme, accent, motion, scale, .. } = scene;
     canvas.clear(theme.background);
     curve(canvas, scene);
-    if view.height > BASE {
-        let below = Rect::new(0.0, BASE, WIDTH, view.height - BASE).scaled(scale);
-        canvas.rect(below, theme.panel, 1.0);
+    for fill in &view.fills {
+        let at = fill.at.scaled(scale);
+        let (color, alpha) = match fill.paint {
+            Paint::Panel => (theme.panel, 1.0),
+            Paint::AlertBack => (theme.alert_back, 1.0),
+            Paint::Rail => (theme.rail, 1.0),
+            Paint::Accent(alpha) => (accent, alpha),
+            Paint::Gray(alpha) => (GRAY, alpha),
+        };
+        canvas.rect(at, color, alpha);
+        let is_block = matches!(fill.paint, Paint::Panel | Paint::AlertBack);
+        if is_block && color == theme.background {
+            // One black over another: only its edge says where it begins.
+            canvas.rect(Rect::new(at.x, at.y, at.w, scale.round()), theme.rail, 1.0);
+        }
     }
     if view.bar.copied > 0.0 || motion.copied > 0.0 || view.bar.state != crate::view::State::Nothing
     {
-        let line = |part: f32| Rect::new(0.0, BASE - 3.0, WIDTH * part, 3.0).scaled(scale);
-        let color = GRAY.towards(ORANGE, motion.life);
+        let line = |part: f32| Rect::new(0.0, LINE - 3.0, WIDTH * part, 3.0).scaled(scale);
+        let color = GRAY.towards(accent, motion.life);
         canvas.rect(line(1.0), theme.rail, 1.0);
         canvas.rect(line(motion.copied), color, 0.4);
         canvas.rect(line(motion.finished), color, 1.0);
     }
     // 14 px high, as wide as its proportion asks.
     let size = 14.0 / 134.0 * scale;
-    for (path, color) in [(LETTERS, theme.ink), (BOLT, ORANGE)] {
+    for (path, color) in [(LETTERS, theme.ink), (BOLT, accent)] {
         let shape = Shape::svg(path).placed(size, 16.0 * scale, 9.0 * scale + 8.0 * size);
         canvas.shape(&shape, color, 1.0);
     }
     buttons(canvas, scene);
-    for &(icon, x, y, tone) in &view.icons {
-        let color = match tone {
-            Tone::Ink => theme.ink,
-            Tone::Soft => theme.soft,
-            Tone::Reverse => theme.background,
-        };
-        for (shape, alpha) in drawing(icon, scale) {
-            canvas.shape(&shape.placed(1.0, x * scale, y * scale), color, alpha);
-        }
+    for sign in &view.signs {
+        self::sign(canvas, scene, sign);
     }
 }
 
+fn sign(canvas: &mut Canvas, scene: &Scene, sign: &Sign) {
+    let &Scene { theme, accent, scale, touch, .. } = scene;
+    let is_lit = sign.button.is_some() && sign.button == touch.over;
+    let color = match sign.tone {
+        _ if is_lit => readable(accent, theme.hover),
+        Tone::Ink => theme.ink,
+        Tone::Soft => theme.soft,
+        Tone::Alert => theme.alert,
+        Tone::Accent => accent,
+    };
+    // They are drawn in a square of 14.
+    for (shape, alpha) in drawing(sign.icon, scale * sign.size / 14.0) {
+        canvas.shape(&shape.placed(1.0, sign.x * scale, sign.y * scale), color, alpha);
+    }
+}
+
+/// Square, and without anything around until the mouse is over: this is not a web page.
 fn buttons(canvas: &mut Canvas, scene: &Scene) {
     let &Scene { view, theme, scale, touch, .. } = scene;
     for control in &view.controls {
         let is = |which: Option<Button>| which == Some(control.button);
-        let more = match (is(touch.pressed), is(touch.over)) {
-            (true, true) => 0.12,
-            (false, true) => 0.06,
-            _ => 0.0,
-        };
         let at = control.at.scaled(scale);
-        let rounded = Shape::rounded(at, 6.0 * scale);
+        let lit = match (is(touch.pressed), is(touch.over)) {
+            (true, true) => Some(theme.pressed),
+            (false, true) => Some(theme.hover),
+            _ => None,
+        };
+        if let Some(color) = lit {
+            canvas.rect(at, color, 1.0);
+        }
         match control.kind {
-            Kind::Bare => canvas.rect(at, theme.ink, more),
-            Kind::Plain => canvas.shape(&rounded, theme.ink, theme.button + more),
-            Kind::Main => canvas.shape(&rounded, theme.ink, 1.0 - more),
+            Kind::Flat => {}
+            Kind::Chosen => {
+                let height = 2.0 * scale;
+                let line = Rect::new(at.x, at.y + at.h - height, at.w, height);
+                canvas.rect(line, scene.accent, 1.0);
+            }
             Kind::Checkbox(checked) => {
-                let r = Rect::new(control.at.x, control.at.y + 8.0, 16.0, 16.0).scaled(scale);
-                let outer = Shape::rounded(r, 3.0 * scale);
-                canvas.shape(&outer, theme.ink, if checked { 1.0 } else { 0.55 + more });
+                let r = Rect::new(control.at.x, control.at.y + 9.0, 14.0, 14.0).scaled(scale);
+                frame(canvas, r, theme.soft, scale);
                 if checked {
-                    let points = [(4.0, 8.2), (7.0, 11.0), (12.0, 5.0)]
-                        .map(|(x, y)| (r.x + x * scale, r.y + y * scale));
-                    canvas.shape(&Shape::line(&points, 1.6 * scale), theme.panel, 1.0);
-                } else {
-                    let inner = Shape::rounded(r.grown(-scale), 2.0 * scale);
-                    canvas.shape(&inner, theme.panel, 1.0);
+                    canvas.rect(r.grown(-3.0 * scale), scene.accent, 1.0);
+                }
+            }
+            Kind::Swatch(accent, chosen) => {
+                let color = ACCENTS.get(accent).copied().unwrap_or(GRAY);
+                canvas.rect(at.grown(-7.0 * scale), color, 1.0);
+                if chosen {
+                    frame(canvas, at.grown(-3.0 * scale), theme.ink, scale * 1.5);
                 }
             }
         }
         if is(touch.focus) {
-            let r = control.at.grown(if control.kind == Kind::Bare { -2.0 } else { 3.0 });
-            let mut points = Shape::outline(r.scaled(scale), 7.0 * scale);
-            points.push(points[0]);
-            canvas.shape(&Shape::line(&points, 1.5 * scale), theme.ink, 1.0);
+            frame(canvas, at, theme.ink, scale);
         }
+    }
+}
+
+/// The four sides of a rectangle, inside of it and in whole pixels.
+fn frame(canvas: &mut Canvas, r: Rect, color: Color, width: f32) {
+    let (x, y) = (r.x.round(), r.y.round());
+    let (w, h, width) = ((r.x + r.w).round() - x, (r.y + r.h).round() - y, width.round().max(1.0));
+    for side in [
+        Rect::new(x, y, w, width),
+        Rect::new(x, y + h - width, w, width),
+        Rect::new(x, y + width, width, h - 2.0 * width),
+        Rect::new(x + w - width, y + width, width, h - 2.0 * width),
+    ] {
+        canvas.rect(side, color, 1.0);
     }
 }
 
 /// The speed at every moment of the copy, as a silhouette behind the words.
 fn curve(canvas: &mut Canvas, scene: &Scene) {
-    let &Scene { theme, motion, scale, .. } = scene;
+    let &Scene { theme, accent, motion, scale, .. } = scene;
     let Some((pace, total)) = scene.curve.filter(|(pace, _)| pace.has_curve()) else { return };
     let width = canvas.width as f32;
     let (copied, finished) = (motion.copied * width, motion.finished * width);
     if copied < 1.0 {
         return;
     }
-    let color = GRAY.towards(ORANGE, motion.life);
-    let bottom = BASE * scale;
+    let color = GRAY.towards(accent, motion.life);
+    let bottom = LINE * scale;
     let heights: Vec<f32> =
-        pace.curve(total, canvas.width).iter().map(|part| bottom - 60.0 * scale * part).collect();
+        pace.curve(total, canvas.width).iter().map(|part| bottom - 40.0 * scale * part).collect();
     let center = motion.shine * (copied + 160.0 * scale) - 80.0 * scale;
     let (from, peak, until) = (center - 90.0 * scale, center + 6.0 * scale, center + 30.0 * scale);
     let shines = !motion.calm && scene.view.bar.alive;
@@ -228,7 +294,7 @@ fn curve(canvas: &mut Canvas, scene: &Scene) {
     }
 }
 
-/// Icons inside a square of 10 or 14 px.
+/// Icons inside a square of 14. Those of the bar on top only use 10.
 fn drawing(icon: Icon, scale: f32) -> Vec<(Shape, f32)> {
     let filled = |path: &str| vec![(Shape::svg(path).placed(scale, 0.0, 0.0), 1.0)];
     let line = |points: &[(f32, f32)], width: f32| {
@@ -245,6 +311,16 @@ fn drawing(icon: Icon, scale: f32) -> Vec<(Shape, f32)> {
         Icon::GoOn => filled("M3.5 1.5L12 7L3.5 12.5Z"),
         Icon::Stop => filled("M3 3H11V11H3Z"),
         Icon::Folder => filled("M1 2.5H5.5L7 4H13V12H1Z"),
+        Icon::Files => filled("M3 1H8V5H12V13H3Z M9 1L12 4H9Z"),
+        Icon::Clock => {
+            let circle = Rect::new(1.2, 1.2, 11.6, 11.6).scaled(scale);
+            let mut around = Shape::outline(circle, 5.8 * scale);
+            around.push(around[0]);
+            let hands = line(&[(7.0, 3.8), (7.0, 7.3), (9.6, 8.8)], 1.5);
+            vec![(Shape::line(&around, 1.5 * scale), 1.0), hands]
+        }
+        Icon::Down => vec![line(&[(3.0, 5.0), (7.0, 9.0), (11.0, 5.0)], 1.5)],
+        Icon::Up => vec![line(&[(3.0, 9.0), (7.0, 5.0), (11.0, 9.0)], 1.5)],
         Icon::Arrow => {
             vec![
                 line(&[(0.5, 4.0), (12.5, 4.0)], 1.3),

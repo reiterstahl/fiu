@@ -100,10 +100,6 @@ impl Shape {
         Self(shapes)
     }
 
-    pub fn rounded(r: Rect, radius: f32) -> Self {
-        Self(vec![Self::outline(r, radius)])
-    }
-
     /// The points around a rectangle with round corners.
     pub fn outline(r: Rect, radius: f32) -> Vec<(f32, f32)> {
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);

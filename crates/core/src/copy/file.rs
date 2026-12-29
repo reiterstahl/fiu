@@ -15,20 +15,22 @@
 //! If anything goes wrong, the temporary is deleted only after confirming that it is ours.
 
 use super::progress::Follow;
-use super::{Leftover, Outcome, Rejection, Report, Request, Stage, Verify};
+use super::{Doing, Leftover, Outcome, Rejection, Report, Request, Stage, Verify};
 use crate::checkpoint::Step;
 use crate::journal::Journal;
 use crate::volume;
-use crate::win32::{self, CopyEvent, Identity};
+use crate::win32::{self, CopyEvent, Identity, Next};
 use blake3::{Hash, Hasher};
 use std::collections::hash_map::RandomState;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata};
 use std::hash::{BuildHasher, Hasher as _};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, sync_channel};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{mem, panic, slice, thread};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, GENERIC_READ, GENERIC_WRITE,
@@ -45,6 +47,14 @@ pub const TEMPORARY_PREFIX: &str = ".fiu-";
 const BLOCK: usize = 1 << 20;
 const PAGE: usize = 4096;
 const WORTH_A_THREAD: u64 = 8 << 20;
+/// How many blocks may be waiting between whoever reads and whoever writes.
+const AHEAD: usize = 4;
+/// After the network is cut, a server may keep for minutes what was open there. Waiting for a while
+/// is better than starting a big file again.
+const UNTIL_LET_GO: Duration = Duration::from_secs(60);
+/// From this size on, a file is a job for the drive and not for the processor, and it is worth going
+/// on from the middle of it.
+pub(super) const BIG: u64 = 16 << 20;
 
 /// Copies one file whose folders may still not exist.
 pub fn copy_file(request: &Request) -> Report {
@@ -141,10 +151,34 @@ pub(super) fn copy_one(
         Ok(plan) => plan,
         Err(outcome) => return Report { outcome, leftover: None },
     };
-    let mut temporary = Temporary::beside(destination, request.journal);
-    match transfer(request, &plan, &mut temporary) {
-        Ok(outcome) => Report { outcome, leftover: None },
+    let size = plan.source.file_size();
+    let follow = Mutex::new(request.progress.follow(source_path, size, Doing::Copying));
+    let mut temporary = Temporary::of(&plan, request);
+    let result = transfer(request, &plan, &mut temporary, &follow);
+    let mut follow = lock(&follow);
+    match result {
+        Ok(outcome) => {
+            follow.publish();
+            Report { outcome, leftover: temporary.abandoned }
+        }
+        Err(outcome) if temporary.is_known && is_for_later(request, &plan, &outcome) => {
+            temporary.keep();
+            follow.postpone();
+            Report { outcome, leftover: None }
+        }
         Err(outcome) => Report { outcome, leftover: temporary.discard() },
+    }
+}
+
+/// Whether there is a point in keeping what is halfway: nothing is wrong with it.
+fn is_for_later(request: &Request, plan: &Plan, outcome: &Outcome) -> bool {
+    let is_gone = |path| !volume::is_present(volume::root(path));
+    match outcome {
+        Outcome::Cancelled => request.control.is_postponed(),
+        Outcome::Failed { error, .. } => {
+            win32::is_busy(error) || is_gone(plan.source_path) || is_gone(plan.destination)
+        }
+        _ => false,
     }
 }
 
@@ -201,9 +235,9 @@ fn has_same_content(
         return Ok(false);
     }
     let ready = |_| go_on(request).is_ok();
-    let from = hash(&source.file, size, &ready, &|_| {});
+    let from = hash(&source.file, 0, size, &ready, &|_| {});
     let from = from.map_err(failed(Stage::Comparing, source_path))?.ok_or(Outcome::Cancelled)?;
-    let to = hash(&there, size, &ready, &|_| {});
+    let to = hash(&there, 0, size, &ready, &|_| {});
     Ok(to.map_err(&at_destination)?.ok_or(Outcome::Cancelled)? == from)
 }
 
@@ -215,6 +249,8 @@ pub(super) fn sweep(folder: &Path, journal: &Journal) -> Vec<Leftover> {
         path.file_name().is_some_and(|name| {
             name.as_encoded_bytes().starts_with(prefix.as_bytes())
                 && name.as_encoded_bytes().ends_with(b".tmp")
+                // The ones that are halfway wait for their file.
+                && !journal.may_need(name)
         })
     };
     let entries = match folder.read_dir() {
@@ -223,13 +259,66 @@ pub(super) fn sweep(folder: &Path, journal: &Journal) -> Vec<Leftover> {
     };
     let mut left = Vec::new();
     for path in entries.filter_map(|entry| Some(entry.ok()?.path())).filter(|path| ours(path)) {
-        let deleted = File::options()
+        left.extend(delete(&path).err().map(|error| Leftover { path, error }));
+    }
+    left
+}
+
+/// Tries again for a while if somebody is using the file, such as an antivirus or an indexer looking
+/// at one that has just appeared.
+fn patiently(open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
+    patiently_for(Duration::from_secs(2), &|| true, open)
+}
+
+fn patiently_for<T>(
+    limit: Duration,
+    go_on: &dyn Fn() -> bool,
+    mut open: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let begun = Instant::now();
+    loop {
+        match open() {
+            Err(e) if win32::is_busy(&e) && begun.elapsed() < limit && go_on() => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn delete(path: &Path) -> io::Result<()> {
+    // After a cut, a server takes a moment to let go of what we had open there.
+    let file = patiently(|| {
+        File::options()
             .access_mode(DELETE | FILE_WRITE_ATTRIBUTES)
             .share_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&path)
-            .and_then(|file| win32::delete(&file));
-        left.extend(deleted.err().map(|error| Leftover { path, error }));
+            .open(path)
+    })?;
+    win32::delete(&file)
+}
+
+/// Deletes the temporaries that were being kept and that nobody is going to need, because the copy
+/// is over. `destination` is where the whole copy goes.
+pub(crate) fn clean(journal: &Journal, destination: &Path) -> Vec<Leftover> {
+    let mut left = Vec::new();
+    for (relative, number) in journal.unclaimed() {
+        let folder = match relative.parent() {
+            Some(inside) => destination.join(inside),
+            None => destination.with_file_name(""),
+        };
+        let path = folder.join(journal.temporary(number));
+        // Its folder may already have the date of the original.
+        let before = win32::open_folder(&folder).and_then(|it| Ok((it.metadata()?, it)));
+        match delete(&path) {
+            Ok(()) => {
+                if let Ok((before, folder)) = before {
+                    let _ = win32::dress(&folder, None, Some(before.last_write_time()), None);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(error) => left.push(Leftover { path, error }),
+        }
     }
     left
 }
@@ -349,54 +438,223 @@ pub(crate) fn final_name(path: &Path) -> Result<PathBuf, Outcome> {
 }
 
 /// Everything between a checked plan and a file with its final name.
-fn transfer(request: &Request, plan: &Plan, temporary: &mut Temporary) -> Result<Outcome, Outcome> {
+fn transfer(
+    request: &Request,
+    plan: &Plan,
+    temporary: &mut Temporary,
+    follow: &Mutex<Follow>,
+) -> Result<Outcome, Outcome> {
     let total = plan.source.metadata.len();
     let verify = request.verify == Verify::Blake3;
-    let follow = Mutex::new(request.progress.follow(total));
-    if total <= BLOCK as u64 && win32::is_plain(&plan.source.file, &plan.source.metadata) {
-        transfer_small(request, plan, temporary, &follow)?;
+    let dressed = |temporary: &Temporary| {
         let source = &plan.source.metadata;
         let attributes = Some(win32::plain_attributes(source));
-        return publish(
-            request,
-            plan,
-            temporary,
-            &follow,
-            Some(source.last_write_time()),
-            attributes,
-        );
+        publish(request, plan, temporary, Some(source.last_write_time()), attributes)
+    };
+    if let Some(place) = take_up(request, plan, temporary, follow)? {
+        go_from(request, plan, temporary, follow, place)?;
+        return dressed(temporary);
+    }
+    if total <= BLOCK as u64 && win32::is_plain(&plan.source.file, &plan.source.metadata) {
+        transfer_small(request, plan, temporary, follow)?;
+        return dressed(temporary);
     }
     let original = if verify {
-        Some(fill_and_hash(request, plan, temporary, &follow)?)
+        Some(fill_and_hash(request, plan, temporary, follow)?)
     } else {
-        fill(request, plan, temporary, &|done| lock(&follow).copied(done))?;
+        fill(request, plan, temporary, &|done| lock(follow).copied(done))?;
         None
     };
     step(request, Step::Copied, Stage::Copying, plan)?;
 
     let read_only = plan.source.metadata.permissions().readonly();
-    let copy = temporary.hold(request, verify, read_only)?;
+    temporary.hold(verify, read_only)?;
     let comparing = failed(Stage::Comparing, plan.destination);
+    let copy = temporary.opened().map_err(&comparing)?;
     let size = copy.metadata().map_err(&comparing)?.len();
     if size != total {
         return Err(comparing(differs(format!("the copy has {size} bytes instead of {total}"))));
     }
     if let Some(original) = original {
-        copy.sync_all().map_err(failed(Stage::Flushing, plan.destination))?;
-        go_on(request)?;
-        let copied = hash(copy, total, &|_| go_on(request).is_ok(), &|bytes| {
-            lock(&follow).compared(bytes);
-        });
-        if copied.map_err(&comparing)?.ok_or(Outcome::Cancelled)? != original {
-            return Err(comparing(differs("the copy is not the same as the source".into())));
-        }
+        compare(request, plan, copy, follow, 0, original)?;
+        compare_streams(plan, copy, &temporary.path).map_err(&comparing)?;
     }
     step(request, Step::Verified, Stage::Comparing, plan)?;
 
     // `CopyFile2` keeps the date and the attributes. The one about reading was only taken away to be
     // able to send the file to the drive.
     let attributes = read_only.then(|| win32::plain_attributes(&plan.source.metadata));
-    publish(request, plan, temporary, &follow, None, attributes)
+    publish(request, plan, temporary, None, attributes)
+}
+
+/// Sends the copy to the drive and reads it back from there, from one point to the end.
+fn compare(
+    request: &Request,
+    plan: &Plan,
+    copy: &File,
+    follow: &Mutex<Follow>,
+    start: u64,
+    original: Hash,
+) -> Result<(), Outcome> {
+    let comparing = failed(Stage::Comparing, plan.destination);
+    copy.sync_all().map_err(failed(Stage::Flushing, plan.destination))?;
+    go_on(request)?;
+    lock(follow).now(Doing::Checking);
+    let ready = |_| go_on(request).is_ok();
+    let copied = hash(copy, start, plan.source.file_size(), &ready, &|bytes| {
+        lock(follow).compared(bytes);
+    });
+    if copied.map_err(&comparing)?.ok_or(Outcome::Cancelled)? != original {
+        return Err(comparing(differs("the copy is not the same as the source".into())));
+    }
+    Ok(())
+}
+
+/// Opens what an earlier run left of this file, and says up to where it is the same as the source.
+///
+/// Nobody's word is taken for it: not the journal's, nor the size of the file, which after an abrupt
+/// end may count bytes that never got to the drive. Everything is read back and compared.
+fn take_up(
+    request: &Request,
+    plan: &Plan,
+    temporary: &mut Temporary,
+    follow: &Mutex<Follow>,
+) -> Result<Option<u64>, Outcome> {
+    if !temporary.is_known {
+        return Ok(None);
+    }
+    let (total, copying) = (plan.source.file_size(), failed(Stage::Copying, plan.destination));
+    lock(follow).now(Doing::Recovering);
+    let is_there = patiently_for(UNTIL_LET_GO, &|| go_on(request).is_ok(), || temporary.reopen());
+    go_on(request)?;
+    let mut anew = || {
+        lock(follow).now(Doing::Copying);
+        let new = Temporary::beside(plan.destination, request.journal);
+        mem::replace(temporary, new)
+    };
+    match is_there {
+        // Now it needs Windows to copy it, and Windows only knows how to do it whole.
+        Ok(true) if !win32::is_almost_plain(&plan.source.file, &plan.source.metadata) => {
+            return match anew().discard() {
+                None => Ok(None),
+                Some(left) => Err(failed(Stage::Copying, &left.path)(left.error)),
+            };
+        }
+        Ok(true) => {}
+        Ok(false) => {
+            anew();
+            return Ok(None);
+        }
+        Err(error) if win32::is_busy(&error) => {
+            // It is copied from the beginning, and what had to stay is told about.
+            let path = anew().path;
+            temporary.abandoned = Some(Leftover { path, error });
+            return Ok(None);
+        }
+        Err(error) => return Err(copying(error)),
+    }
+    let copy = temporary.opened().map_err(&copying)?;
+    let there = copy.metadata().map_err(&copying)?.len();
+    // The last block may be shorter, but only if it is also the last one of the source.
+    let end = if there < total { there - there % BLOCK as u64 } else { total };
+    let (mut same, mut pages) = (0, Pages::new(BLOCK));
+    let at_source = failed(Stage::Copying, plan.source_path);
+    read_ahead(&plan.source.file, 0, end, at_source, |place, block, bytes| {
+        go_on(request)?;
+        // If it cannot be read, it is written again.
+        let is_same = copy
+            .seek_read(pages.bytes(), place)
+            .is_ok_and(|read| read >= bytes && pages.bytes()[..bytes] == block[..bytes]);
+        if is_same {
+            same = place + bytes as u64;
+            lock(follow).kept(bytes as u64);
+        }
+        Ok(is_same)
+    })?;
+    Ok(Some(same))
+}
+
+/// Copies from one point to the end, and checks that part. What is before is already known to be
+/// fine.
+fn go_from(
+    request: &Request,
+    plan: &Plan,
+    temporary: &Temporary,
+    follow: &Mutex<Follow>,
+    start: u64,
+) -> Result<(), Outcome> {
+    let (total, copying) = (plan.source.file_size(), failed(Stage::Copying, plan.destination));
+    let verify = request.verify == Verify::Blake3;
+    let copy = temporary.opened().map_err(&copying)?;
+    lock(follow).now(Doing::Copying);
+    // If it does not fit, it is better to know now.
+    copy.set_len(total).map_err(&copying)?;
+    let mut original = Hasher::new();
+    let at_source = failed(Stage::Copying, plan.source_path);
+    read_ahead(&plan.source.file, start, total, at_source, |place, block, bytes| {
+        go_on(request)?;
+        if verify {
+            original.update(&block[..bytes]);
+        }
+        // Straight to the drive it can only be written in whole pages.
+        let whole = bytes.next_multiple_of(PAGE);
+        block[bytes..whole].fill(0);
+        write_whole(copy, &block[..whole], place).map_err(&copying)?;
+        lock(follow).copied(place + bytes as u64 - start);
+        Ok(true)
+    })?;
+    copy.set_len(total).map_err(&copying)?;
+    if win32::keeps_streams(copy) {
+        copy_streams(plan, &temporary.path).map_err(&copying)?;
+    }
+    step(request, Step::Copied, Stage::Copying, plan)?;
+    if verify {
+        compare(request, plan, copy, follow, start, original.finalize())?;
+        compare_streams(plan, copy, &temporary.path)
+            .map_err(failed(Stage::Comparing, plan.destination))?;
+    }
+    step(request, Step::Verified, Stage::Comparing, plan)
+}
+
+/// A stream of both files, by the name that goes after theirs.
+fn both(plan: &Plan, copy: &Path, stream: &OsStr) -> [OsString; 2] {
+    [plan.source_path, copy].map(|path| {
+        let mut path = path.as_os_str().to_owned();
+        path.push(stream);
+        path
+    })
+}
+
+/// Reads back the other streams too. If the drive does not have such a thing there is nothing to
+/// compare: Windows leaves them behind, as everybody does.
+fn compare_streams(plan: &Plan, copy: &File, path: &Path) -> io::Result<()> {
+    let streams = win32::streams(&plan.source.file)?;
+    if streams.is_empty() || !win32::keeps_streams(copy) {
+        return Ok(());
+    }
+    for (name, size) in streams {
+        let [from, to] = both(plan, path, &name);
+        let from = File::open(from)?;
+        let to = File::options().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(to)?;
+        let same = to.metadata()?.len() == size
+            && hash(&from, 0, size, &|_| true, &|_| {})? == hash(&to, 0, size, &|_| true, &|_| {})?;
+        if !same {
+            let name = name.to_string_lossy();
+            return Err(differs(format!("the stream {name} is not the same as in the source")));
+        }
+    }
+    Ok(())
+}
+
+/// What a file has besides its content, such as the note that says that it came from the internet.
+fn copy_streams(plan: &Plan, copy: &Path) -> io::Result<()> {
+    for (name, _) in win32::streams(&plan.source.file)? {
+        let [from, to] = both(plan, copy, &name);
+        let mut to = File::create(to)?;
+        io::copy(&mut File::open(from)?, &mut to)?;
+        to.sync_all()?;
+    }
+    Ok(())
 }
 
 /// A file that fits in memory at once, and that is only its content.
@@ -425,7 +683,7 @@ fn transfer_small(
     step(request, Step::TemporaryCreated, Stage::Copying, plan)?;
     // Straight to the drive it can only be written in whole pages. What is left over is cut after.
     let written = if verify { content.bytes().len() } else { total };
-    write_whole(copy, &content.bytes()[..written])
+    write_whole(copy, &content.bytes()[..written], 0)
         .and_then(|()| if written == total { Ok(()) } else { copy.set_len(total as u64) })
         .map_err(&copying)?;
     lock(follow).copied(total as u64);
@@ -448,13 +706,12 @@ fn publish(
     request: &Request,
     plan: &Plan,
     temporary: &Temporary,
-    follow: &Mutex<Follow>,
     written: Option<u64>,
     attributes: Option<u32>,
 ) -> Result<Outcome, Outcome> {
     let publishing = failed(Stage::Publishing, plan.destination);
     let conflict = || Outcome::Conflict { path: plan.destination.to_owned() };
-    let copy = temporary.file.as_ref().ok_or_else(|| publishing(ErrorKind::NotFound.into()))?;
+    let copy = temporary.opened().map_err(&publishing)?;
     let created = Some(plan.source.metadata.creation_time());
     win32::dress(copy, created, written, attributes).map_err(&publishing)?;
     match plan.over {
@@ -466,8 +723,6 @@ fn publish(
     .map_err(|e| if is_taken(&e) { conflict() } else { publishing(e) })?;
 
     let (total, verify) = (plan.source.metadata.len(), request.verify == Verify::Blake3);
-    lock(follow).finish();
-    request.progress.published(total);
     // The file is already published: whatever the listener says, that is what happened.
     let _ = request.checkpoint.reached(Step::Published, plan.destination);
     // If this is lost, the next run finds the file and compares it.
@@ -495,7 +750,7 @@ fn fill_and_hash(
     // A thread costs more than reading a small file again from memory.
     if total < WORTH_A_THREAD {
         fill(request, plan, temporary, &|done| lock(follow).copied(done))?;
-        let hash = hash(&plan.source.file, total, &|_| go_on(request).is_ok(), &read);
+        let hash = hash(&plan.source.file, 0, total, &|_| go_on(request).is_ok(), &read);
         return hash.map_err(at_source)?.ok_or(Outcome::Cancelled);
     }
     // How far the copy got. `None` once it failed and there is no point in going on.
@@ -511,7 +766,7 @@ fn fill_and_hash(
                 let place = copied.1.wait_while(lock(&copied.0), behind);
                 place.is_ok_and(|place| place.is_some()) && go_on(request).is_ok()
             };
-            hash(&plan.source.file, total, &ready, &read)
+            hash(&plan.source.file, 0, total, &ready, &read)
         });
         // Even if the copy panics, the other thread must not wait forever.
         let abandon = OnDrop(|| reach(None));
@@ -546,11 +801,26 @@ fn fill(
         let mut stopped = None;
         let result = win32::copy_new(plan.source_path, &temporary.path, &mut |event| {
             let next = match event {
+                // If a drive went away, what is halfway is fine.
+                CopyEvent::Failed if temporary.is_known => return Next::Stop,
+                CopyEvent::Failed => return Next::GoOn,
                 CopyEvent::Opened { source, destination } => (|| {
                     let copying = failed(Stage::Copying, plan.destination);
                     temporary.identity = Some(win32::identity(&destination).map_err(&copying)?);
                     if win32::identity(&source).map_err(&copying)? != plan.source.identity {
                         return Err(copying(differs("the source was replaced".into())));
+                    }
+                    // From here on it is worth keeping, however this ends.
+                    if let Some(journal) = request.journal
+                        && plan.source.file_size() >= BIG
+                        && win32::is_almost_plain(&plan.source.file, &plan.source.metadata)
+                    {
+                        let mut head = Pages::new(BLOCK);
+                        read_block(&plan.source.file, head.bytes(), 0, BLOCK as u64)
+                            .map_err(failed(Stage::Copying, plan.source_path))?;
+                        temporary.head = Some(head);
+                        journal.began(plan.relative, temporary.number);
+                        temporary.is_known = true;
                     }
                     step(request, Step::TemporaryCreated, Stage::Copying, plan)
                 })(),
@@ -560,10 +830,11 @@ fn fill(
                 }
             };
             match next {
-                Ok(()) => true,
+                Ok(()) => Next::GoOn,
                 Err(outcome) => {
+                    let keep = temporary.is_known && is_for_later(request, plan, &outcome);
                     stopped = Some(outcome);
-                    false
+                    if keep { Next::Stop } else { Next::Cancel }
                 }
             }
         });
@@ -599,32 +870,112 @@ pub(crate) fn random() -> u64 {
 /// Our file next to the destination, until it is published.
 struct Temporary {
     path: PathBuf,
+    number: u64,
+    /// The journal knows about it, so another run can go on with it.
+    is_known: bool,
     /// Known since Windows created it. Without this, nothing at that path is considered ours.
     identity: Option<Identity>,
     /// Open once the copy is complete.
     file: Option<File>,
+    /// How the file begins. When Windows stops in the middle of a copy, it uses that place for its
+    /// own notes.
+    head: Option<Pages>,
+    /// The one that was going to be used instead, and that somebody else has open.
+    abandoned: Option<Leftover>,
 }
 
 impl Temporary {
     /// With a journal, its name tells which copy it belongs to.
     fn beside(destination: &Path, journal: Option<&Journal>) -> Self {
+        let number = journal.map_or_else(random, Journal::next_temporary);
         let name = match journal {
-            Some(journal) => format!("{}{:x}.tmp", journal.prefix(), journal.next_temporary()),
-            None => format!("{TEMPORARY_PREFIX}{:016x}.tmp", random()),
+            Some(journal) => journal.temporary(number),
+            None => format!("{TEMPORARY_PREFIX}{number:016x}.tmp"),
         };
-        Self { path: destination.with_file_name(name), identity: None, file: None }
+        let path = destination.with_file_name(name);
+        Self {
+            path,
+            number,
+            is_known: false,
+            identity: None,
+            file: None,
+            head: None,
+            abandoned: None,
+        }
+    }
+
+    /// The one that an earlier run left of this same file, or a new one.
+    fn of(plan: &Plan, request: &Request) -> Self {
+        let left = request
+            .resumed()
+            .and_then(|journal| Some((journal, journal.take_halfway(plan.relative)?)));
+        match left {
+            Some((journal, number)) => Self {
+                path: plan.destination.with_file_name(journal.temporary(number)),
+                number,
+                is_known: true,
+                identity: None,
+                file: None,
+                head: None,
+                abandoned: None,
+            },
+            None => Self::beside(plan.destination, request.journal),
+        }
+    }
+
+    /// Opens the one that an earlier run left, as [`Temporary::create`] does. `false` if it is gone.
+    ///
+    /// Nobody else uses that name: it has the number of a copy that is ours alone.
+    fn reopen(&mut self) -> io::Result<bool> {
+        let looked = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.path);
+        let looked = match looked {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            looked => looked?,
+        };
+        if looked.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(false);
+        }
+        // Windows may already have made it read-only, and then nobody could write in it.
+        win32::dress(&looked, None, None, Some(0))?;
+        self.identity = Some(win32::identity(&looked)?);
+        let access = GENERIC_READ | GENERIC_WRITE | DELETE;
+        self.file = Some(self.open(access, FILE_SHARE_READ, FILE_FLAG_NO_BUFFERING)?);
+        Ok(true)
+    }
+
+    fn opened(&self) -> io::Result<&File> {
+        self.file.as_ref().ok_or_else(|| ErrorKind::NotFound.into())
+    }
+
+    /// Leaves it for another run, with everything that was written already in the drive. If that
+    /// fails, the next one will notice when it compares it.
+    fn keep(mut self) {
+        let _ = (|| {
+            if let Some(file) = self.file.take() {
+                return file.sync_all();
+            }
+            let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            let file = self.open(FILE_WRITE_ATTRIBUTES, share, 0)?;
+            win32::dress(&file, None, None, Some(0))?;
+            let file = self.open(GENERIC_WRITE | FILE_READ_ATTRIBUTES, share, 0)?;
+            if let Some(head) = &mut self.head
+                && file.metadata()?.len() >= BLOCK as u64
+            {
+                write_whole(&file, head.bytes(), 0)?;
+            }
+            file.sync_all()
+        })();
     }
 
     /// Opens it so that nobody else can write, rename or delete it, and makes sure it is still ours.
     ///
     /// With `from_drive`, it can be sent to the drive and what is read comes from there, not from
     /// Windows' memory.
-    fn hold(
-        &mut self,
-        request: &Request,
-        from_drive: bool,
-        read_only: bool,
-    ) -> Result<&File, Outcome> {
+    fn hold(&mut self, from_drive: bool, read_only: bool) -> Result<&File, Outcome> {
         let (access, flags) = if from_drive {
             (GENERIC_READ | GENERIC_WRITE | DELETE, FILE_FLAG_NO_BUFFERING)
         } else {
@@ -641,18 +992,7 @@ impl Temporary {
             .and_then(|file| win32::dress(&file, None, None, Some(0)))
             .map_err(failed(Stage::Flushing, &self.path))?;
         }
-        // An antivirus or an indexer may be looking at a file that has just appeared.
-        let mut attempts = 0;
-        let file = loop {
-            match self.open(access, FILE_SHARE_READ, flags) {
-                Err(e) if win32::is_busy(&e) && attempts < 40 => {
-                    attempts += 1;
-                    go_on(request)?;
-                    thread::sleep(Duration::from_millis(50));
-                }
-                result => break result,
-            }
-        };
+        let file = patiently(|| self.open(access, FILE_SHARE_READ, flags));
         let file = file.map_err(failed(Stage::Comparing, &self.path))?;
         Ok(self.file.insert(file))
     }
@@ -744,8 +1084,7 @@ fn read_whole(file: &File, buffer: &mut [u8], size: usize) -> io::Result<()> {
     if place == size { Ok(()) } else { Err(differs(format!("it has more than {size} bytes"))) }
 }
 
-fn write_whole(file: &File, mut bytes: &[u8]) -> io::Result<()> {
-    let mut place = 0;
+fn write_whole(file: &File, mut bytes: &[u8], mut place: u64) -> io::Result<()> {
     while !bytes.is_empty() {
         let written = file.seek_write(bytes, place)?;
         if written == 0 {
@@ -757,10 +1096,66 @@ fn write_whole(file: &File, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the whole file, block by block. Before each one, `ready` waits until it can be read up to
-/// that point, and says whether to go on. `None` if it said no.
+/// Reads the block that starts there, which has to be whole unless it is the last one.
+///
+/// Always from a multiple of the block, and into a whole one: that is what reading straight from the
+/// drive asks for.
+fn read_block(file: &File, block: &mut [u8], place: u64, end: u64) -> io::Result<usize> {
+    let bytes = file.seek_read(block, place)?;
+    let expected = (block.len() as u64).min(end - place);
+    // Reading up to a point that is not the end, there may be more.
+    if (bytes as u64) < expected {
+        return Err(differs(format!("it ended after {} bytes", place + bytes as u64)));
+    }
+    Ok(expected as usize)
+}
+
+/// Reads a file from one point to another in a thread of its own, so that reading one drive and
+/// writing in the other happen at the same time. `each` gets where the block goes, its room, and how
+/// much of it counts, and says whether to go on.
+fn read_ahead(
+    file: &File,
+    start: u64,
+    end: u64,
+    failed: impl Fn(io::Error) -> Outcome,
+    mut each: impl FnMut(u64, &mut [u8], usize) -> Result<bool, Outcome>,
+) -> Result<(), Outcome> {
+    thread::scope(|scope| {
+        let (full, arriving) = sync_channel(AHEAD);
+        let (empty, used) = channel();
+        for _ in 0..AHEAD {
+            let _ = empty.send(Pages::new(BLOCK));
+        }
+        scope.spawn(move || {
+            let mut place = start;
+            while place < end {
+                // It only fails if the other side left before the end.
+                let Ok(mut pages) = used.recv() else { return };
+                let read = read_block(file, pages.bytes(), place, end);
+                place = read.as_ref().map_or(end, |&bytes| place + bytes as u64);
+                if full.send(read.map(|bytes| (pages, bytes))).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut place = start;
+        for block in arriving {
+            let (mut pages, bytes) = block.map_err(&failed)?;
+            if !each(place, pages.bytes(), bytes)? {
+                break;
+            }
+            place += bytes as u64;
+            let _ = empty.send(pages);
+        }
+        Ok(())
+    })
+}
+
+/// Reads a file from one point to its end, block by block. Before each one, `ready` waits until it
+/// can be read up to that point, and says whether to go on. `None` if it said no.
 fn hash(
     file: &File,
+    start: u64,
     size: u64,
     ready: &dyn Fn(u64) -> bool,
     read: &dyn Fn(u64),
@@ -768,16 +1163,12 @@ fn hash(
     let mut pages = Pages::new(size.min(BLOCK as u64) as usize);
     let buffer = pages.bytes();
     let mut hasher = Hasher::new();
-    let mut place = 0;
+    let mut place = start;
     while place < size {
         if !ready((place + buffer.len() as u64).min(size)) {
             return Ok(None);
         }
-        // Always from a multiple of the block, and for a whole block: only the end may be shorter.
-        let bytes = file.seek_read(buffer, place)?;
-        if bytes as u64 != (buffer.len() as u64).min(size - place) {
-            return Err(differs(format!("it ended after {} bytes", place + bytes as u64)));
-        }
+        let bytes = read_block(file, buffer, place, size)?;
         hasher.update(&buffer[..bytes]);
         read(bytes as u64);
         place += bytes as u64;

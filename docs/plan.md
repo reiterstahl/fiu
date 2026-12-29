@@ -70,14 +70,25 @@ Cómo quedó:
 
 Se guarda en `%LOCALAPPDATA%\Fiu\unfinished`, con la ruta del origen y del destino, y se borra al terminar.
 
-**Falta:** avisar si alguien apaga la PC a mitad de una copia, que necesita una ventana (fase 5), y retomar dentro de un archivo grande (fase 4).
+#### Dentro de un archivo grande
+
+Hecho el 29/12/2026, para los archivos de 16 MiB o más:
+
+- **No se confía en ningún número anotado.** El registro solo dice qué temporal es de qué archivo. Al volver, Fiu lee del disco lo que ya había, lo compara con el original y sigue desde el primer bloque distinto. Por eso sirve igual después de un apagón, y si el original cambió, la copia es del nuevo.
+- **`CopyFile2` alcanza para la primera parte.** Lo que falta lo copia un motor propio, que lee un disco y escribe en el otro al mismo tiempo.
+- **Windows borra lo copiado si se le pide «detener»,** al revés de lo que dice su documentación. Solo lo deja si se le dice que es una pausa, y entonces escribe sus propias notas sobre el comienzo del archivo. Fiu guarda ese comienzo en memoria y lo repone. `crates/lab` lo comprueba en cada corrida.
+- **Probado** ✔ posponiendo varias veces seguidas, matando el proceso en momentos distintos, dañando a propósito lo que ya había, y desconectando el origen o el destino en NTFS, exFAT y una carpeta de red.
+- **Si el servidor no suelta el archivo** después de un corte, Fiu espera un minuto. Si no alcanza, lo copia de nuevo y avisa del temporal que quedó.
+- **Lo que empieza de nuevo:** los archivos comprimidos, cifrados o dispersos de NTFS, y los que tienen atributos extendidos.
+
+De paso aparecieron tres errores, ya corregidos. Una copia a la raíz de una carpeta de red no se anotaba, así que no se podía retomar. Cancelar un reintento podía dar por seguros archivos que un corte había dejado en duda. Y la ventana podía decir que había comprobado cuando no lo había hecho. Los dos últimos los encontró Chatcito al revisar el código.
 
 ### 4. USB, red y velocidad
 
 - Discos exFAT y carpetas de red, con sus límites explicados a quien los usa.
 - Comparación con TeraCopy, FastCopy, Robocopy y el Explorador.
 - Cuántos archivos a la vez conviene en cada tipo de disco.
-- Retomar dentro de un archivo grande. `CopyFile2` no alcanza para esto: hace falta un motor propio, y se decide con las mediciones.
+- Retomar dentro de un archivo grande ✔ (ver la fase 3).
 
 **Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
 
@@ -110,6 +121,14 @@ Hecho el 29/12/2026, y probado en un Windows 11 virtual:
 - **Cuántos archivos a la vez** ✔. Ocho entre discos que no pierden tiempo saltando de un archivo a otro (SSD internos), y uno en los demás. Los de 16 MiB o más, de a dos: más no fue más rápido, y todos quedarían por la mitad en un corte.
 
 De paso apareció un error, ya corregido: si se iba un disco exFAT de **origen**, Fiu creía que alguien había borrado los archivos y daba la copia por terminada.
+
+También el 29/12/2026, sobre la segunda maqueta:
+
+- **Los botones** son planos y de ángulos rectos, y se iluminan al pasar por encima.
+- **Doble clic en la ventana** muestra los archivos en curso con su avance, los últimos en llegar y los que fallaron, con su motivo.
+- **Reintentar** uno o todos. Mientras copia, queda anotado para el final.
+- **Posponer** suelta los discos y la memoria, y deja la copia en pendientes. Si había otra en cola, empieza. **Detener** borra lo que quedó por la mitad.
+- **Colores:** claro, oscuro, como Windows u OLED con negro sólido, y ocho colores de acento. En cada tema se oscurecen o aclaran lo justo para que se vean.
 
 Falta: usarla unos días en una PC de verdad.
 
@@ -152,9 +171,9 @@ Es la única función que borra originales, así que llega cuando el motor ya ti
 - Con `--verify none`, un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.
 - Aun comprobando, queda la memoria interna del propio disco. Fiu le pide que guarde todo antes de releer, pero no puede confirmar que lo haya hecho.
 - Un apagón o un cierre forzado puede dejar un temporal `.fiu-….tmp` junto al destino. Se borra al retomar esa copia, y no estorba si no se retoma.
-- Un archivo grande que quedó por la mitad empieza de nuevo.
+- Al posponer, el espacio de lo que ya llegó sigue ocupado en el destino, en un temporal `.fiu-….tmp`. Se borra al quitar la copia de pendientes, si el disco está conectado.
 - En la red, Windows no permite pedirle al servidor que asegure los nombres de una carpeta. El contenido de cada archivo sí se manda y se vuelve a leer, pero no se puede saber si el servidor contestó desde su memoria.
-- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian, pero no se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Fiu tiene que informarlo antes de la fase 6, que borra originales.
+- NTFS permite guardar datos adicionales dentro de un archivo («flujos»). Se copian y se comparan. exFAT y FAT32 no los admiten, y Windows los descarta sin avisar. Fiu tiene que informarlo antes de la fase 6, que borra originales.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
 - Al reemplazar en exFAT, un corte de luz en el instante exacto del cambio de nombre puede dejar el disco sin ninguno de los dos nombres. NTFS lleva un registro que lo evita; exFAT, no.
 - Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
@@ -183,6 +202,18 @@ Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/l
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
 8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
 9. **Windows puede seguir nombrando la letra de un disco que ya no está.** ✔ Y después dársela a otro. Por eso Fiu tiene que preguntar por el volumen, nunca por la letra.
+
+## Antes de la primera versión pública
+
+Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
+
+| Qué | Cómo está |
+|---|---|
+| Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Falta avisar cuando el destino no los admite |
+| Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
+| Que lo guardado sobreviva a un apagón | Falta: cortar de golpe un Windows virtual entero, no solo el proceso |
+| Pruebas largas de cancelar y retomar | Falta: horas seguidas, con cortes al azar |
+| Comparación con FastCopy, TeraCopy y Robocopy | Falta, y tiene que poder repetirla cualquiera |
 
 ## Pruebas y costos
 

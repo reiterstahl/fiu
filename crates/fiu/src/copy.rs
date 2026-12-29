@@ -24,7 +24,7 @@ static ENDED: AtomicBool = AtomicBool::new(false);
 
 /// Runs on a thread that Windows creates for it.
 unsafe extern "system" fn on_control(event: u32) -> i32 {
-    CONTROL.cancel();
+    CONTROL.postpone();
     if event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT {
         // The window is being closed or the computer is shutting down. Windows gives five seconds,
         // and ends the program as soon as this returns.
@@ -209,7 +209,8 @@ fn tell(summary: &Summary, time: Duration) -> u8 {
         eprintln!("Not copied: {}: {reason}.", path.display());
         return USAGE;
     }
-    for Problem { path, trouble } in &summary.problems {
+    for problem in &summary.problems {
+        let Problem { path, trouble, .. } = &**problem;
         let path = path.display();
         match trouble {
             Trouble::Exists => eprintln!("Left as it was: {path}: it already exists."),

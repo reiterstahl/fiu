@@ -6,6 +6,7 @@ use std::sync::{Condvar, Mutex, PoisonError};
 #[derive(Default)]
 pub struct Control {
     cancelled: AtomicBool,
+    keep: AtomicBool,
     paused: AtomicBool,
     /// Whoever is waiting because of a pause.
     waiting: Mutex<()>,
@@ -16,6 +17,7 @@ impl Control {
     pub const fn new() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            keep: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             waiting: Mutex::new(()),
             changed: Condvar::new(),
@@ -25,6 +27,19 @@ impl Control {
     /// For good. What was halfway is deleted, and what was done stays.
     pub fn cancel(&self) {
         self.set(&self.cancelled, true);
+    }
+
+    /// For now. A big file that is halfway stays there, to go on from that point another day, and
+    /// every file and drive is let go.
+    pub fn postpone(&self) {
+        // Before, or somebody could notice that it stopped and not why.
+        self.keep.store(true, Ordering::SeqCst);
+        self.cancel();
+    }
+
+    /// Whether what is halfway will be useful later.
+    pub fn is_postponed(&self) -> bool {
+        self.keep.load(Ordering::SeqCst)
     }
 
     /// What is halfway waits where it is, with its files open.

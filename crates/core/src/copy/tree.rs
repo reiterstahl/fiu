@@ -7,9 +7,9 @@
 //! Every folder stays open, without permission to rename or delete it, until its last file is done.
 //! Nobody can replace it with a link that leads somewhere else in the meantime.
 
-use super::file::{self, Seen, copy_located, copy_one, failed, final_name};
+use super::file::{self, BIG, Seen, copy_located, copy_one, failed, final_name};
 use super::report::{MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Summary, Trouble};
-use super::{Clash, Decision, Judge, Leftover, Outcome, Request, Verify};
+use super::{Clash, Decision, Doing, Judge, Leftover, Outcome, Request, Verify};
 use crate::journal::Resolved;
 use crate::volume::{self, is_present, real_path};
 use crate::win32::{self, Identity};
@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
+use std::time::Duration;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -42,6 +43,7 @@ pub fn copy(request: &Request) -> Summary {
         request,
         summary: Mutex::default(),
         drives: OnceLock::new(),
+        roots: OnceLock::new(),
         lost: AtomicBool::new(false),
         destination: OnceLock::new(),
     };
@@ -50,6 +52,9 @@ pub fn copy(request: &Request) -> Summary {
         match locate(request) {
             Ok(root) => {
                 record.drives(&root.source_path, &root.destination_path);
+                let _ = record
+                    .roots
+                    .set([&root.source_path, &root.destination_path].map(PathBuf::clone));
                 if let Ok(identity) = win32::identity(&root.destination) {
                     let _ = record.destination.set(identity);
                 }
@@ -215,9 +220,7 @@ struct Job {
     size: u64,
 }
 
-/// From this size on, a file is a job for the drive and not for the processor.
-const BIG: u64 = 16 << 20;
-/// How many of those at once. More are not faster, and they would all be halfway if the power went
+/// How many big files at once. More are not faster, and they would all be halfway if the power went
 /// out.
 const BIG_AT_ONCE: usize = 2;
 
@@ -294,8 +297,21 @@ fn work(
                 };
                 let source = job.folder.source_path.join(&job.name);
                 let destination = job.folder.destination_path.join(name);
+                if let Some(among) = request.among
+                    && !among.iter().any(|path| relative.starts_with(path))
+                    // What is there only has to be confirmed.
+                    && !request.resumed().is_some_and(|journal| journal.knows_file(&relative))
+                {
+                    request.progress.left(job.size);
+                    record.lock().untried += 1;
+                    finish(job.folder, record);
+                    continue;
+                }
                 let may_exist = !job.folder.is_new;
-                let _turn = (job.size >= BIG).then(|| turns.take());
+                let _turn = (job.size >= BIG).then(|| {
+                    let _waiting = request.progress.follow(&source, job.size, Doing::Waiting);
+                    turns.take()
+                });
                 let report = copy_one(request, &source, &destination, &relative, may_exist, None);
                 if let (Outcome::Conflict { .. }, Some(ask)) = (&report.outcome, &ask) {
                     // It only fails if that thread died, and then the panic is on its way.
@@ -633,6 +649,8 @@ struct Record<'a> {
     summary: Mutex<Summary>,
     /// The start of the real paths of the source and the destination, and how a person knows them.
     drives: OnceLock<[(PathBuf, PathBuf); 2]>,
+    /// The real paths of both folders, when copying one.
+    roots: OnceLock<[PathBuf; 2]>,
     lost: AtomicBool,
     /// The folder where everything goes.
     destination: OnceLock<Identity>,
@@ -684,6 +702,12 @@ impl Record<'_> {
             }
         }
         volume::friendly(path)
+    }
+
+    /// What both sides have in common of a real path, if it is about something in particular.
+    fn relative(&self, path: &Path) -> Option<PathBuf> {
+        let rest = self.roots.get()?.iter().find_map(|root| path.strip_prefix(root).ok())?;
+        (!rest.as_os_str().is_empty()).then(|| rest.to_owned())
     }
 
     /// Cleans what an abrupt end left in a folder of the destination.
@@ -749,8 +773,15 @@ impl Record<'_> {
     }
 
     fn failed(&self, path: &Path, stage: Stage, error: io::Error) {
-        if self.is_lost() {
-            return;
+        // What was open fails a moment before Windows admits that the drive is gone.
+        for _ in 0..20 {
+            if self.is_lost() {
+                return;
+            }
+            if !win32::is_cut(&error) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
         }
         self.lock().worth_retrying = true;
         self.error(path, Trouble::Failed { stage, error });
@@ -772,23 +803,25 @@ impl Record<'_> {
 
     fn conflict(&self, path: &Path, trouble: Trouble) {
         self.request.progress.conflict();
-        let path = self.shown(path);
-        let mut summary = self.lock();
-        summary.conflicts += 1;
-        keep(&mut summary, path, trouble);
+        self.keep(path, trouble, |summary| &mut summary.conflicts);
     }
 
     fn error(&self, path: &Path, trouble: Trouble) {
         self.request.progress.error();
-        let path = self.shown(path);
-        let mut summary = self.lock();
-        summary.errors += 1;
-        keep(&mut summary, path, trouble);
+        self.keep(path, trouble, |summary| &mut summary.errors);
     }
-}
 
-fn keep(summary: &mut Summary, path: PathBuf, trouble: Trouble) {
-    if summary.problems.len() < MAX_PROBLEMS {
-        summary.problems.push(Problem { path, trouble });
+    fn keep(&self, path: &Path, trouble: Trouble, count: fn(&mut Summary) -> &mut u64) {
+        let relative = match trouble {
+            Trouble::Leftover(_) => None,
+            _ => self.relative(path),
+        };
+        let problem = Arc::new(Problem { path: self.shown(path), relative, trouble });
+        self.request.progress.problem(&problem);
+        let mut summary = self.lock();
+        *count(&mut summary) += 1;
+        if summary.problems.len() < MAX_PROBLEMS {
+            summary.problems.push(problem);
+        }
     }
 }
