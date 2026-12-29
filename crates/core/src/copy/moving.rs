@@ -117,6 +117,7 @@ fn try_rename(request: &Request, record: &Record) -> Result<bool, Outcome> {
         let _ =
             folder.map(|folder| win32::open_folder(folder).and_then(|it| win32::flush_folder(&it)));
     }
+    let _ = volume::settle(&source);
     Ok(true)
 }
 
@@ -328,7 +329,7 @@ pub(crate) fn take_away(request: &Request, journal: &Journal, summary: Summary) 
 }
 
 /// The content of every folder of the copy is already in its drive. This is for the ones above,
-/// which may have been created for it.
+/// which may have been created for it, up to the root, which is the one that counts on exFAT.
 fn secure(destination: &Path) -> Result<(), Outcome> {
     for folder in destination.ancestors().skip(1) {
         match win32::open_folder(folder).and_then(|folder| win32::flush_folder(&folder)) {

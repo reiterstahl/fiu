@@ -54,7 +54,14 @@ pub fn copy(request: &Request) -> Summary {
                 if !root.is_new {
                     record.sweep(&root.destination_path, Some(Path::new("")));
                 }
+                let destination = root.destination_path.clone();
                 copy_tree(request, root, &record);
+                // After this, the journal may be gone.
+                if request.verify == Verify::Blake3
+                    && let Err(error) = volume::settle(&destination)
+                {
+                    record.failed(&destination, Stage::Flushing, error);
+                }
             }
             Err(Outcome::Rejected { path, reason }) => record.reject(&path, reason),
             Err(outcome) => record.file(Report { outcome, leftover: None }),

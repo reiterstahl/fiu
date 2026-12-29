@@ -73,8 +73,9 @@ pub(super) fn copy_located(request: &Request, source: &Path, destination: &Path)
     );
     if compared
         && let Some(folder) = destination.parent()
-        && let Err(error) =
-            win32::open_folder(folder).and_then(|folder| win32::flush_folder(&folder))
+        && let Err(error) = win32::open_folder(folder)
+            .and_then(|folder| win32::flush_folder(&folder))
+            .and_then(|()| volume::settle(folder))
     {
         report.outcome = Outcome::Failed { stage: Stage::Flushing, path: folder.to_owned(), error };
     }
