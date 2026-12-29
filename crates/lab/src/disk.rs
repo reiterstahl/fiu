@@ -6,9 +6,11 @@
 //!
 //! The disk stays attached only while its handle is open: if a test dies, Windows unplugs it.
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,10 +25,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::Storage::Vhd::{
     ATTACH_VIRTUAL_DISK_FLAG_NONE, AttachVirtualDisk, DETACH_VIRTUAL_DISK_FLAG_NONE,
-    DetachVirtualDisk, OPEN_VIRTUAL_DISK_FLAG_NONE, OpenVirtualDisk, VIRTUAL_DISK_ACCESS_ATTACH_RW,
-    VIRTUAL_DISK_ACCESS_DETACH, VIRTUAL_DISK_ACCESS_GET_INFO, VIRTUAL_STORAGE_TYPE,
-    VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
+    DetachVirtualDisk, GetVirtualDiskPhysicalPath, OPEN_VIRTUAL_DISK_FLAG_NONE, OpenVirtualDisk,
+    VIRTUAL_DISK_ACCESS_ATTACH_RW, VIRTUAL_DISK_ACCESS_DETACH, VIRTUAL_DISK_ACCESS_GET_INFO,
+    VIRTUAL_STORAGE_TYPE, VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT,
 };
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
 
 /// Creating disks needs this variable set to 1, besides an elevated console.
 pub const PERMISSION: &str = "FIU_LAB";
@@ -100,9 +104,36 @@ impl VirtualDisk {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the disk has no letter"))
     }
 
-    /// The file that plays the part of the drive.
-    pub fn image(&self) -> &Path {
-        &self.image
+    /// How many bytes were read from the drive itself since it was plugged in. What Windows answers
+    /// from its memory does not count.
+    pub fn bytes_read(&self) -> io::Result<u64> {
+        let disk = self.attached.as_ref().ok_or_else(|| io::Error::other("it is unplugged"))?;
+        let mut path = [0_u16; 64];
+        let mut size = size_of_val(&path) as u32;
+        // SAFETY: the handle is open, and `size` is the one of `path` in bytes.
+        win32(unsafe {
+            GetVirtualDiskPhysicalPath(disk.as_raw_handle(), &mut size, path.as_mut_ptr())
+        })?;
+        let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+        // Asking for no access at all is enough to look at the counters.
+        let drive = File::options().access_mode(0).open(OsString::from_wide(&path[..end]))?;
+        let mut counters = DISK_PERFORMANCE::default();
+        let mut returned = 0;
+        // SAFETY: the pointer and the size describe `counters`, which outlives the call, and there is
+        // no input.
+        check(unsafe {
+            DeviceIoControl(
+                drive.as_raw_handle(),
+                IOCTL_DISK_PERFORMANCE,
+                ptr::null(),
+                0,
+                ptr::from_mut(&mut counters).cast(),
+                size_of_val(&counters) as u32,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        })?;
+        Ok(counters.BytesRead.cast_unsigned())
     }
 
     /// The identity that survives a change of letter.
