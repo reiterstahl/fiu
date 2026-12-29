@@ -98,7 +98,21 @@ Hecho el 29/12/2026, sin tocar equipos reales:
 - **Una carpeta copiada dentro de sí misma por la red** ✔. Con otro nombre no se nota antes de empezar, así que Fiu se detiene al encontrarse con su propio destino.
 - **Archivos de 4 GiB o más en FAT32** ✔. Windows dice «no hay espacio» aunque el disco esté vacío. Fiu explica la verdadera causa.
 
-Falta, y necesita equipos de verdad: medir en la PC de Rolo, probar un USB y una carpeta de otra computadora, y comparar con TeraCopy y FastCopy.
+La comparación, el 29/12/2026, en un Windows 11 virtual de 4 núcleos, dentro del mismo disco. Segundos desde la orden hasta que el programa termina; la mediana de 3 vueltas:
+
+| | Un archivo de 2 GB | 5000 archivos de 4 KB |
+| --- | --- | --- |
+| **Fiu, comprobando** | 4,2 a 5,1 | 6,2 (8 a la vez), 10,7 (de a uno) |
+| FastCopy 5.12, comprobando | 6,7 | 10,4 |
+| TeraCopy 4.0.5, comprobando | 6,6 | 10,5 |
+| **Fiu, sin comprobar** | 2,3 a 2,4 | 4,4 a 6,0 |
+| FastCopy, sin comprobar | 3,1 | 5,3 |
+| TeraCopy, sin comprobar | 3,7 | 7,4 |
+| Robocopy, sin comprobar | 2,0 a 3,0 | 2,1 (8 a la vez), 4,0 (de a uno) |
+
+Es una máquina virtual y son tres vueltas: sirve para saber que Fiu no se queda atrás, no para anunciar cifras. TeraCopy abre una ventana, que cuesta más o menos un segundo. Se repite con `tools\measure.ps1`.
+
+Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y una carpeta de otra computadora.
 
 ### 5. La ventana
 
@@ -152,7 +166,11 @@ Probado el 29/12/2026 en un Windows 11 virtual, contando quién hizo cada copia:
 - **Las hace Windows** ✔: duplicar, una carpeta sin permiso, un archivo de un ZIP, con la opción apagada y con `fiuw.exe` dañado a propósito.
 - **El instalador** ✔ actualiza y desinstala aunque el Explorador tenga cargada la extensión, y recuerda si se desmarcó la opción.
 
-Falta: usarla unos días, y convivir con TeraCopy instalado.
+Desde la 0.0.9, **una actualización vale en el acto**. El Explorador nunca suelta la extensión que cargó, así que cada versión lleva nombre y número propios, y toma la nueva sin reiniciar. Antes seguía con la vieja: quien venía de una versión sin «mover» veía que cortar y pegar lo hacía Windows.
+
+**Con TeraCopy 4 instalado**, su propio panel aparece antes, en cada pegada, y pregunta quién copia. Si se elige «Explorer», copia o mueve Fiu.
+
+Falta: usarla unos días.
 
 ### 6. Mover
 
@@ -231,7 +249,7 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
 | Que lo guardado sobreviva a un apagón | Falta: cortar de golpe un Windows virtual entero, no solo el proceso |
 | Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 556 copias y movidas con al menos 479 cortes por la mitad, sin perder nada ✔ 29/12/2026. Falta dejarla horas seguidas |
-| Comparación con FastCopy, TeraCopy y Robocopy | Falta, y tiene que poder repetirla cualquiera |
+| Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
 
 ## Pruebas y costos
 

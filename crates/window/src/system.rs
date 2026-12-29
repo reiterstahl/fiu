@@ -36,9 +36,8 @@ const KEY: PCWSTR = w!("Software\\Fiu");
 const VERIFY: PCWSTR = w!("Verify");
 const EXPLORER: PCWSTR = w!("Explorer");
 const LEAVE: PCWSTR = w!("Leave");
-/// Where the installer says which library the Explorer has to load.
-const LIBRARY: PCWSTR =
-    w!("Software\\Classes\\CLSID\\{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}\\InprocServer32");
+/// Where the installer tells the Explorer about Fiu.
+const HANDLER: PCWSTR = w!("Software\\Classes\\Directory\\shellex\\DragDropHandlers\\Fiu");
 const FOLDER: PCWSTR = w!("LastFolder");
 const SHADE: PCWSTR = w!("Theme");
 const ACCENT: PCWSTR = w!("Accent");
@@ -95,7 +94,7 @@ pub fn save_leaves(yes: bool) {
 
 /// Whether Fiu makes the copies of the Explorer, or `None` if it is not installed there.
 pub fn copies_for_explorer() -> Option<bool> {
-    text(LIBRARY, PCWSTR::null())?;
+    text(HANDLER, PCWSTR::null())?;
     Some(number(KEY, EXPLORER) == Some(1))
 }
 

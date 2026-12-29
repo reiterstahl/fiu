@@ -30,8 +30,16 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\Fiu"
 !define PATHS "Software\Microsoft\Windows\CurrentVersion\App Paths\fiuw.exe"
 
-; The library that the Explorer loads. The same number as in crates/shell/src/lib.rs.
-!define CLASS "{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}"
+; The library that the Explorer loads, which it never lets go of until it ends. With another name and
+; another number in each version, it takes the new one without having to start again. The beginning of
+; the number is the same as in crates/shell/src/lib.rs.
+!searchparse "${VERSION}" "" MAJOR "." MINOR "." PATCH
+!define /intfmt A "%02X" "${MAJOR}"
+!define /intfmt B "%02X" "${MINOR}"
+!define /intfmt C "%04X" "${PATCH}"
+!define FAMILY "{6F1B9D52-3C0E-4D7A-9A5E-"
+!define CLASS "${FAMILY}F10C${A}${B}${C}}"
+!define LIBRARY "fiu_shell-${VERSION}.dll"
 !define CLASSES "Software\Classes"
 
 !define MUI_ICON "..\arte\fiu.ico"
@@ -107,21 +115,31 @@ ${PHRASE} NEEDS "Fiu needs 64-bit Windows 10 or later." "Fiu necesita Windows 10
   Sleep 200
 !macroend
 
-; The Explorer may have the library loaded. Then it cannot be deleted, but it can be moved away, and
-; the Explorer goes on with the old one until it ends.
-!macro PUT_LIBRARY_AWAY
-  Delete "$INSTDIR\fiu_shell.dll"
-  ${If} ${FileExists} "$INSTDIR\fiu_shell.dll"
+; Forgets the library of whatever version was here. The Explorer may have it loaded: then it cannot
+; be deleted, but it can be moved away.
+!macro PUT_LIBRARIES_AWAY
+  ReadRegStr $0 HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu" ""
+  StrLen $1 "${FAMILY}"
+  StrCpy $1 $0 $1
+  ${If} $1 == "${FAMILY}"
+    DeleteRegKey HKCU "${CLASSES}\CLSID\$0"
+  ${EndIf}
+  Delete "$INSTDIR\fiu_shell.*.old"
+  Delete "$INSTDIR\fiu_shell*.dll"
+  FindFirst $2 $3 "$INSTDIR\fiu_shell*.dll"
+  ${DoWhile} $3 != ""
     GetTempFileName $0
     Delete "$0"
     ClearErrors
-    Rename "$INSTDIR\fiu_shell.dll" "$0"
+    Rename "$INSTDIR\$3" "$0"
     ${If} ${Errors}
       ; The folder for temporary files is in another drive.
       System::Call 'kernel32::GetTickCount() i.r0'
-      Rename "$INSTDIR\fiu_shell.dll" "$INSTDIR\fiu_shell.$0.old"
+      Rename "$INSTDIR\$3" "$INSTDIR\fiu_shell.$0.old"
     ${EndIf}
-  ${EndIf}
+    FindNext $2 $3
+  ${Loop}
+  FindClose $2
 !macroend
 
 ; So that the Explorer notices without starting again.
@@ -137,11 +155,10 @@ Section "Fiu"
   File "${FROM}\fiuw.exe"
   File "${FROM}\fiu.exe"
   File "..\LICENSE"
-  Delete "$INSTDIR\fiu_shell.*.old"
-  !insertmacro PUT_LIBRARY_AWAY
-  File "${FROM}\fiu_shell.dll"
+  !insertmacro PUT_LIBRARIES_AWAY
+  File "/oname=${LIBRARY}" "${FROM}\fiu_shell.dll"
   WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}" "" "Fiu"
-  WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "" "$INSTDIR\fiu_shell.dll"
+  WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "" "$INSTDIR\${LIBRARY}"
   WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "ThreadingModel" "Apartment"
   WriteRegStr HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
   WriteRegStr HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
@@ -198,9 +215,9 @@ FunctionEnd
 Section "Uninstall"
   SetRegView 64
   !insertmacro CLOSE_FIU
+  !insertmacro PUT_LIBRARIES_AWAY
   DeleteRegKey HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu"
   DeleteRegKey HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu"
-  DeleteRegKey HKCU "${CLASSES}\CLSID\${CLASS}"
   !insertmacro TELL_EXPLORER
   DeleteRegKey HKCU "Software\Fiu"
   DeleteRegKey HKCU "${PATHS}"
@@ -211,8 +228,6 @@ Section "Uninstall"
   Delete "$INSTDIR\fiuw.exe"
   Delete "$INSTDIR\fiu.exe"
   Delete "$INSTDIR\LICENSE"
-  !insertmacro PUT_LIBRARY_AWAY
-  Delete "$INSTDIR\fiu_shell.*.old"
   Delete "$INSTDIR\Desinstalar.exe"
   RMDir "$INSTDIR"
 SectionEnd
