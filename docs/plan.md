@@ -128,6 +128,7 @@ También el 29/12/2026, sobre la segunda maqueta:
 - **Doble clic en la ventana** muestra los archivos en curso con su avance, los últimos en llegar y los que fallaron, con su motivo.
 - **Reintentar** uno o todos. Mientras copia, queda anotado para el final.
 - **Posponer** suelta los discos y la memoria, y deja la copia en pendientes. Si había otra en cola, empieza. **Detener** borra lo que quedó por la mitad.
+- **Se cierra sola** a los 4 segundos de terminar, solo si todo salió bien y no queda nada pendiente. Con un problema, una pregunta o alguien usándola, se queda. Se apaga en el menú.
 - **Colores:** claro, oscuro, como Windows u OLED con negro sólido, y ocho colores de acento. En cada tema se oscurecen o aclaran lo justo para que se vean.
 
 Falta: usarla unos días en una PC de verdad.
@@ -140,7 +141,7 @@ Windows arma un menú cada vez que alguien suelta o pega archivos en una carpeta
 
 - **Lo que sigue siendo de Windows:** mover, los accesos directos, duplicar en la misma carpeta, los destinos que piden administrador, lo que no tiene ruta propia (teléfonos, archivos dentro de un ZIP) y lo que otro programa dejó en la carpeta temporal, porque puede borrarlo enseguida.
 - **La extensión vive dentro del Explorador**, así que hace lo mínimo: anota qué copiar y abre `fiuw.exe`. Un error suyo no sale de ella, y si Fiu no se puede abrir, copia Windows.
-- **La ventana no aparece** si la copia tarda menos de 0,7 s y no hay nada que preguntar. Si aparece, se cierra sola a los 2,5 s de terminar bien.
+- **La ventana no aparece** si la copia tarda menos de 0,7 s y no hay nada que preguntar. Si aparece, se cierra sola a los 2,5 s de terminar bien, salvo que se haya apagado esa opción.
 - **Se elige** en el instalador y en el menú de Fiu. Una instalación silenciosa no lo activa.
 - **Lo que se pierde:** Ctrl+Z en el Explorador no deshace una copia hecha por Fiu.
 

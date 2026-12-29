@@ -166,6 +166,8 @@ pub struct App {
     store: Option<Store>,
     pub verify: bool,
     pub looks: Looks,
+    /// Whether the window closes by itself when everything went well.
+    pub leaves: bool,
     /// Whether what arrives next is to be moved. It only lasts for one time.
     pub moves: bool,
     running: Option<(Job, Running)>,
@@ -207,6 +209,7 @@ impl App {
             store,
             verify,
             looks,
+            leaves: true,
             moves: false,
             running: None,
             queue: VecDeque::new(),
@@ -264,6 +267,20 @@ impl App {
         sight.is_some_and(|it| it.phase == Phase::Waiting || it.question.is_some())
             || self.asking() != Asking::Nothing
             || !self.troubles.is_empty()
+    }
+
+    /// Whether everything ended without any problem, and there is nothing left to do here.
+    pub fn is_settled(&self) -> bool {
+        let well = |done: &Done| {
+            matches!(done.ending, Ending::Whole | Ending::Unchecked | Ending::Skipped(_))
+        };
+        !self.is_busy()
+            && self.queue.is_empty()
+            && self.pending.is_empty()
+            && !self.is_dressing
+            && !self.speaks()
+            && self.troubles().all == 0
+            && self.done.as_ref().is_some_and(well)
     }
 
     pub fn panel(&self) -> Panel<'_> {

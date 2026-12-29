@@ -49,7 +49,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer, poner otras copias en cola y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los últimos que llegaron y los que fallaron, para reintentarlos. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
+**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer, poner otras copias en cola y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los últimos que llegaron y los que fallaron, para reintentarlos. Cuando todo sale bien se cierra sola, y eso también se puede apagar. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
 
 También mueve. En el mismo disco es inmediato. Entre dos discos copia todo, lo comprueba y recién al final borra los originales. Si algo no llegó bien, no borra ninguno.
 

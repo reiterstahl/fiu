@@ -35,6 +35,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 const KEY: PCWSTR = w!("Software\\Fiu");
 const VERIFY: PCWSTR = w!("Verify");
 const EXPLORER: PCWSTR = w!("Explorer");
+const LEAVE: PCWSTR = w!("Leave");
 /// Where the installer says which library the Explorer has to load.
 const LIBRARY: PCWSTR =
     w!("Software\\Classes\\CLSID\\{6F1B9D52-3C0E-4D7A-9A5E-F10C0B1E2D47}\\InprocServer32");
@@ -80,6 +81,15 @@ fn save_yes(name: PCWSTR, yes: bool) {
 
 pub fn save_verifies(yes: bool) {
     save_yes(VERIFY, yes);
+}
+
+/// Whether the window closes by itself. On unless somebody turned it off.
+pub fn leaves() -> bool {
+    number(KEY, LEAVE) != Some(0)
+}
+
+pub fn save_leaves(yes: bool) {
+    save_yes(LEAVE, yes);
 }
 
 /// Whether Fiu makes the copies of the Explorer, or `None` if it is not installed there.
