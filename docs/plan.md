@@ -1,0 +1,123 @@
+# Plan de Fiu
+
+Parte del [encargo original](prompt-semilla.md), que sigue siendo la referencia para el detalle de la fase 1. Este documento ordena el trabajo, señala dónde conviene apartarse del encargo y junta lo que falta decidir.
+
+**Regla para avanzar:** una fase se cierra cuando sus pruebas pasan en Windows real. Si algo pone en riesgo un archivo, se arregla antes de seguir.
+
+## Fases
+
+### 0. Cimientos
+
+Un proyecto donde equivocarse sea barato, antes de escribir el motor.
+
+- Paquetes de Rust: `nucleo` (la lógica de copia), `fiu` (la línea de comandos) y, más adelante, `medidor`.
+- Pruebas automáticas en Windows real. Wine no sirve para esto: no reproduce NTFS.
+- Discos virtuales que se crean y se tiran en cada corrida, para llenar un disco, desconectarlo o cambiarle la letra sin tocar uno de verdad.
+- Puntos de falla dentro del motor, para que una prueba pueda interrumpirlo en un paso exacto.
+
+**Se cierra cuando** una prueba crea un disco virtual, lo llena, lo desconecta y limpia todo sola.
+
+### 1. Copia local segura
+
+Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
+
+| Entrega | Qué queda funcionando |
+|---|---|
+| 1a. Un archivo | Temporal, copia, comprobación y nombre final sin sobrescribir. Cancelar con Ctrl+C |
+| 1b. Una carpeta | Recorrido con memoria acotada, de 1 a 32 archivos a la vez, resumen y códigos de salida |
+| 1c. Los casos difíciles | Rutas solapadas, enlaces, disco lleno, archivo ocupado, destino que aparece a último momento, byte alterado |
+| 1d. La medición | Comparación con `std::fs::copy` y Robocopy, con todas las muestras en CSV |
+
+**Se cierra cuando** pasa la tabla de pruebas del encargo y hay resultados medidos en Windows.
+
+### 2. Comprobación de verdad
+
+El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van enseguida, antes de sumar funciones.
+
+- Mandar los datos al disco antes de dar un archivo por terminado.
+- Volver a leer la copia sin pasar por la memoria de Windows.
+- Medir cuánto cuesta y decidir con ese número qué viene encendido.
+
+**Se cierra cuando** Fiu detecta un byte cambiado en el disco virtual aunque la memoria de Windows conserve el correcto.
+
+### 3. Retomar
+
+- Registro en disco de cada operación, que sobreviva a un corte en cualquier punto.
+- Reconocer el disco por su identidad y no por su letra.
+- Al volver, revisar lo confirmado antes de confiar en ello.
+- Que la PC no se duerma a mitad de una copia, y avisar si alguien la apaga.
+- Después, retomar dentro de un archivo grande.
+
+**Se cierra cuando** se mata el proceso en cada paso del motor, cientos de veces, y siempre retoma sin perder, duplicar ni dañar nada.
+
+### 4. USB, red y velocidad
+
+- Discos exFAT y carpetas de red, con sus límites explicados a quien los usa.
+- Comparación con TeraCopy, FastCopy, Robocopy y el Explorador.
+- Calcular BLAKE3 mientras se lee, para ahorrar una lectura del original.
+- Cuántos archivos a la vez conviene en cada tipo de disco.
+
+**Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
+
+### 5. La ventana
+
+- Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.
+- Ventana Win32 directa, en español e inglés, clara y oscura, como Zas y Pidi.
+- La interfaz no toca archivos: le pide todo al mismo motor de las fases anteriores.
+
+**Se cierra cuando** se puede usar todos los días en lugar del Explorador para copiar.
+
+### 6. Mover
+
+Es la única función que borra originales, así que llega cuando el motor ya tiene uso real.
+
+- En el mismo disco, cambiar el nombre.
+- Entre discos: copiar, comprobar, asegurar en disco, revisar que el original no cambió y recién ahí borrarlo.
+
+**Se cierra cuando** cortar en cualquier paso deja siempre al menos una copia completa.
+
+### 7. Salir a la calle
+
+- «Copiar con Fiu» en el Explorador, instalador, versión portable y web.
+- Firma de código, y revisión del repositorio antes de hacerlo público.
+
+## Dónde este plan se aparta del encargo
+
+| Encargo | Plan | Por qué |
+|---|---|---|
+| La durabilidad ante cortes queda para después | Fase 2 | Es la obsesión del proyecto |
+| Mover va antes que la interfaz | La ventana va antes | Mover es lo más riesgoso y conviene que llegue con el motor ya usado |
+| Nombre provisional `copia` | `fiu` | Ya tiene nombre |
+
+## Lo que apareció al revisar el encargo
+
+Los puntos marcados con ⚠ son hipótesis que hay que probar en Windows.
+
+1. **«Verificado» puede no decir nada del disco.** Si la copia se relee enseguida, Windows puede contestar desde su memoria. Se evita vaciando a disco y releyendo con `FILE_FLAG_NO_BUFFERING`. Queda un límite: la memoria interna del propio disco, que Windows no controla del todo. Hasta la fase 2, los resultados tienen que decir «contenido comparado» y no «verificado en disco».
+2. **Hay un hueco entre comprobar y publicar.** Si el temporal se cierra después de calcular el hash, otro programa puede cambiarlo antes del renombrado. Se cierra abriéndolo una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para comprobar y para renombrar. ⚠
+3. **Los archivos de solo lectura complican la limpieza.** `CopyFile2` conserva los atributos, así que el temporal también queda de solo lectura y un borrado común falla. Existe `FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE` para eso.
+4. **Los permisos no se copian.** Lo dice la documentación de `CopyFile2`: el archivo nuevo no recibe los del original. Las fechas no las menciona, así que hay que comprobarlas una por una.
+5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ⚠
+6. **En discos FAT, la identidad de un archivo puede cambiar.** Está documentado para FAT; en exFAT hay que comprobarlo. Retomar en un USB no puede depender solo de ella.
+7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
+8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
+
+## Pruebas y costos
+
+Mientras el repositorio sea privado, GitHub cobra los minutos: 0,010 USD por minuto en Windows y 0,006 en Linux, después de lo incluido en la cuenta. Por eso:
+
+- las pruebas de Windows corren en los pull requests, no en cada cambio;
+- los archivos que dejan las corridas se borran a los 7 días;
+- las mediciones de velocidad no salen de ahí: un equipo compartido no da tiempos confiables.
+
+Los discos, la red y las colecciones reales no se usan sin permiso para cada prueba.
+
+## Por decidir
+
+| Pregunta | Propuesta | Hace falta para |
+|---|---|---|
+| ¿El código va en inglés, como pide el encargo, o en español, como Zas y Pidi? | Español, por ser hermanos | Fase 0 |
+| ¿La comprobación viene encendida? El encargo la trae apagada | Encendida; apagarla es una elección | Fase 1 |
+| ¿Fiu podrá reemplazar un archivo existente si la persona lo pide? | Sí, desde la ventana y nunca por defecto | Fase 5 |
+| ¿Los discos USB de la colección son exFAT o NTFS? | — | Fase 4 |
+| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | — | Fase 4 |

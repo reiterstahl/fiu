@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-22 -46 303 202" role="img" aria-labelledby="fiu-title fiu-desc">
+  <title id="fiu-title">Fiu</title>
+  <desc id="fiu-desc">Un rayo naranja ocupa el lugar del punto sobre la i de Fiu.</desc>
+  <g fill="#16181D">
+    <path d="M0 0H96V26H28V51H79V77H28V124H0Z"/>
+    <path d="M110 45H138V124H110Z"/>
+    <path d="M157 43H185V83C185 96 192 102 205 102C220 102 231 93 231 79V43H259V124H231V114C223 122 212 126 198 126C172 126 157 111 157 86Z"/>
+  </g>
+  <path fill="#FF4F2E" d="M121 -8H148L131 9H147L111 39L118 19H101Z"/>
+</svg>

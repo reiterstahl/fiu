@@ -1,0 +1,82 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="arte/fiu-animado-fondo-oscuro.svg">
+  <img src="arte/fiu-animado.svg" width="288" alt="Fiu">
+</picture>
+
+**Arrastrá. Fiu. Ya está allá, y está entero.**
+
+Un copiador de archivos sencillo para Windows, con una sola obsesión: que tus archivos lleguen *enteros*.
+
+Hermano de **[Zas](https://github.com/reiterstahl/zas)**, el visor de imágenes, y de **[Pidi](https://github.com/reiterstahl/pidi)**, el lector de PDF.
+
+[English](README.md) · **Español**
+
+</div>
+
+> **Todavía no hay programa para descargar.** Fiu se está diseñando. Esta página cuenta lo que tiene que hacer, y el [plan](docs/plan.md) dice en qué orden.
+
+## La meta
+
+**Hacer el copiador de archivos más confiable del mundo.**
+
+Es una meta, no una afirmación. Solo lo diremos cuando lo demuestren pruebas que cualquiera pueda repetir: discos desconectados, discos llenos, apagones y archivos alterados.
+
+La velocidad viene después, y se mide con honestidad: desde que das la orden hasta que podés usar tus archivos, ya comprobados.
+
+## La consigna
+
+**Si pone en riesgo un archivo, queda afuera.**
+
+- Copiar, comprobar, retomar, mover. Nada más.
+- Sin cuentas, sin nube, sin anuncios.
+- Ante la duda, Fiu conserva las dos copias y te avisa.
+- Nada se llama «verificado» si no se volvió a leer y se comparó.
+
+## Lo que tiene que garantizar
+
+Estas son las promesas que guían el diseño. Cada una se marca cuando una prueba la demuestra.
+
+- [ ] **Nunca medio archivo.** Un archivo recibe su nombre final solo cuando está completo. Mientras tanto lleva uno temporal.
+- [ ] **Nunca sobrescribe por su cuenta.** Si ya existe algo con ese nombre, queda como estaba y Fiu te lo dice, aunque haya aparecido durante la copia.
+- [ ] **El original no se toca** mientras se copia.
+- [ ] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
+- [ ] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
+- [ ] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
+- [ ] **Al mover, borrar es lo último.** El original se va solo cuando la copia está comprobada y bien guardada.
+- [ ] **Errores claros.** Qué archivo, en qué momento y por qué.
+
+## Estado
+
+**Fase 0: cimientos.** Todavía no hay código.
+
+## Tecnología
+
+| Tecnología | Qué va a hacer acá |
+|---|---|
+| [Rust](https://www.rust-lang.org) | Todo el programa, compilado a código nativo, sin runtime ni framework de interfaz |
+| `CopyFile2` de Win32 | El primer motor de copia, con progreso y cancelación |
+| [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Comprobar que la copia es igual al original |
+
+## Estructura
+
+| Carpeta | Contenido |
+|---|---|
+| `arte` | Logo y animación |
+| `docs` | El [plan](docs/plan.md) y el [encargo original](docs/prompt-semilla.md) |
+
+## Hoja de ruta
+
+- [ ] Cimientos y banco de pruebas en un Windows real
+- [ ] Copia local segura, desde la línea de comandos
+- [ ] Comprobación que lee del disco y no de la memoria
+- [ ] Retomar después de una interrupción
+- [ ] Discos USB y red, y comparación con otros copiadores
+- [ ] La ventana: arrastrar, mirar, pausar
+- [ ] Mover
+- [ ] Integración con el Explorador, instalador y primera versión pública
+
+## Licencia
+
+Fiu es software libre bajo la [GPL-3.0](LICENSE): podés usarlo, estudiarlo, compartirlo y modificarlo. Si distribuís tu propia versión, tenés que compartir su código con la misma licencia.

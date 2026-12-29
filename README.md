@@ -1,0 +1,82 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="arte/fiu-animado-fondo-oscuro.svg">
+  <img src="arte/fiu-animado.svg" width="288" alt="Fiu">
+</picture>
+
+**Drag it. Fiu. It's there, and it's intact.**
+
+A simple file copier for Windows with one obsession: that your files arrive *whole*.
+
+Sibling of **[Zas](https://github.com/reiterstahl/zas)**, the image viewer, and **[Pidi](https://github.com/reiterstahl/pidi)**, the PDF reader.
+
+**English** · [Español](README.es.md)
+
+</div>
+
+> **There is no program to download yet.** Fiu is being designed. This page describes what it has to do, and the [plan](docs/plan.md) (in Spanish) says in what order.
+
+## The goal
+
+**To build the most reliable file copier in the world.**
+
+It is a goal, not a claim. We will only say it once tests that anyone can repeat prove it: pulled drives, full disks, sudden shutdowns and altered files.
+
+Speed comes second, and it is measured honestly: from the moment you give the order until you can use your files, already checked.
+
+## The rule
+
+**If it puts a file at risk, it stays out.**
+
+- Copy, check, resume, move. That's all.
+- No accounts, no cloud, no ads.
+- When in doubt, Fiu keeps both copies and tells you.
+- Nothing is called "verified" unless it was read back and compared.
+
+## What it has to guarantee
+
+These are the promises the design is built around. Each one gets checked off when a test proves it.
+
+- [ ] **Never half a file.** A file gets its final name only when it is complete. Until then it has a temporary one.
+- [ ] **Never overwrites on its own.** If something with that name already exists, it stays as it was and Fiu reports it, even if it appeared during the copy.
+- [ ] **The original is not touched** while copying.
+- [ ] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
+- [ ] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
+- [ ] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
+- [ ] **Moving deletes last.** The original goes only after the copy is checked and safely written.
+- [ ] **Clear errors.** Which file, at what point and why.
+
+## Status
+
+**Phase 0: foundations.** There is no code yet.
+
+## Technology
+
+| Technology | What it will do here |
+|---|---|
+| [Rust](https://www.rust-lang.org) | The whole program, compiled to native code with no runtime or UI framework |
+| Win32 `CopyFile2` | The first copy engine, with progress and cancellation |
+| [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Checking that the copy matches the original |
+
+## Project layout
+
+| Folder | Contents |
+|---|---|
+| `arte` | Logo and animation |
+| `docs` | In Spanish: the [plan](docs/plan.md) and the [original brief](docs/prompt-semilla.md) |
+
+## Roadmap
+
+- [ ] Foundations and a test bench on real Windows
+- [ ] Safe local copy, from the command line
+- [ ] Verification that reads from the drive, not from memory
+- [ ] Resume after an interruption
+- [ ] USB drives and network, and a comparison with other copiers
+- [ ] The window: drag, watch, pause
+- [ ] Move
+- [ ] Explorer integration, installer and first public version
+
+## License
+
+Fiu is free software under the [GPL-3.0](LICENSE): you can use, study, share and modify it. If you distribute your own version, you must share its source code under the same license.
