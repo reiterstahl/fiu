@@ -213,12 +213,14 @@ fn dying_at_any_moment() {
     let (mut deaths, mut random) = (0, 0x2545_F491_4F6C_DD1D_u64);
     while deaths < 100 {
         let scene = Scene::new();
-        loop {
+        // A little more time each round: a slow machine has to be able to get somewhere.
+        for round in 1.. {
+            assert!(round < 60, "it never gets to the end");
             let mut child = in_another_process(&scene, 4, usize::MAX).spawn().unwrap();
             random ^= random << 13;
             random ^= random >> 7;
             random ^= random << 17;
-            thread::sleep(Duration::from_millis(random % 120));
+            thread::sleep(Duration::from_millis(random % (100 * round)));
             // If it had already finished there is nobody to kill.
             let _ = child.kill();
             let died = !child.wait().unwrap().success();
