@@ -1,10 +1,13 @@
 //! What Windows really does. The design leans on these answers, so they are checked, not assumed.
 #![cfg(windows)]
 
+use fiu_core::checkpoint::Unattended;
+use fiu_core::copy::{Outcome, Rejection, Verify};
 use fiu_core::win32::{
-    Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
+    CopyEvent, Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
 };
 use fiu_lab::disk::{FileSystem, VirtualDisk};
+use fiu_lab::folder::{copy, temporaries};
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
@@ -95,6 +98,52 @@ fn what_copyfile2_keeps() {
         }
         drop(file);
         assert!(!to.exists());
+    }
+}
+
+/// What the simpler file systems cannot keep, and how Windows tells about it.
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn what_does_not_fit_in_simple_file_systems() {
+    let source = VirtualDisk::create(FileSystem::Ntfs, 64).expect(WHY);
+    let from = source.root().unwrap();
+    fs::write(from.join("note"), "content").unwrap();
+    fs::write(from.join("note:stream"), "extra").unwrap();
+    let huge = File::create(from.join("huge")).unwrap();
+    // It takes no space, only claims it.
+    assert!(
+        std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(from.join("huge"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    huge.set_len(5 << 30).unwrap();
+    drop(huge);
+    for file_system in [FileSystem::ExFat, FileSystem::Fat32] {
+        // It only takes from the real disk what gets written.
+        let disk = VirtualDisk::create(file_system, 7000).expect(WHY);
+        let to = disk.root().unwrap();
+        for name in ["note", "huge"] {
+            // Enough to know whether it fits, without writing it all.
+            let result = copy_new(&from.join(name), &to.join(name), &mut |event| {
+                name == "note" || !matches!(event, CopyEvent::Bytes(_))
+            });
+            println!("{file_system:?}, {name}: {result:?}");
+        }
+        assert_eq!(fs::read_to_string(to.join("note")).unwrap(), "content");
+        if file_system == FileSystem::Fat32 {
+            let report = copy(&from.join("huge"), &to.join("again"), Verify::Blake3, &Unattended);
+            assert!(
+                matches!(
+                    report.outcome,
+                    Outcome::Rejected { reason: Rejection::TooBigForDrive, .. }
+                ),
+                "{report:?}"
+            );
+            assert!(temporaries(&to).is_empty());
+        }
     }
 }
 

@@ -137,6 +137,29 @@ fn information(root: &Path) -> io::Result<(u32, OsString)> {
     found.map(|()| (serial, text(&label)))
 }
 
+/// Whether the drive cannot hold a file of that size however empty it is. Windows only says that
+/// there is no space.
+pub fn is_too_big(root: &Path, size: u64) -> bool {
+    let root = wide(root.as_os_str());
+    let mut name = [0_u16; 32];
+    // SAFETY: `root` is null-terminated, the length passed is that of `name`, and every output that
+    // is null is optional.
+    let found = check(unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    });
+    // FAT and FAT32 write the size with 32 bits. exFAT is another thing.
+    found.is_ok() && size > u64::from(u32::MAX) && text(&name).to_string_lossy().starts_with("FAT")
+}
+
 fn capacity(root: &Path) -> io::Result<u64> {
     let root = wide(root.as_os_str());
     let mut total = 0;

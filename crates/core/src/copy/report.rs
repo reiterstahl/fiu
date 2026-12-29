@@ -59,6 +59,7 @@ pub enum Rejection {
     Overlap,
     SameFile,
     BadName,
+    TooBigForDrive,
 }
 
 impl fmt::Display for Rejection {
@@ -74,6 +75,9 @@ impl fmt::Display for Rejection {
             Self::Overlap => "one of the folders is inside the other",
             Self::SameFile => "source and destination are the same file",
             Self::BadName => "this is not a valid file name",
+            Self::TooBigForDrive => {
+                "the drive uses FAT32, which does not hold files of 4 GiB or more, even if it is empty"
+            }
         })
     }
 }

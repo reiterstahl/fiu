@@ -42,12 +42,16 @@ pub fn copy(request: &Request) -> Summary {
         summary: Mutex::default(),
         drives: OnceLock::new(),
         lost: AtomicBool::new(false),
+        destination: OnceLock::new(),
     };
     // Links count as what they are, not as what they point to.
     if fs::symlink_metadata(request.source).is_ok_and(|found| found.is_dir()) {
         match locate(request) {
             Ok(root) => {
                 record.drives(&root.source_path, &root.destination_path);
+                if let Ok(identity) = win32::identity(&root.destination) {
+                    let _ = record.destination.set(identity);
+                }
                 if !root.is_new {
                     record.sweep(&root.destination_path);
                 }
@@ -326,6 +330,11 @@ fn create(
     {
         journal.folder(&relative);
     }
+    // Through the network there may be no way to know beforehand that the destination is in here.
+    if win32::identity(&source).is_ok_and(|it| Some(&it) == record.destination.get()) {
+        record.unsuitable(source_path, Rejection::Overlap);
+        return None;
+    }
     let is_new = match fs::create_dir(&destination_path) {
         Ok(()) => {
             parent.touched.store(true, Ordering::Relaxed);
@@ -388,7 +397,7 @@ fn finish(folder: Arc<Folder>, record: &Record) {
         // One time per folder is enough: what each file holds is already on the drive.
         if record.request.verify == Verify::Blake3
             && folder.touched.load(Ordering::Relaxed)
-            && let Err(error) = destination.sync_all()
+            && let Err(error) = win32::flush_folder(destination)
         {
             record.failed(&folder.destination_path, Stage::Flushing, error);
         }
@@ -433,6 +442,8 @@ struct Record<'a> {
     /// The start of the real paths of the source and the destination, and how a person knows them.
     drives: OnceLock<[(PathBuf, PathBuf); 2]>,
     lost: AtomicBool,
+    /// The folder where everything goes.
+    destination: OnceLock<Identity>,
 }
 
 impl Record<'_> {

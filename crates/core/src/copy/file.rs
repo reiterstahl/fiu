@@ -58,7 +58,8 @@ pub(super) fn copy_located(request: &Request, source: &Path, destination: &Path)
     );
     if compared
         && let Some(folder) = destination.parent()
-        && let Err(error) = win32::open_folder(folder).and_then(|folder| folder.sync_all())
+        && let Err(error) =
+            win32::open_folder(folder).and_then(|folder| win32::flush_folder(&folder))
     {
         report.outcome = Outcome::Failed { stage: Stage::Flushing, path: folder.to_owned(), error };
     }
@@ -253,6 +254,10 @@ struct Source {
 }
 
 impl Source {
+    fn file_size(&self) -> u64 {
+        self.metadata.len()
+    }
+
     fn open(path: &Path) -> Result<Self, Outcome> {
         let at_source = failed(Stage::OpeningSource, path);
         let file = File::options()
@@ -445,6 +450,15 @@ fn fill(
             Err(e) if is_taken(&e) && temporary.identity.is_none() => {
                 *temporary = Temporary::beside(plan.destination, request.journal);
                 continue;
+            }
+            Err(e)
+                if e.kind() == ErrorKind::StorageFull
+                    && volume::is_too_big(
+                        volume::root(plan.destination),
+                        plan.source.file_size(),
+                    ) =>
+            {
+                Err(rejected(plan.destination, Rejection::TooBigForDrive))
             }
             Err(e) => Err(failed(Stage::Copying, plan.destination)(e)),
         };

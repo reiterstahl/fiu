@@ -15,7 +15,7 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,8 +23,14 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --no-fail-fast
-      - name: Virtual disks
-        if: ${{ !cancelled() }}
+  disks:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Virtual disks and network folders
         env:
           FIU_LAB: "1"
         run: cargo test --locked -p fiu-lab --no-fail-fast -- --ignored --nocapture --test-threads=1

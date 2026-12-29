@@ -45,6 +45,7 @@ static TURN: Mutex<()> = Mutex::new(());
 pub enum FileSystem {
     Ntfs,
     ExFat,
+    Fat32,
 }
 
 pub struct VirtualDisk {
@@ -58,9 +59,7 @@ pub struct VirtualDisk {
 
 impl VirtualDisk {
     pub fn create(file_system: FileSystem, megabytes: u32) -> io::Result<Self> {
-        if env::var(PERMISSION).as_deref() != Ok("1") {
-            return Err(io::Error::other(format!("set {PERMISSION}=1 to allow virtual disks")));
-        }
+        permission()?;
         let _turn = turn();
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -72,6 +71,7 @@ impl VirtualDisk {
         let format = match file_system {
             FileSystem::Ntfs => "ntfs",
             FileSystem::ExFat => "exfat",
+            FileSystem::Fat32 => "fat32",
         };
         diskpart(
             &disk.folder,
@@ -221,6 +221,13 @@ impl Drop for VirtualDisk {
             eprintln!("could not clean up {}: {e}", self.folder.display());
         }
     }
+}
+
+pub(crate) fn permission() -> io::Result<()> {
+    if env::var(PERMISSION).as_deref() == Ok("1") {
+        return Ok(());
+    }
+    Err(io::Error::other(format!("set {PERMISSION}=1 to allow disks and shares")))
 }
 
 fn open(image: &Path) -> io::Result<OwnedHandle> {
