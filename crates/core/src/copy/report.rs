@@ -28,6 +28,10 @@ pub enum Outcome {
         bytes: u64,
         compared: bool,
     },
+    /// An earlier run of this same copy had left it done, and it is still fine.
+    Confirmed {
+        bytes: u64,
+    },
     /// Something already had that name. It was not touched.
     Conflict {
         path: PathBuf,
@@ -75,6 +79,12 @@ impl fmt::Display for Rejection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Source,
+    Destination,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Listing,
     OpeningSource,
@@ -108,12 +118,19 @@ pub struct Summary {
     pub rejected: Option<(PathBuf, Rejection)>,
     /// It stopped before the end because somebody asked.
     pub cancelled: bool,
+    /// The drive on that side went away, and the copy stopped. What failed because of that is not
+    /// counted as an error.
+    pub lost: Option<Side>,
     pub published: u64,
+    /// Files that an earlier run of this same copy had left done.
+    pub confirmed: u64,
     /// How many of those were read back and compared.
     pub compared: u64,
     pub bytes: u64,
     pub conflicts: u64,
     pub errors: u64,
+    /// At least one of the errors may not happen the next time, such as a file that was in use.
+    pub worth_retrying: bool,
     /// The first [`MAX_PROBLEMS`], in the order they happened.
     pub problems: Vec<Problem>,
     /// Windows' own folders at the root of a drive, such as the recycle bin.
@@ -122,7 +139,12 @@ pub struct Summary {
 
 impl Summary {
     pub fn is_complete(&self) -> bool {
-        self.rejected.is_none() && !self.cancelled && self.conflicts == 0 && self.errors == 0
+        self.rejected.is_none() && !self.is_halfway() && self.conflicts == 0 && self.errors == 0
+    }
+
+    /// It stopped before the end.
+    pub fn is_halfway(&self) -> bool {
+        self.cancelled || self.lost.is_some()
     }
 }
 

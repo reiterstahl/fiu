@@ -77,6 +77,7 @@ fn the_numbers_add_up() {
         jobs: 4,
         cancel: &AtomicBool::new(false),
         progress: &progress,
+        journal: None,
         checkpoint: &Unattended,
     });
     assert_complete(&summary);
@@ -235,6 +236,7 @@ fn cancelling_with_a_full_queue_does_not_hang() {
                 jobs: 1,
                 cancel: &cancel,
                 progress: &progress,
+                journal: None,
                 checkpoint: &checkpoint,
             })
         });

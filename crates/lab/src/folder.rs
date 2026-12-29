@@ -55,7 +55,16 @@ pub fn copy_until(
     cancel: &AtomicBool,
 ) -> Report {
     let progress = &Progress::default();
-    copy_file(&Request { source, destination, verify, jobs: 1, cancel, progress, checkpoint })
+    copy_file(&Request {
+        source,
+        destination,
+        verify,
+        jobs: 1,
+        cancel,
+        progress,
+        journal: None,
+        checkpoint,
+    })
 }
 
 /// Copies a folder, comparing every file.
@@ -72,6 +81,7 @@ pub fn copy_tree(
         jobs,
         cancel: &AtomicBool::new(false),
         progress: &Progress::default(),
+        journal: None,
         checkpoint,
     })
 }
