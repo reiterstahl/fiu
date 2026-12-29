@@ -2,7 +2,7 @@
 #![cfg(windows)]
 
 use fiu_core::win32::{
-    Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
+    CopyEvent, Identity, copy_new, delete_after_clearing, delete_read_only, identity, rename_new,
 };
 use fiu_lab::disk::{FileSystem, VirtualDisk};
 use std::fs::{self, File, FileTimes};
@@ -119,10 +119,14 @@ fn what_does_not_fit_in_simple_file_systems() {
     huge.set_len(5 << 30).unwrap();
     drop(huge);
     for file_system in [FileSystem::ExFat, FileSystem::Fat32] {
-        let disk = VirtualDisk::create(file_system, 100).expect(WHY);
+        // It only takes from the real disk what gets written.
+        let disk = VirtualDisk::create(file_system, 7000).expect(WHY);
         let to = disk.root().unwrap();
         for name in ["note", "huge"] {
-            let result = copy_new(&from.join(name), &to.join(name), &mut |_| true);
+            // Enough to know whether it fits, without writing it all.
+            let result = copy_new(&from.join(name), &to.join(name), &mut |event| {
+                name == "note" || !matches!(event, CopyEvent::Bytes(_))
+            });
             println!("{file_system:?}, {name}: {result:?}");
         }
         assert_eq!(fs::read_to_string(to.join("note")).unwrap(), "content");

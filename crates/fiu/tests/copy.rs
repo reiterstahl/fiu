@@ -171,12 +171,12 @@ fn copies_with_errors_can_be_listed_picked_up_and_forgotten() {
     let out = run(&[Path::new("resume")]);
     assert_code(&out, 2);
     let list = String::from_utf8(out.stdout).unwrap();
-    let ids: Vec<_> = list.lines().skip(1).map(|line| line.trim()[..16].to_owned()).collect();
-    assert_eq!(ids.len(), 2, "{list}");
-    assert!(list.contains(from[0].to_str().unwrap()) || list.contains("one"), "{list}");
+    assert_eq!(list.lines().count(), 3, "{list}");
+    let one = list.lines().find(|line| line.contains("one.copy")).unwrap();
+    let id = &one.trim()[..16];
     drop(busy);
-    assert_code(&run(&[Path::new("forget"), Path::new(&ids[0])]), 0);
-    assert_code(&run(&[Path::new("forget"), Path::new(&ids[0])]), 1);
+    assert_code(&run(&[Path::new("forget"), Path::new(id)]), 0);
+    assert_code(&run(&[Path::new("forget"), Path::new(id)]), 1);
     // The same command picks it up too.
     let out = run(&[Path::new("copy"), &from[1], &from[1].with_extension("copy")]);
     assert_code(&out, 0);

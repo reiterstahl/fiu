@@ -397,7 +397,7 @@ fn finish(folder: Arc<Folder>, record: &Record) {
         // One time per folder is enough: what each file holds is already on the drive.
         if record.request.verify == Verify::Blake3
             && folder.touched.load(Ordering::Relaxed)
-            && let Err(error) = destination.sync_all()
+            && let Err(error) = win32::flush_folder(destination)
         {
             record.failed(&folder.destination_path, Stage::Flushing, error);
         }

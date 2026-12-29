@@ -11,7 +11,9 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::ptr;
-use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
     COPYFILE2_CALLBACK_STREAM_STARTED, COPYFILE2_EXTENDED_PARAMETERS, COPYFILE2_MESSAGE,
@@ -269,6 +271,15 @@ pub fn plain_attributes(of: &Metadata) -> u32 {
             | FILE_ATTRIBUTE_SYSTEM
             | FILE_ATTRIBUTE_ARCHIVE
             | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)
+}
+
+/// Sends the names inside a folder to the drive. The network has no way to ask for that: there, the
+/// server decides when to do it, although the content of each file was sent on its own.
+pub fn flush_folder(folder: &File) -> io::Result<()> {
+    match folder.sync_all() {
+        Err(e) if e.raw_os_error() == Some(ERROR_INVALID_FUNCTION as i32) => Ok(()),
+        result => result,
+    }
 }
 
 /// Opens a folder, or whatever has that name, so that nobody can rename or delete it. It can be
