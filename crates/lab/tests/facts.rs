@@ -1,0 +1,121 @@
+//! What Windows really does. The design leans on these answers, so they are checked, not assumed.
+#![cfg(windows)]
+
+use fiu_lab::disk::{FileSystem, VirtualDisk};
+use fiu_lab::file::{copy_new, delete_read_only, identity, rename_new};
+use std::fs::{self, File, FileTimes};
+use std::io::Read;
+use std::os::windows::fs::{FileTimesExt, MetadataExt, OpenOptionsExt};
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+use windows_sys::Win32::Foundation::GENERIC_READ;
+use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_READ};
+
+const WHY: &str = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored";
+
+/// Reads and renames through one handle, while nobody else can write or delete.
+fn open_guarded(path: &Path) -> File {
+    File::options()
+        .access_mode(GENERIC_READ | DELETE)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn one_handle_can_check_and_publish() {
+    for file_system in [FileSystem::Ntfs, FileSystem::ExFat] {
+        let disk = VirtualDisk::create(file_system, 64).expect(WHY);
+        let root = disk.root().unwrap();
+        let (temporary, taken, free) = (root.join("t.tmp"), root.join("taken"), root.join("free"));
+        fs::write(&temporary, "content").unwrap();
+        fs::write(&taken, "sentinel").unwrap();
+
+        let mut file = open_guarded(&temporary);
+        let mut content = String::new();
+        file.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "content");
+        assert!(fs::write(&temporary, "changed").is_err(), "{file_system:?}: writable while held");
+        assert!(fs::remove_file(&temporary).is_err(), "{file_system:?}: deletable while held");
+        assert!(fs::rename(&temporary, root.join("x")).is_err(), "{file_system:?}: renamable");
+
+        let error = rename_new(&file, &taken).unwrap_err();
+        println!("{file_system:?}: renaming onto an existing file: {error}");
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "sentinel");
+        rename_new(&file, &free).unwrap();
+        drop(file);
+        assert_eq!(fs::read_to_string(&free).unwrap(), "content");
+        assert!(!temporary.exists());
+    }
+}
+
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn what_copyfile2_keeps() {
+    for file_system in [FileSystem::Ntfs, FileSystem::ExFat] {
+        let disk = VirtualDisk::create(file_system, 64).expect(WHY);
+        let root = disk.root().unwrap();
+        let (from, to) = (root.join("from"), root.join("to"));
+        fs::write(&from, "content").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(400 * 24 * 3600);
+        let times = FileTimes::new().set_modified(old).set_created(old);
+        File::options().write(true).open(&from).unwrap().set_times(times).unwrap();
+        if file_system == FileSystem::Ntfs {
+            fs::write(root.join("from:note"), "stream").unwrap();
+            // Writing the stream counts as changing the file.
+            File::options().write(true).open(&from).unwrap().set_times(times).unwrap();
+        }
+        let mut permissions = fs::metadata(&from).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&from, permissions).unwrap();
+
+        copy_new(&from, &to).unwrap();
+        let (before, after) = (fs::metadata(&from).unwrap(), fs::metadata(&to).unwrap());
+        println!(
+            "{file_system:?}: same modified date: {}; same created date: {}",
+            before.last_write_time() == after.last_write_time(),
+            before.creation_time() == after.creation_time()
+        );
+        assert_eq!(before.last_write_time(), after.last_write_time());
+        assert!(after.permissions().readonly());
+        if file_system == FileSystem::Ntfs {
+            assert_eq!(fs::read_to_string(root.join("to:note")).unwrap(), "stream");
+        }
+
+        // A read-only temporary must still be possible to clean up.
+        let deleted = delete_read_only(&open_guarded(&to));
+        println!("{file_system:?}: deleting a read-only file in one step: {deleted:?}");
+        if file_system == FileSystem::Ntfs {
+            deleted.unwrap();
+            assert!(!to.exists());
+        }
+    }
+}
+
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn whether_identity_survives() {
+    for file_system in [FileSystem::Ntfs, FileSystem::ExFat] {
+        let mut disk = VirtualDisk::create(file_system, 64).expect(WHY);
+        let root = disk.root().unwrap();
+        let (short, long) = (root.join("a"), root.join("a much longer name than before.bin"));
+        fs::write(&short, "content").unwrap();
+        fs::write(root.join("b"), "neighbour").unwrap();
+        let first = identity(&File::open(&short).unwrap()).unwrap();
+        fs::rename(&short, &long).unwrap();
+        let renamed = identity(&File::open(&long).unwrap()).unwrap();
+        disk.unplug().unwrap();
+        disk.plug().unwrap();
+        let back = disk.root().unwrap().join(long.file_name().unwrap());
+        let replugged = identity(&File::open(back).unwrap()).unwrap();
+        println!(
+            "{file_system:?}: same after renaming: {}; same after unplugging: {}",
+            first == renamed,
+            renamed == replugged
+        );
+        if file_system == FileSystem::Ntfs {
+            assert_eq!((first, renamed), (renamed, replugged));
+        }
+    }
+}
