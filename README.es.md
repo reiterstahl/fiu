@@ -41,7 +41,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 - [ ] **Nunca medio archivo.** Un archivo recibe su nombre final solo cuando está completo. Mientras tanto lleva uno temporal.
 - [x] **Nunca sobrescribe por su cuenta.** Si ya existe algo con ese nombre, queda como estaba y Fiu te lo dice, aunque haya aparecido durante la copia.
 - [x] **El original no se toca** mientras se copia.
-- [ ] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
+- [x] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
 - [ ] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
 - [ ] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
 - [ ] **Al mover, borrar es lo último.** El original se va solo cuando la copia está comprobada y bien guardada.
@@ -49,13 +49,14 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fase 1: copia local segura.** La línea de comandos copia de a un archivo. Siguen las carpetas.
+**La fase 2 está lista: la línea de comandos copia archivos y carpetas, y los comprueba en el disco.** Sigue retomar.
 
 ```powershell
 fiu copy D:\Videos\viaje.mov E:\Respaldo\viaje.mov
+fiu copy D:\Fotos E:\Fotos --jobs 4
 ```
 
-Compara la copia con el original antes de darle su nombre final. Por ahora, Windows puede contestar esa segunda lectura desde su memoria y no desde el disco: leerla del disco es la fase 2.
+Antes de darle a una copia su nombre final, Fiu la manda al disco, la vuelve a leer desde ahí y la compara con el original. Eso lleva tiempo, sobre todo con miles de archivos chicos. `--verify none` se lo salta.
 
 ## Tecnología
 
@@ -96,8 +97,8 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 ## Hoja de ruta
 
 - [x] Cimientos y banco de pruebas en un Windows real
-- [ ] Copia local segura, desde la línea de comandos
-- [ ] Comprobación que lee del disco y no de la memoria
+- [x] Copia local segura, desde la línea de comandos
+- [x] Comprobación que lee del disco y no de la memoria
 - [ ] Retomar después de una interrupción
 - [ ] Discos USB y red, y comparación con otros copiadores
 - [ ] La ventana: arrastrar, mirar, pausar

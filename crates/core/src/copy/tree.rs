@@ -9,20 +9,20 @@
 
 use super::file::{copy_file, copy_one, failed, final_name};
 use super::report::{MAX_PROBLEMS, Problem, Rejection, Report, Stage, Summary, Trouble};
-use super::{Outcome, Request};
+use super::{Outcome, Request, Verify};
 use crate::win32::{self, Identity};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata, ReadDir};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES,
 };
 
 /// Files waiting for a worker.
@@ -71,7 +71,7 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
 
     let wanted = full(request.source)?;
     let at_source = failed(Stage::OpeningSource, &wanted);
-    let source = open_folder(&wanted, 0).map_err(&at_source)?;
+    let source = open_source(&wanted).map_err(&at_source)?;
     let metadata = source.metadata().map_err(&at_source)?;
     if is_link(&metadata) {
         return Err(reject(&wanted, Rejection::SourceIsLink));
@@ -119,7 +119,7 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
     let mut destination_path = base;
     destination_path.extend(missing.iter().rev());
     fs::create_dir_all(&destination_path).map_err(&at_destination)?;
-    let destination = open_folder(&destination_path, FILE_WRITE_ATTRIBUTES)
+    let destination = win32::open_folder(&destination_path)
         .and_then(|folder| if is_link(&folder.metadata()?) { Err(link()) } else { Ok(folder) })
         .map_err(&at_destination)?;
     // The root of a drive is hidden and belongs to the system. An ordinary folder should not be.
@@ -131,6 +131,7 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
         destination,
         is_new: created,
         dress,
+        touched: AtomicBool::new(created),
         parent: None,
     })
 }
@@ -149,6 +150,8 @@ struct Folder {
     is_new: bool,
     /// Whose dates and attributes it gets once it is full. Folders that were there keep theirs.
     dress: Option<Metadata>,
+    /// Something new has its name in it.
+    touched: AtomicBool,
     parent: Option<Arc<Folder>>,
 }
 
@@ -183,7 +186,11 @@ fn work(request: &Request, jobs: &Mutex<Receiver<Job>>, record: &Record) {
         } else {
             let source = folder.source_path.join(&name);
             let destination = folder.destination_path.join(&name);
-            record.file(copy_one(request, &source, &destination, !folder.is_new));
+            let report = copy_one(request, &source, &destination, !folder.is_new);
+            if matches!(report.outcome, Outcome::Published { .. }) {
+                folder.touched.store(true, Ordering::Relaxed);
+            }
+            record.file(report);
         }
         finish(folder, record);
     }
@@ -265,7 +272,7 @@ fn create(
     record: &Record,
 ) -> Option<Folder> {
     let destination_path = parent.destination_path.join(name);
-    let source = open_folder(source_path, 0).and_then(|folder| Ok((folder.metadata()?, folder)));
+    let source = open_source(source_path).and_then(|folder| Ok((folder.metadata()?, folder)));
     let (metadata, source) = match source {
         Ok((metadata, _)) if is_link(&metadata) => {
             record.unsuitable(source_path, Rejection::SourceIsLink);
@@ -278,15 +285,18 @@ fn create(
         }
     };
     let is_new = match fs::create_dir(&destination_path) {
-        Ok(()) => true,
+        Ok(()) => {
+            parent.touched.store(true, Ordering::Relaxed);
+            true
+        }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
         Err(error) => {
             record.failed(&destination_path, Stage::CheckingDestination, error);
             return None;
         }
     };
-    let destination = open_folder(&destination_path, FILE_WRITE_ATTRIBUTES)
-        .and_then(|folder| Ok((folder.metadata()?, folder)));
+    let destination =
+        win32::open_folder(&destination_path).and_then(|folder| Ok((folder.metadata()?, folder)));
     let destination = match destination {
         Ok((metadata, _)) if is_link(&metadata) => {
             record.unsuitable(&destination_path, Rejection::DestinationIsLink);
@@ -309,29 +319,40 @@ fn create(
         destination,
         is_new,
         dress: is_new.then_some(metadata),
+        touched: AtomicBool::new(false),
         parent: Some(Arc::clone(parent)),
     })
 }
 
 /// Lets go of a folder. The last one to do it sets its dates, which until then change with every
-/// file, and then lets go of the folder above.
+/// file, sends the new names to the drive, and then lets go of the folder above.
 fn finish(folder: Arc<Folder>, record: &Record) {
     let mut next = Some(folder);
     while let Some(folder) = next.and_then(Arc::into_inner) {
-        if let Some(like) = &folder.dress
-            && let Err(error) = win32::dress_folder(&folder.destination, like)
+        let destination = &folder.destination;
+        if let Some(like) = &folder.dress {
+            let (created, written) = (Some(like.creation_time()), Some(like.last_write_time()));
+            let attributes = Some(win32::plain_attributes(like));
+            if let Err(error) = win32::dress(destination, created, written, attributes) {
+                record.failed(&folder.destination_path, Stage::FinishingFolder, error);
+            }
+        }
+        // One time per folder is enough: what each file holds is already on the drive.
+        if record.request.verify == Verify::Blake3
+            && folder.touched.load(Ordering::Relaxed)
+            && let Err(error) = destination.sync_all()
         {
-            record.failed(&folder.destination_path, Stage::FinishingFolder, error);
+            record.failed(&folder.destination_path, Stage::Flushing, error);
         }
         next = folder.parent;
     }
 }
 
-/// Opens a folder, or whatever has that name, so that nobody can rename or delete it.
-fn open_folder(path: &Path, more_access: u32) -> io::Result<File> {
+/// Opens a folder of the source so that nobody can rename or delete it.
+fn open_source(path: &Path) -> io::Result<File> {
     File::options()
         // Without asking to list it, Windows would not hold it in place.
-        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | more_access)
+        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)

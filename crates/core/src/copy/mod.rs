@@ -18,9 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verify {
-    /// Reads both files again and compares their BLAKE3 hashes.
+    /// Sends the copy to the drive, reads it back from there and compares its BLAKE3 hash with that
+    /// of the source.
     Blake3,
-    /// Only compares their sizes.
+    /// Only compares their sizes, and leaves the copy to Windows, which writes it when it can.
     None,
 }
 

@@ -1,13 +1,14 @@
 # Compares Fiu with a plain copy and with Robocopy, and writes every sample to a CSV file.
 #
 #   cargo build --release --workspace
-#   tools\measure.ps1 -Folder D:\fiu-measure -Rounds 5
+#   tools\measure.ps1 -Folder D:\fiu-measure -Rounds 3
 #
 # It only touches a folder that it creates itself inside -Folder, and deletes it at the end.
 param(
     [string]$Folder = $env:TEMP,
     [string]$Destination = $Folder,
-    [int]$Rounds = 5,
+    [int]$Rounds = 3,
+    [int]$Small = 5000,
     [string]$Csv = "measure.csv",
     [string]$Bin = "$PSScriptRoot\..\target\release"
 )
@@ -28,7 +29,7 @@ $tools = @(
     @{ Name = "robocopy MT1"; Exe = "robocopy"; Args = "`"{0}`" `"{1}`" $robocopy /MT:1"; Good = 1 }
     @{ Name = "robocopy MT8"; Exe = "robocopy"; Args = "`"{0}`" `"{1}`" $robocopy /MT:8"; Good = 1 }
 )
-foreach ($jobs in 1, 4, 8) {
+foreach ($jobs in 1, 8) {
     foreach ($verify in "none", "blake3") {
         $tools += @{ Name = "fiu $jobs $verify"; Exe = $fiu; Good = 0
             Args = "copy `"{0}`" `"{1}`" --jobs $jobs --verify $verify" }
@@ -36,11 +37,11 @@ foreach ($jobs in 1, 4, 8) {
 }
 $loads = @(
     @{ Name = "big"; Files = 1; MiB = 256 }
-    @{ Name = "small"; Files = 5000; MiB = 5000 * 4 / 1024 }
+    @{ Name = "small"; Files = $Small; MiB = $Small * 4 / 1024 }
 )
 $samples = @()
 try {
-    & $aid make $from
+    & $aid make $from $Small
     if ($LASTEXITCODE) { throw "the sample data could not be created" }
     # Round 0 warms up and is not kept.
     foreach ($round in 0..$Rounds) {
