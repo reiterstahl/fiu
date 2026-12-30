@@ -135,6 +135,8 @@ pub struct Journal {
     doubt_from: u64,
     resumed: bool,
     leaving: bool,
+    /// The number of the next one. Never one that an earlier run wrote down: even if that temporary
+    /// is gone, whoever was halfway with it will look for it by its name.
     temporaries: AtomicU64,
     writer: Arc<Mutex<Writer>>,
 }
@@ -231,7 +233,7 @@ impl Journal {
         let (mut resolved, mut halfway) = (HashMap::new(), HashMap::new());
         let (mut reached, mut leaving, mut troubled) = (None, false, HashSet::new());
         let mut said = Said::default();
-        let (mut last, mut settled) = (0, true);
+        let (mut last, mut settled, mut free) = (0, true, 0);
         while let Some((record, bytes)) = read(&mut reader)? {
             match record {
                 // Somebody asked for the same copy again, with other options.
@@ -250,6 +252,7 @@ impl Journal {
                 Record::Halfway(relative, number) => {
                     // If it had already arrived, somebody deleted it since then.
                     files.remove(&key(&relative));
+                    free = free.max(number.saturating_add(1));
                     halfway.insert(key(&relative), (relative, number));
                 }
                 Record::Troubled(key) => drop(troubled.insert(key)),
@@ -272,6 +275,7 @@ impl Journal {
             reached,
             resumed: true,
             leaving,
+            temporaries: AtomicU64::new(free),
             ..Self::new(id, order, file, doubt_from)
         })
     }
@@ -343,7 +347,8 @@ impl Journal {
     /// Whether there may still be a use for a temporary, given its name and its folder, from the root
     /// of the copy. `None` if a file is copied on its own.
     ///
-    /// Each run counts from the beginning, so in another folder that name may be garbage.
+    /// What was never written down may have its number again, so in another folder that name may be
+    /// garbage.
     pub(crate) fn may_need(&self, folder: Option<&Path>, name: &OsStr) -> bool {
         self.halfways().values().any(|(relative, number)| {
             relative.parent() == folder && *name == *self.temporary(*number)
@@ -843,6 +848,7 @@ mod tests {
         assert!(is_done(&journal, "a/compared"));
         assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), Some(reached)));
         assert_eq!(journal.unclaimed(), [(PathBuf::from("a/halfway"), 3)]);
+        assert_eq!(journal.next_temporary(), 5, "nobody gets a name that somebody may look for");
         let may_need = |folder: Option<&str>, number| {
             let name = format!(".fiu-0000000000000009-{number}.tmp");
             journal.may_need(folder.map(Path::new), OsStr::new(&name))

@@ -1,0 +1,5 @@
+#pragma code_page(65001)
+#define DESCRIPTION "Fiu para la terminal"
+#define FILE_NAME "fiu.exe"
+#define KIND 0x1
+#include "../../../resources/version.rc"

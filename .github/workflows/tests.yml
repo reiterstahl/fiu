@@ -54,6 +54,20 @@ jobs:
           "/c/Program Files (x86)/NSIS/makensis.exe" -INPUTCHARSET UTF8 -V2 -WX \
             -DVERSION="$version" '-DFROM=..\target\release' installer/fiu.nsi
           sha256sum dist/*.exe
+      - name: Every file says what it is and whose
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.*)"').Groups[1].Value
+          $files = "target\release\fiu.exe", "target\release\fiuw.exe", "target\release\fiu_shell.dll"
+          foreach ($file in Get-Item ($files + "dist\*.exe")) {
+            $info = $file.VersionInfo
+            $info | Format-List CompanyName, FileDescription, LegalCopyright, ProductVersion
+            foreach ($what in "CompanyName", "FileDescription", "LegalCopyright", "ProductVersion") {
+              if (!"$($info.$what)".Trim()) { throw "$($file.Name) has no $what" }
+            }
+            if ($info.ProductVersion -ne $version) { throw "$($file.Name) says $($info.ProductVersion)" }
+            if ($info.LegalCopyright[10] -ne [char]0xA9) { throw "$($file.Name): $($info.LegalCopyright)" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: fiu
