@@ -141,11 +141,17 @@ Es una máquina virtual y son tres vueltas: sirve para saber que Fiu no se queda
 
 Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y una carpeta de otra computadora.
 
-**Por revisar: baja a mitad de camino en un SSD externo por USB4.** Rolo lo vio el 29/12/2026 al copiar 11 archivos, 158 GB: empezó rápido y, cerca del 65 % (unos 100 GB), la curva cayó y siguió más baja, con 1,4 GB/s de copia. Puede ser la caché rápida del SSD, que al llenarse deja la velocidad real del disco, o el calor. También puede ser Fiu: los archivos grandes van de a dos, así que mientras uno se escribe el otro se relee del mismo disco, y la curva suma las dos cosas. Para distinguirlo, con el disco descansado y el mismo espacio libre:
+**Medido: la baja a mitad de camino en un SSD externo por USB4.** Rolo la vio el 29/12/2026 al copiar 158 GB. El 30/12/2026 se midió en su PC, con 11 archivos y 165 GB desde el disco interno, tres minutos de descanso entre copias y una máquina virtual de pruebas trabajando de fondo (unos 20 MB/s):
 
-1. La misma copia con Fiu comprobando, con Fiu sin comprobar y con Robocopy, anotando en qué GB baja cada una. Si las tres bajan cerca del mismo punto, es el disco.
-2. Si solo baja la que comprueba, probar los archivos grandes de a uno.
-3. Repetirla enseguida, sin descanso: si baja mucho antes, es la caché o el calor.
+| Copia | Tiempo | Escritura al empezar | Dónde baja | Escritura después |
+|---|---|---|---|---|
+| Fiu comprobando | 266 s | 1,3 a 1,6 GB/s | cerca de 110 GB | 0,5 a 1,2 GB/s |
+| Robocopy `/J` | 130 s | 1,4 GB/s | cerca de 148 GB | 0,4 GB/s |
+| Fiu sin comprobar | 139 s | 1,4 a 1,9 GB/s | cerca de 147 GB | 0,3 a 0,5 GB/s |
+
+- **La baja es del disco.** Robocopy cae casi en el mismo punto que Fiu sin comprobar: es lo esperable cuando se llena la caché rápida. Comprobando cae antes, y no se sabe por qué: fue la primera copia, y además relee mientras tanto.
+- **La diferencia de tiempo es la relectura.** Los dos archivos grandes van a la par: se escriben juntos, y después se releen juntos sin que nadie escriba. La relectura va a 1,5 GB/s, que es lo máximo que ese disco dio leyendo, con cualquier tamaño de bloque y cantidad de lecturas a la vez.
+- **Se puede ganar tiempo.** Ese SSD leyó a 1,4 GB/s mientras escribía a 1,2 GB/s. Si se escribe un archivo mientras se relee otro, comprobar costaría mucho menos. Solo para discos sin partes móviles.
 
 ### 5. La ventana
 
