@@ -7,7 +7,7 @@
 //! It is a header and a list of records that only grows. Each one has its length and a checksum, so
 //! what a power cut left halfway at the end is recognised and dropped.
 
-use crate::copy::Verify;
+use crate::copy::{Said, Verify};
 use crate::volume::{Place, Volume};
 use crate::win32;
 use std::collections::{HashMap, HashSet};
@@ -18,7 +18,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -88,6 +88,8 @@ enum Record {
     Skipped(Key),
     /// Somebody chose to keep both, and this is the name of the one that arrives.
     Kept(Key, OsString),
+    /// Somebody took it out of the copy, or put it back.
+    Said(PathBuf, bool),
     /// The temporary with this number is for this file, and it is worth keeping.
     Halfway(PathBuf, u64),
     /// The disk could not read this one. Next time it goes last.
@@ -123,6 +125,7 @@ pub struct Journal {
     folders: HashSet<Key>,
     files: HashMap<Key, Done>,
     resolved: HashMap<Key, Resolved>,
+    said: Said,
     troubled: HashSet<Key>,
     /// The temporaries that earlier runs left, and that nobody has asked for yet.
     halfway: Mutex<HashMap<Key, (PathBuf, u64)>>,
@@ -133,7 +136,24 @@ pub struct Journal {
     resumed: bool,
     leaving: bool,
     temporaries: AtomicU64,
-    writer: Mutex<Writer>,
+    writer: Arc<Mutex<Writer>>,
+}
+
+/// A way to write down what the person says while a copy is running. While it exists, the journal
+/// cannot be read again.
+pub(crate) struct Notes(Arc<Mutex<Writer>>);
+
+impl Notes {
+    /// It goes to the drive at once. There is one of these for each time that somebody clicks.
+    pub fn said(&self, path: &Path, is_out: bool) {
+        let mut writer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if writer.error.is_none() {
+            let bytes = frame(&Record::Said(path.to_owned(), is_out));
+            let result = writer.file.write_all(&bytes).and_then(|()| writer.file.sync_all());
+            writer.error = result.err();
+            writer.flushed = Instant::now();
+        }
+    }
 }
 
 struct Writer {
@@ -169,6 +189,7 @@ impl Journal {
             folders: HashSet::new(),
             files: HashMap::new(),
             resolved: HashMap::new(),
+            said: Said::default(),
             troubled: HashSet::new(),
             halfway: Mutex::default(),
             reached: None,
@@ -176,12 +197,12 @@ impl Journal {
             resumed: false,
             leaving: false,
             temporaries: AtomicU64::new(0),
-            writer: Mutex::new(Writer {
+            writer: Arc::new(Mutex::new(Writer {
                 file,
                 flushed: Instant::now(),
                 preserve_doubt: doubt_from.is_some(),
                 error: None,
-            }),
+            })),
         }
     }
 
@@ -193,7 +214,8 @@ impl Journal {
     /// The same journal, knowing now what this run did too.
     pub(crate) fn reread(self) -> io::Result<Self> {
         let id = self.id;
-        let writer = self.writer.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let writer = Arc::into_inner(self.writer).ok_or(ErrorKind::ResourceBusy)?;
+        let writer = writer.into_inner().unwrap_or_else(PoisonError::into_inner);
         if let Some(error) = writer.error {
             return Err(error);
         }
@@ -208,6 +230,7 @@ impl Journal {
         let (mut folders, mut files) = (HashSet::new(), HashMap::new());
         let (mut resolved, mut halfway) = (HashMap::new(), HashMap::new());
         let (mut reached, mut leaving, mut troubled) = (None, false, HashSet::new());
+        let mut said = Said::default();
         let (mut last, mut settled) = (0, true);
         while let Some((record, bytes)) = read(&mut reader)? {
             match record {
@@ -223,6 +246,7 @@ impl Journal {
                 Record::Settled => settled = true,
                 Record::Skipped(key) => drop(resolved.insert(key, Resolved::Skipped)),
                 Record::Kept(key, name) => drop(resolved.insert(key, Resolved::Kept(name))),
+                Record::Said(path, is_out) => said.say(&path, is_out),
                 Record::Halfway(relative, number) => {
                     // If it had already arrived, somebody deleted it since then.
                     files.remove(&key(&relative));
@@ -242,6 +266,7 @@ impl Journal {
             folders,
             files,
             resolved,
+            said,
             troubled,
             halfway: Mutex::new(halfway),
             reached,
@@ -367,6 +392,15 @@ impl Journal {
 
     pub(crate) fn resolved(&self, relative: &Path) -> Option<Resolved> {
         self.resolved.get(&key(relative)).cloned()
+    }
+
+    /// What the person took out of this copy in earlier runs.
+    pub(crate) fn said(&self) -> &Said {
+        &self.said
+    }
+
+    pub(crate) fn notes(&self) -> Notes {
+        Notes(Arc::clone(&self.writer))
     }
 
     /// Whether an earlier run found that the disk could not read it.
@@ -591,6 +625,11 @@ fn frame(record: &Record) -> Vec<u8> {
             bytes.extend(key);
             put_text(&mut bytes, name);
         }
+        Record::Said(path, is_out) => {
+            bytes.push(b'U');
+            put(&mut bytes, &[u64::from(*is_out)]);
+            put_text(&mut bytes, path.as_os_str());
+        }
         Record::Halfway(relative, number) => {
             bytes.push(b'H');
             put(&mut bytes, &[*number]);
@@ -670,6 +709,10 @@ impl Pieces<'_> {
             [b'L'] => Record::Leaving,
             [b'N'] => Record::Skipped(self.take()?),
             [b'K'] => Record::Kept(self.take()?, self.text()?),
+            [b'U'] => {
+                let is_out = self.number()? == 1;
+                Record::Said(self.text()?.into(), is_out)
+            }
             [b'H'] => {
                 let number = self.number()?;
                 Record::Halfway(self.text()?.into(), number)

@@ -443,30 +443,31 @@ impl Shared {
                 inside.progress = progress.clone();
                 inside.phase = Phase::Copying;
             }
-            let side = match now.run_among(among, &self.control, &progress, Some(self), &Unattended)
-            {
-                Ran::Finished(summary) => {
-                    return End {
-                        summary: Some(summary),
-                        trouble: None,
-                        later: None,
-                        last: progress.look(),
-                    };
-                }
-                Ran::Halfway(summary, trouble) => {
-                    let (lost, silent) = (summary.lost, summary.silent);
-                    end.last = progress.look();
-                    end.summary = Some(summary);
-                    end.trouble = trouble
-                        .map(|error| words::trouble::system(&error))
-                        .or_else(|| silent.map(|_| words::stopped_answering().into()));
-                    match lost {
-                        Some(side) if !self.control.is_cancelled() => side,
-                        _ => break,
+            let side =
+                match now.run_among(among, None, &self.control, &progress, Some(self), &Unattended)
+                {
+                    Ran::Finished(summary) => {
+                        return End {
+                            summary: Some(summary),
+                            trouble: None,
+                            later: None,
+                            last: progress.look(),
+                        };
                     }
-                }
-                Ran::Missing(side) => side,
-            };
+                    Ran::Halfway(summary, trouble) => {
+                        let (lost, silent) = (summary.lost, summary.silent);
+                        end.last = progress.look();
+                        end.summary = Some(summary);
+                        end.trouble = trouble
+                            .map(|error| words::trouble::system(&error))
+                            .or_else(|| silent.map(|_| words::stopped_answering().into()));
+                        match lost {
+                            Some(side) if !self.control.is_cancelled() => side,
+                            _ => break,
+                        }
+                    }
+                    Ran::Missing(side) => side,
+                };
             self.inside().phase = Phase::Waiting;
             let place =
                 if side == Side::Source { &old.order.source } else { &old.order.destination };

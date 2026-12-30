@@ -169,6 +169,12 @@ impl Progress {
         self.found_bytes.fetch_add(bytes, Relaxed);
     }
 
+    /// It is not going to be copied after all, and does not count.
+    pub(super) fn not_found(&self, bytes: u64) {
+        self.found_files.fetch_sub(1, Relaxed);
+        self.found_bytes.fetch_sub(bytes, Relaxed);
+    }
+
     /// While what it returns exists, somebody is waiting for a disk that does not answer.
     pub(super) fn waits_for_a_disk(&self) -> Quiet<'_> {
         self.waiting.fetch_add(1, Relaxed);

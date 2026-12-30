@@ -473,6 +473,15 @@ pub fn dress(
     })
 }
 
+/// Whether it was created and written when the other one was, as far as its drive can tell: some only
+/// write down even seconds.
+pub fn has_dates_of(one: &Metadata, other: &Metadata) -> bool {
+    const TWO_SECONDS: u64 = 20_000_000;
+    let are_close = |a: u64, b: u64| a.abs_diff(b) <= TWO_SECONDS;
+    are_close(one.creation_time(), other.creation_time())
+        && are_close(one.last_write_time(), other.last_write_time())
+}
+
 /// The attributes that make sense on any drive. Being compressed or encrypted is not one of them.
 pub fn plain_attributes(of: &Metadata) -> u32 {
     of.file_attributes()

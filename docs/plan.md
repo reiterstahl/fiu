@@ -190,6 +190,8 @@ También el 29/12/2026, sobre la segunda maqueta:
 - **Reintentar** uno o todos. Mientras copia, queda anotado para el final.
 - **Posponer** suelta los discos y la memoria, y deja la copia en pendientes. Si había otra en cola, empieza. **Detener** borra lo que quedó por la mitad.
 - **Se cierra sola** a los 4 segundos de terminar, solo si todo salió bien y no queda nada pendiente. Con un problema, una pregunta o alguien usándola, se queda. Se apaga en el menú.
+- **Quitar de la lista** (en curso, [maqueta aprobada](https://claude.ai/artifact/Y3KJhdojYsKw84eUnyRWkA) el 30/12/2026). El motor ya lo hace ✔: se quita un archivo o una carpeta con la copia en marcha, también el que va por la mitad, y se puede devolver. Lo devuelto después de su turno se copia al final, sin preguntar por lo que ya había llegado. Queda en el diario en el acto, así que se respeta después de un corte. Nunca borra un original ni algo que ya llegó; al mover, lo quitado se queda en su lugar. Falta la lista en la ventana.
+- **La cola a la vista** (aprobada en la misma maqueta): a la misma unidad se espera, a otra se empieza de una vez, y «Empezar ya» se la salta. Dos letras del mismo disco cuentan como una sola unidad. Falta todo.
 - **Un borde fino** alrededor, para que no se pierda sobre un fondo del mismo color. Es semitransparente y se puede quitar. Lo dibuja Fiu, porque el de Windows 11 no se ve en todas las computadoras.
 - **Colores:** claro, oscuro, como Windows u OLED con negro sólido, y ocho colores de acento. En cada tema se oscurecen o aclaran lo justo para que se vean.
 

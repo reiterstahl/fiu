@@ -12,6 +12,7 @@ use super::patience::{self, ask, let_go};
 use super::report::{
     MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Stay, Summary, Trouble,
 };
+use super::unwanted::Errand;
 use super::{Clash, Decision, Doing, Judge, Leftover, Naming, Outcome, Progress, Request, Verify};
 use crate::cloud;
 use crate::journal::Resolved;
@@ -323,7 +324,42 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// Copies everything, and then whatever was taken out and put back after its turn.
 fn copy_tree(request: &Request, root: Folder, record: &Record) {
+    go_through(request, root, None, record);
+    let Some(unwanted) = request.unwanted else { return };
+    // They were asked for right now, whatever this run was about.
+    let request = &Request { among: None, ..*request };
+    while !record.is_over()
+        && let Some(errand) = unwanted.errand()
+    {
+        match locate(request) {
+            Ok(root) => {
+                // What receives a selection was never ours.
+                let root = if request.only.is_none() { like_before(root) } else { root };
+                go_through(request, root, Some(&errand), record);
+            }
+            Err(outcome) => {
+                record.outcome(outcome);
+                return;
+            }
+        }
+    }
+}
+
+/// If this run created that folder, it has the dates of its original, and has to keep them.
+fn like_before(mut folder: Folder) -> Folder {
+    let looks = |folder: &File| folder.metadata();
+    if folder.dress.is_none()
+        && let (Ok(source), Ok(there)) = (looks(&folder.source), looks(&folder.destination))
+        && win32::has_dates_of(&there, &source)
+    {
+        folder.dress = Some(source);
+    }
+    folder
+}
+
+fn go_through(request: &Request, root: Folder, errand: Option<&Errand>, record: &Record) {
     let (sender, receiver) = sync_channel(QUEUE);
     // Only the workers keep the receiver. If they all died, sending would fail instead of waiting
     // forever.
@@ -342,7 +378,7 @@ fn copy_tree(request: &Request, root: Folder, record: &Record) {
             scope.spawn(move || work(request, &receiver, turns, ask, record));
         }
         drop((receiver, ask));
-        walk(request, root, &sender, record);
+        walk(request, root, errand, &sender, record);
         drop(sender);
     });
 }
@@ -361,6 +397,12 @@ fn work(
         // After cancelling, the queue still has to be emptied: the walker may be waiting for room.
         if !record.is_over() {
             let relative = job.relative();
+            let request = &request.about(&relative);
+            if request.is_dropped() {
+                record.dropped(&relative, job.size);
+                finish(job.folder, record);
+                continue;
+            }
             // Somebody already decided about this one, in an earlier run.
             let resolved = request.resumed().and_then(|journal| journal.resolved(&relative));
             if let Some(Resolved::Skipped) = resolved {
@@ -374,6 +416,7 @@ fn work(
                 let destination = job.folder.destination_path.join(name);
                 if let Some(among) = request.among
                     && !among.iter().any(|path| relative.starts_with(path))
+                    && !request.unwanted.is_some_and(|unwanted| unwanted.is_back(&relative))
                     // What is there only has to be confirmed.
                     && !request.resumed().is_some_and(|journal| journal.knows_file(&relative))
                 {
@@ -431,6 +474,11 @@ fn settle(request: &Request, judge: &dyn Judge, clashes: &Receiver<Job>, record:
 /// Returns whether to go on asking.
 fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> bool {
     let relative = job.relative();
+    let request = &request.about(&relative);
+    if request.is_dropped() {
+        record.dropped(&relative, job.size);
+        return true;
+    }
     let source = job.folder.source_path.join(&job.name);
     let destination = job.folder.destination_path.join(&job.name);
     let copy_to = |to: &Path, seen: Option<&Seen>| {
@@ -586,7 +634,15 @@ impl Iterator for Entries<'_> {
 }
 
 /// Goes through the source, one folder open per level.
-fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record) {
+///
+/// With an errand, only for what it says.
+fn walk(
+    request: &Request,
+    root: Folder,
+    errand: Option<&Errand>,
+    jobs: &SyncSender<Job>,
+    record: &Record,
+) {
     let mut open: Vec<(Arc<Folder>, Entries)> = Vec::new();
     // What the disk could not read the other time goes last, or it would be in the way again.
     let mut troubled = Vec::new();
@@ -623,6 +679,7 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
             }
         };
         let path = folder.source_path.join(&name);
+        let relative = folder.relative.join(&name);
         let found = match found {
             Ok(found) => found,
             Err(e) if e.kind() == ErrorKind::NotFound && request.was_leaving() => continue,
@@ -631,9 +688,30 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
                 continue;
             }
         };
+        let is_folder = found.is_dir() && !is_link(&found);
+        if let Some(errand) = errand
+            && !if is_folder {
+                errand.is_for_folder(&relative)
+            } else {
+                errand.is_for_file(&relative)
+            }
+        {
+            continue;
+        }
+        if let Some(unwanted) = request.unwanted
+            && unwanted.is_out(&relative)
+            && !(is_folder && unwanted.is_split(&relative))
+        {
+            match errand {
+                // The rest of that folder may have arrived already.
+                Some(errand) => errand.at(&relative).into_iter().for_each(|it| unwanted.pass(it)),
+                None => unwanted.pass(&relative),
+            }
+            continue;
+        }
         if is_link(&found) {
             record.unsuitable(&path, Rejection::SourceIsLink);
-        } else if found.is_dir() {
+        } else if is_folder {
             if is_system(&folder.source_path, &name) {
                 let path = record.shown(&path);
                 record.lock().left_out.push(path);
@@ -641,6 +719,7 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
             }
             let folder = Arc::clone(folder);
             if let Some(child) = create(&folder, &path, &name, record) {
+                let child = if errand.is_some() { like_before(child) } else { child };
                 enter(child, None, &mut open);
             }
         } else {
@@ -650,7 +729,7 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
                 request.progress.away(size);
             }
             let job = Job { folder: Arc::clone(folder), name, size, is_away };
-            if request.resumed().is_some_and(|it| it.is_troubled(&job.relative())) {
+            if request.resumed().is_some_and(|it| it.is_troubled(&relative)) {
                 troubled.push(job);
                 continue;
             }
@@ -972,6 +1051,14 @@ impl<'a> Record<'a> {
 
     /// The end of a file that came from the walk.
     fn of(&self, job: &Job, report: Report) {
+        if matches!(report.outcome, Outcome::Cancelled) && !self.request.control.is_cancelled() {
+            // Only this one was. It may have been put back since then, and then it goes at the end.
+            self.dropped(&job.relative(), job.size);
+            if let Some(left) = report.leftover {
+                self.leftover(left);
+            }
+            return;
+        }
         let arrives = match report.outcome {
             Outcome::Published { .. } => {
                 job.folder.touched.store(true, Ordering::Relaxed);
@@ -994,6 +1081,14 @@ impl<'a> Record<'a> {
         // If its drive went away, it is still to be copied.
         if !arrives && !self.lost.load(Ordering::Relaxed) {
             self.request.progress.left(job.size);
+        }
+    }
+
+    /// The person took it out of the copy before it arrived.
+    fn dropped(&self, relative: &Path, size: u64) {
+        self.request.progress.not_found(size);
+        if let Some(unwanted) = self.request.unwanted {
+            unwanted.pass(relative);
         }
     }
 
