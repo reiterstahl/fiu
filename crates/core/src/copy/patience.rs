@@ -13,9 +13,9 @@ use super::{Request, Side};
 use crate::win32::{self, CopyEvent, Identity, Next};
 use std::cell::RefCell;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
@@ -156,7 +156,7 @@ fn hear<T>(
     loop {
         match from.recv_timeout(GLANCE) {
             Ok(said) => return Ok(said),
-            Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("a helper broke")),
+            Err(RecvTimeoutError::Disconnected) => return Err(broke()),
             Err(RecvTimeoutError::Timeout) => {}
         }
         let is_busy = progress.is_busy_with_the_past();
@@ -217,14 +217,42 @@ pub(super) fn ask_for<T: Send + 'static>(
     bytes: u64,
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    let (errand, answer) = noting_down(work);
+    wait_for(request, side, bytes, errand)?;
+    answer().unwrap_or_else(|| Err(broke()))
+}
+
+/// Something that leaves its result where the other one finds it. If nobody comes for it, it goes
+/// away with whoever did it.
+fn noting_down<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> (Errand, impl FnOnce() -> Option<T>) {
+    let answer = Arc::new(Mutex::new(None));
+    let theirs = Arc::clone(&answer);
+    let errand = Box::new(move || {
+        let result = work();
+        *theirs.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+    });
+    (errand, move || answer.lock().unwrap_or_else(PoisonError::into_inner).take())
+}
+
+fn broke() -> io::Error {
+    io::Error::other("a helper broke")
+}
+
+/// Apart from what it gives back, everything that asks does the same.
+fn wait_for(request: &Request, side: Side, bytes: u64, work: Errand) -> io::Result<()> {
     if request.progress.is_dead(side) {
         // It may own files of that disk, and closing them has to wait for it as well.
         let _ = thread::Builder::new().spawn(move || drop(work));
         return Err(Left::Dead(side).into());
     }
     let (say, heard) = sync_channel(1);
-    let is_over = send_off(move || drop(say.send(work())))?;
-    hear(request, &heard, &is_over, side, Duration::from_secs(bytes / SLOWEST), None)?
+    let is_over = send_off(move || {
+        work();
+        let _ = say.send(());
+    })?;
+    hear(request, &heard, &is_over, side, Duration::from_secs(bytes / SLOWEST), None)
 }
 
 /// How long is a moment.
@@ -238,14 +266,17 @@ pub(super) fn at_a_glance<T: Send + 'static>(
     request: &Request,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
+    let (work, answer) = noting_down(work);
     let (say, heard) = sync_channel(1);
-    let (errand, is_over) = errand(move || drop(say.send(work())));
+    let (errand, is_over) = errand(move || {
+        work();
+        let _ = say.send(());
+    });
     thread::Builder::new().spawn(errand).ok()?;
-    let answer = heard.recv_timeout(glance(request)).ok();
-    if answer.is_none() {
+    if heard.recv_timeout(glance(request)) == Err(RecvTimeoutError::Timeout) {
         request.progress.left_behind(is_over);
     }
-    answer
+    answer()
 }
 
 /// Closing a file may have to wait for the disk too, if it is still busy with that same file.
