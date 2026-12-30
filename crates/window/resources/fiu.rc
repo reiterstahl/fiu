@@ -1,28 +1,8 @@
 #pragma code_page(65001)
-#define TEXT_(x) #x
-#define TEXT(x) TEXT_(x)
 1 ICON "../../../arte/fiu.ico"
 1 24 "fiu.manifest"
 
-1 VERSIONINFO
-FILEVERSION VERSION_NUMBER
-PRODUCTVERSION VERSION_NUMBER
-FILEOS 0x40004
-FILETYPE 0x1
-BEGIN
-  BLOCK "StringFileInfo"
-  BEGIN
-    BLOCK "080A04B0"
-    BEGIN
-      VALUE "FileDescription", "Fiu"
-      VALUE "ProductName", "Fiu"
-      VALUE "OriginalFilename", "fiuw.exe"
-      VALUE "FileVersion", TEXT(VERSION)
-      VALUE "ProductVersion", TEXT(VERSION)
-    END
-  END
-  BLOCK "VarFileInfo"
-  BEGIN
-    VALUE "Translation", 0x080A, 0x04B0
-  END
-END
+#define DESCRIPTION "Fiu"
+#define FILE_NAME "fiuw.exe"
+#define KIND 0x1
+#include "../../../resources/version.rc"

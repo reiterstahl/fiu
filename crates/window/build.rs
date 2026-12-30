@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=resources");
+    println!("cargo:rerun-if-changed=../../resources");
     println!("cargo:rerun-if-changed=../../arte/fiu.ico");
     if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
         // The version number comes from Cargo.toml.

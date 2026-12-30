@@ -254,7 +254,7 @@ fn it_can_stop_many_times() {
 fn garbage_with_the_same_number_in_another_folder_is_deleted() {
     let scene = Scene::new();
     scene.postponed_at(8 * MEGA);
-    // Each run counts its temporaries from the beginning, so an abrupt end can leave this.
+    // Only the numbers of the big ones are written down, so an abrupt end can leave this.
     let kept = temporaries(&scene.inner()).remove(0);
     fs::write(scene.to.join(kept.file_name().unwrap()), "garbage").unwrap();
     let now = scene.finish();
@@ -262,6 +262,48 @@ fn garbage_with_the_same_number_in_another_folder_is_deleted() {
     for folder in [&scene.to, &scene.inner()] {
         assert!(temporaries(folder).is_empty());
     }
+}
+
+/// The one that was stopped for good is gone, but its number is still written down. If another file
+/// got that name, the big one would take it for its own.
+#[test]
+fn what_is_gone_leaves_its_name_to_nobody() {
+    let scene = Scene::new();
+    // On its own, so that it is the first one in both runs.
+    fs::remove_file(scene.from.join("small")).unwrap();
+    scene.stopped_at(30 * MEGA, Control::cancel);
+    assert!(temporaries(&scene.inner()).is_empty());
+    // The first ones hold their names, and the rest give them time before the big one.
+    for number in 10..50 {
+        fs::write(scene.from.join(format!("inner/a{number}")), "content").unwrap();
+    }
+
+    let is_big_there = || scene.inner().join("big.iso").exists();
+    let was_free = AtomicBool::new(true);
+    let hold = DoAt(Step::TemporaryCreated, |file: &Path| {
+        if ["a10", "a11", "a12"].iter().any(|name| file.ends_with(name)) {
+            let begun = Instant::now();
+            while !is_big_there() && begun.elapsed() < Duration::from_secs(20) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if !is_big_there() {
+                was_free.store(false, Ordering::Relaxed);
+            }
+        }
+    });
+    let wanted = Wanted {
+        source: &scene.from,
+        destination: &scene.to,
+        only: None,
+        moves: false,
+        verify: scene.verify,
+        jobs: 4,
+    };
+    let operation = scene.store().begin(&wanted).unwrap();
+    let ran = operation.run(&Control::new(), &Progress::default(), None, &hold);
+    assert!(matches!(&ran, Ran::Finished(summary) if summary.is_complete()), "{ran:?}");
+    assert!(was_free.load(Ordering::Relaxed), "the big one was waiting for the other");
+    scene.assert_all_there();
 }
 
 fn change(path: &Path, place: u64, bytes: &[u8]) {
