@@ -55,6 +55,8 @@ struct Files {
 pub struct Active {
     /// The real path of the source. Only its name is fit to be shown.
     pub path: PathBuf,
+    /// From the root of the copy, when copying a folder.
+    pub relative: Option<PathBuf>,
     pub size: u64,
     /// How much of it is at the destination, by this run or an earlier one.
     pub copied: u64,
@@ -291,12 +293,18 @@ impl Progress {
     }
 
     /// Follows one file, and forgets its bytes if it does not get to the end.
-    pub(super) fn follow(&self, path: &Path, size: u64, doing: Doing) -> Follow<'_> {
+    pub(super) fn follow(
+        &self,
+        path: &Path,
+        relative: Option<&Path>,
+        size: u64,
+        doing: Doing,
+    ) -> Follow<'_> {
         let mut files = self.files();
         let id = files.next;
         files.next += 1;
-        let path = path.to_owned();
-        files.active.push((id, Active { path, size, copied: 0, compared: 0, doing }));
+        let (path, relative) = (path.to_owned(), relative.map(Path::to_owned));
+        files.active.push((id, Active { path, relative, size, copied: 0, compared: 0, doing }));
         Follow { progress: self, id, size, copied: 0, compared: 0, kept: 0, end: End::Forgotten }
     }
 }

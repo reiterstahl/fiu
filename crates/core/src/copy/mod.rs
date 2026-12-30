@@ -1,6 +1,7 @@
 //! Copies a file or a whole folder.
 
 mod file;
+mod ledger;
 pub(crate) mod moving;
 mod patience;
 mod progress;
@@ -11,6 +12,7 @@ mod unwanted;
 pub use crate::win32::is_damaged;
 pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
+pub use ledger::Tally;
 pub use patience::is_silent;
 pub use progress::{Active, Doing, Latest, Progress, Snapshot};
 pub use report::{

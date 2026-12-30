@@ -75,7 +75,17 @@ impl Scene {
         let operation = self.store().begin(&wanted).unwrap();
         let ran =
             operation.run_among(None, unwanted, control, &progress, Some(&Nobody), checkpoint);
-        (ran, progress.look())
+        let now = progress.look();
+        if let (Some(unwanted), Ran::Finished(summary)) = (unwanted, &ran)
+            && !summary.renamed
+        {
+            // What the window tells about the whole folder has to match the totals.
+            let whole = unwanted.tally(Path::new(""));
+            let arrived = now.published_files + now.confirmed_files;
+            assert_eq!((whole.files, whole.bytes), (now.found_files, now.found_bytes));
+            assert_eq!(whole.arrived, arrived);
+        }
+        (ran, now)
     }
 
     /// Everything that there is at the destination, and nothing else.

@@ -76,8 +76,20 @@ phrases! {
     bubblegum: "Chicle", "Bubblegum";
     frost: "Escarcha", "Frost";
     files_button: "Archivos", "Files";
+    search_list: "Buscar en la lista", "Search the list";
+    take_out: "Quitar de la copia", "Take out of the copy";
+    take_out_moving: "Quitar, y dejarlo donde está", "Take out, and leave it where it is";
+    put_back: "Devolver", "Put back";
+    not_copied: "No se copia", "Not copied";
+    not_moved: "No se mueve", "Not moved";
+    clear_search: "Borrar la búsqueda", "Clear the search";
+    searching: "Buscando", "Searching";
+    reading_folder: "Leyendo la carpeta", "Reading the folder";
+    cannot_read: "No se pudo leer esta carpeta", "This folder could not be read";
+    empty_folder: "Está vacía", "It is empty";
+    nothing_found: "Nada con ese nombre", "Nothing with that name";
+    more_by_name: "Hay más. Buscalos por nombre.", "There are more. Search for them by name.";
     latest: "Últimos copiados", "Latest files";
-    none_yet: "Todavía ninguno", "None yet";
     active_waiting: "En espera", "Waiting";
     active_recovering: "Comprobando lo que ya había", "Checking what was there";
     active_downloading: "Descargando de la nube", "Downloading from the cloud";
@@ -236,6 +248,54 @@ pub fn left(seconds: f64) -> String {
 /// How much of it is still only in the cloud.
 pub fn left_to_download(bytes: u64) -> String {
     say(format!("Faltan {}", size(bytes)), format!("{} left", size(bytes)))
+}
+
+#[cfg(windows)]
+pub fn doing(doing: fiu_core::copy::Doing) -> &'static str {
+    use fiu_core::copy::Doing;
+    match doing {
+        Doing::Waiting => active_waiting(),
+        Doing::Downloading => active_downloading(),
+        Doing::Recovering => active_recovering(),
+        Doing::Copying => active_copying(),
+        Doing::Checking => active_checking(),
+    }
+}
+
+/// `Quitar 3`, for the chosen ones.
+pub fn take_out_some(count: usize) -> String {
+    say(format!("Quitar {count}"), format!("Take out {count}"))
+}
+
+pub fn taken_out(count: usize) -> String {
+    let count = self::count(count as u64);
+    match (is_spanish(), count.as_str()) {
+        (true, "1") => "1 quitado".into(),
+        (true, _) => format!("{count} quitados"),
+        (false, _) => format!("{count} taken out"),
+    }
+}
+
+/// What was taken out, once the copy is over.
+pub fn stayed_out(count: usize) -> String {
+    let items = some_items(count as u64);
+    match (is_spanish(), count) {
+        (true, 1) => format!("Quitaste {items} de la copia, y sigue en su lugar"),
+        (true, _) => format!("Quitaste {items} de la copia, y siguen en su lugar"),
+        (false, 1) => format!("You took {items} out of the copy, and it is still in its place"),
+        (false, _) => format!("You took {items} out of the copy, and they are still in place"),
+    }
+}
+
+/// What is inside a folder: `12 de 40 archivos, 3 GB`.
+pub fn inside(arrived: u64, files: u64, bytes: u64) -> String {
+    let size = size(bytes);
+    if arrived == 0 {
+        let noun = if files == 1 { say("archivo", "file") } else { say("archivos", "files") };
+        format!("{} {noun}, {size}", count(files))
+    } else {
+        format!("{}, {size}", self::files(arrived, files))
+    }
 }
 
 /// How a selection is called: by its name, or by how many there are.

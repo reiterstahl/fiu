@@ -6,6 +6,8 @@ mod app;
 #[cfg(windows)]
 mod canvas;
 #[cfg(windows)]
+mod list;
+#[cfg(windows)]
 mod looks;
 #[cfg(windows)]
 mod pace;

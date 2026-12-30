@@ -2,13 +2,14 @@
 //! likes, and the copy never waits for the window, except to know what to do with a file that
 //! already exists.
 
+use crate::list::Root;
 use crate::{picture, words};
 use fiu_core::awake::Awake;
 use fiu_core::checkpoint::Unattended;
 use fiu_core::control::Control;
 use fiu_core::copy::{
-    Clash, Decision, Judge, Naming, Problem, Progress, Request, Side, Snapshot, Summary, Verify,
-    copy,
+    Clash, Decision, Judge, Naming, Problem, Progress, Request, Side, Snapshot, Summary, Unwanted,
+    Verify, copy,
 };
 use fiu_core::journal::Order;
 use fiu_core::operation::{Operation, Ran, Store, Unfinished, Wanted, is_running};
@@ -103,11 +104,22 @@ impl Job {
         }
     }
 
-    /// Writes it down for another day.
-    pub fn keep(&self, store: &Store) -> io::Result<()> {
+    /// Writes it down for another day, with what was taken out of it.
+    pub fn keep(&self, store: &Store, unwanted: &Unwanted) -> io::Result<()> {
         match self {
-            Self::New(wish) => begin(store, wish).map(drop),
-            Self::Resume(_) => Ok(()),
+            Self::New(wish) => begin(store, wish).map(|operation| operation.note(unwanted)),
+            Self::Resume(again) => store.note(again.old.id, unwanted),
+        }
+    }
+
+    /// Where the files are, and which ones if they are not all.
+    pub fn files(&self) -> (Root, Option<Vec<OsString>>) {
+        match self {
+            Self::New(wish) => (Root::Path(wish.source.clone()), wish.only.clone()),
+            Self::Resume(again) => {
+                let Order { source, only, .. } = &again.old.order;
+                (Root::Place(Box::new(source.clone())), only.clone())
+            }
         }
     }
 }
@@ -237,6 +249,7 @@ pub struct Running {
 
 struct Shared {
     control: Control,
+    unwanted: Arc<Unwanted>,
     inside: Mutex<Inside>,
     answered: Condvar,
 }
@@ -260,9 +273,10 @@ pub struct Sight {
 }
 
 impl Running {
-    pub fn start(job: Job, store: Option<Store>) -> Self {
+    pub fn start(job: Job, unwanted: Arc<Unwanted>, store: Option<Store>) -> Self {
         let shared = Arc::new(Shared {
             control: Control::new(),
+            unwanted,
             inside: Mutex::new(Inside {
                 id: None,
                 phase: Phase::Starting,
@@ -416,6 +430,7 @@ impl Shared {
             verify: if wish.verify { Verify::Blake3 } else { Verify::None },
             only: wish.only.as_deref(),
             judge: Some(self),
+            unwanted: Some(&self.unwanted),
             ..Request::new(&wish.source, &wish.destination, &self.control, &progress)
         });
         End { summary: Some(summary), trouble: None, later: None, last: progress.look() }
@@ -443,31 +458,37 @@ impl Shared {
                 inside.progress = progress.clone();
                 inside.phase = Phase::Copying;
             }
-            let side =
-                match now.run_among(among, None, &self.control, &progress, Some(self), &Unattended)
-                {
-                    Ran::Finished(summary) => {
-                        return End {
-                            summary: Some(summary),
-                            trouble: None,
-                            later: None,
-                            last: progress.look(),
-                        };
+            let unwanted = Some(&*self.unwanted);
+            let side = match now.run_among(
+                among,
+                unwanted,
+                &self.control,
+                &progress,
+                Some(self),
+                &Unattended,
+            ) {
+                Ran::Finished(summary) => {
+                    return End {
+                        summary: Some(summary),
+                        trouble: None,
+                        later: None,
+                        last: progress.look(),
+                    };
+                }
+                Ran::Halfway(summary, trouble) => {
+                    let (lost, silent) = (summary.lost, summary.silent);
+                    end.last = progress.look();
+                    end.summary = Some(summary);
+                    end.trouble = trouble
+                        .map(|error| words::trouble::system(&error))
+                        .or_else(|| silent.map(|_| words::stopped_answering().into()));
+                    match lost {
+                        Some(side) if !self.control.is_cancelled() => side,
+                        _ => break,
                     }
-                    Ran::Halfway(summary, trouble) => {
-                        let (lost, silent) = (summary.lost, summary.silent);
-                        end.last = progress.look();
-                        end.summary = Some(summary);
-                        end.trouble = trouble
-                            .map(|error| words::trouble::system(&error))
-                            .or_else(|| silent.map(|_| words::stopped_answering().into()));
-                        match lost {
-                            Some(side) if !self.control.is_cancelled() => side,
-                            _ => break,
-                        }
-                    }
-                    Ran::Missing(side) => side,
-                };
+                }
+                Ran::Missing(side) => side,
+            };
             self.inside().phase = Phase::Waiting;
             let place =
                 if side == Side::Source { &old.order.source } else { &old.order.destination };
@@ -484,6 +505,8 @@ impl Shared {
         if self.inside().forget && store.forget(old.id).is_ok() {
             end.later = None;
         } else {
+            // It may have been said while the drive was not here.
+            let _ = store.note(old.id, &self.unwanted);
             // With how far it got.
             let all = store.unfinished().unwrap_or_default();
             end.later = all.into_iter().find(|it| it.id == old.id).or(end.later);

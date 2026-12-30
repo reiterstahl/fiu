@@ -1,16 +1,18 @@
 //! What the window is doing and what each click means. It never talks to Windows about windows: it
 //! returns what it needs, and so it can be tested without a screen.
 
+use crate::list::{Keys, List};
 use crate::looks::{Looks, Shade};
 use crate::pace::{Pace, Reached};
 use crate::runner::{Again, End, Failure, Job, Phase, Question, Route, Running, Sight, Wish};
 use crate::words;
-use fiu_core::copy::{Decision, Naming, Snapshot, Summary};
+use fiu_core::copy::{Decision, Naming, Snapshot, Summary, Unwanted};
 use fiu_core::operation::{Store, Unfinished};
 use fiu_core::volume::Place;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use std::{mem, thread};
@@ -41,6 +43,15 @@ pub enum Button {
     OpenFolder,
     /// Opens or closes what is below.
     Detail,
+    /// One of the files, by its place in the list, and what can be done with it.
+    Row(usize),
+    Fold(usize),
+    TakeOut(usize),
+    PutBack(usize),
+    TakeOutChosen,
+    Search,
+    ClearSearch,
+    Scroll,
     Skip,
     Replace,
     KeepBoth,
@@ -146,6 +157,8 @@ pub struct Done {
     pub moves: bool,
     /// It was a move inside one drive.
     pub renamed: bool,
+    /// How many things the person took out of it.
+    pub taken_out: usize,
     /// Which one it is among the pending ones.
     pub id: Option<u64>,
 }
@@ -184,6 +197,10 @@ pub struct App {
     /// What to try again when it ends. Nothing inside means everything.
     again: Option<Vec<PathBuf>>,
     pub sight: Option<Sight>,
+    /// The files of the one that is running.
+    pub list: Option<List>,
+    /// The ones that were held when a button was pressed.
+    pub keys: Keys,
     /// The numbers to write, which change less often than the drawing.
     pub numbers: Snapshot,
     numbers_at: Option<Instant>,
@@ -228,6 +245,8 @@ impl App {
             failures: Vec::new(),
             again: None,
             sight: None,
+            list: None,
+            keys: Keys::default(),
             numbers: Snapshot::default(),
             numbers_at: None,
             lanes: 1,
@@ -324,6 +343,11 @@ impl App {
         }
     }
 
+    /// The list of files, if it is on the screen.
+    pub fn shown_list(&mut self) -> Option<&mut List> {
+        matches!(self.panel(), Panel::Detail).then_some(self.list.as_mut()).flatten()
+    }
+
     pub fn troubles(&self) -> Troubles<'_> {
         let mut list = Vec::new();
         let (mut all, mut can_retry) = (0, false);
@@ -397,7 +421,14 @@ impl App {
             return;
         }
         let Some(job) = self.queue.pop_front() else { return };
-        let running = Running::start(job.clone(), self.store.clone());
+        let unwanted = Arc::<Unwanted>::default();
+        let (root, only) = job.files();
+        let mut list = List::new(root, only, Arc::clone(&unwanted));
+        if self.is_open {
+            list.show();
+        }
+        self.list = Some(list);
+        let running = Running::start(job.clone(), unwanted, self.store.clone());
         self.sight = Some(running.look());
         self.failures = carried(&job).to_vec();
         self.running = Some((job, running));
@@ -415,6 +446,9 @@ impl App {
     pub fn tick(&mut self, at: Instant) -> Vec<Effect> {
         self.now = at;
         self.hear_of_drives();
+        if let Some(list) = &mut self.list {
+            list.hear();
+        }
         let Some((job, running)) = &mut self.running else {
             return if self.closing.is_some() { vec![Effect::Exit] } else { Vec::new() };
         };
@@ -435,6 +469,12 @@ impl App {
         if self.numbers_at.is_none_or(|last| at.duration_since(last) >= READABLE) {
             self.numbers = sight.now.clone();
             self.numbers_at = Some(at);
+            if let Some(list) = &mut self.list {
+                list.count();
+            }
+        }
+        if let Some(list) = &mut self.list {
+            list.all_found = sight.now.all_found;
         }
         let big = sight.now.active.iter().filter(|file| is_watched(file)).count();
         self.lanes = self.lanes.max(big.min(2));
@@ -460,6 +500,8 @@ impl App {
     fn ended(&mut self, end: End, route: Route, verifies: bool) -> Vec<Effect> {
         let job = self.running.take().map(|(job, _)| job);
         self.sight = None;
+        let unwanted = self.list.take().map(|list| list.unwanted.list());
+        let taken_out = unwanted.map_or(0, |list| list.len());
         self.asking_to_stop = false;
         self.closing_after = false;
         self.failures.clear();
@@ -488,7 +530,8 @@ impl App {
             self.stripped += end.summary.as_ref().map_or(0, |summary| summary.stripped);
         }
         let renamed = end.summary.as_ref().is_some_and(|summary| summary.renamed);
-        self.done = Some(Done { ending, route, last: end.last, verifies, moves, renamed, id });
+        self.done =
+            Some(Done { ending, route, last: end.last, verifies, moves, renamed, taken_out, id });
         match (stopped, end.later, self.again.take()) {
             (true, later, _) => {
                 self.pending.extend(later.map(Pending::new));
@@ -550,7 +593,12 @@ impl App {
                 let folder = self.done.as_ref().map(|done| done.route.folder.clone());
                 return folder.map(Effect::Open).into_iter().collect();
             }
-            (Button::Detail, _) => self.is_open ^= self.can_open(),
+            (Button::Detail, _) => {
+                self.is_open ^= self.can_open();
+                if let Some(list) = self.list.as_mut().filter(|_| self.is_open) {
+                    list.show();
+                }
+            }
             (Button::Retry(index), _) => self.retry(index),
             (Button::RetryAll, _) => self.retry_all(),
             (Button::CopyList, _) => return vec![Effect::CopyText(self.list())],
@@ -591,11 +639,26 @@ impl App {
                 return vec![Effect::Wear(self.looks)];
             }
             (Button::LooksReady, _) => self.is_dressing = false,
-            _ => {}
+            _ => self.press_list(button, at),
         }
         // The answer has to be seen at once.
         self.sight = self.running.as_ref().map(|(_, running)| running.look());
         Vec::new()
+    }
+
+    fn press_list(&mut self, button: Button, at: Instant) {
+        let keys = self.keys;
+        let Some(list) = self.shown_list() else { return };
+        match button {
+            Button::Row(index) => list.click(index, keys, at),
+            Button::Fold(index) => list.fold(index),
+            Button::TakeOut(index) => list.take_out(index),
+            Button::PutBack(index) => list.put_back(index),
+            Button::TakeOutChosen => list.take_out_chosen(),
+            Button::Search => list.is_typing = true,
+            Button::ClearSearch => list.seek(String::new()),
+            _ => {}
+        }
     }
 
     /// After asking the copy to end. If the window was closing, those in the queue do not begin.
@@ -626,7 +689,7 @@ impl App {
     fn leave_queue(&mut self, forget: bool) {
         for job in self.queue.drain(..) {
             if let (false, Some(store)) = (forget, &self.store) {
-                let _ = job.keep(store);
+                let _ = job.keep(store, &Unwanted::default());
             }
         }
     }
@@ -1132,7 +1195,7 @@ mod tests {
                 &scene.folder.join("backup"),
                 check,
             );
-            Job::New(jobs.pop().unwrap()).keep(&store).unwrap();
+            Job::New(jobs.pop().unwrap()).keep(&store, &Unwanted::default()).unwrap();
         };
         save(!verify);
         scene.app = App::new(Some(store.clone()), !verify, Looks::default());
@@ -1233,6 +1296,73 @@ mod tests {
         scene.until(|app| !app.is_busy());
         assert_eq!(scene.app.troubles().all, 0);
         assert_eq!(scene.reads("photos/1.jpg"), "photos/1.jpg".repeat(1000));
+    }
+
+    fn row_of(app: &mut App, name: &str) -> usize {
+        let rows = &app.shown_list().expect("the list is not there").rows;
+        let is_it = |path: &Path| path.file_name().is_some_and(|it| it == name);
+        rows.iter().position(|row| row.path().is_some_and(is_it)).expect(name)
+    }
+
+    #[test]
+    fn what_is_taken_out_of_the_list_does_not_arrive_and_can_come_back() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        fs::create_dir(scene.folder.join("photos/more")).unwrap();
+        for name in ["photos/more/4.jpg", "photos/more/5.jpg"] {
+            fs::write(scene.folder.join(name), name).unwrap();
+        }
+        // The question holds it still.
+        scene.drop_on_backup(&["loose.txt", "photos"]);
+        scene.press(Button::Detail);
+        scene.until(is_asking);
+        assert!(scene.app.shown_list().is_none(), "first, the question");
+        scene.press(Button::Skip);
+        scene.until(|app| !app.is_busy());
+
+        fs::remove_dir_all(scene.folder.join("backup/photos")).unwrap();
+        fs::write(scene.folder.join("photos/1.jpg"), "held").unwrap();
+        let held = scene.folder.join("photos/trip/3.jpg");
+        scene.drop_on_backup(&["photos"]);
+        // Before the copy gets to them, or right after: whatever happens has to be told.
+        scene.until(|app| app.list.as_ref().is_none_or(|list| !list.is_reading()));
+        if scene.app.is_busy() {
+            let trip = row_of(&mut scene.app, "trip");
+            scene.press(Button::TakeOut(trip));
+        }
+        scene.until(|app| !app.is_busy());
+        let done = scene.app.done.as_ref().unwrap();
+        assert!(held.exists() && matches!(done.ending, Ending::Whole), "{:?}", done.ending);
+        assert!(done.taken_out <= 1);
+    }
+
+    #[test]
+    fn a_file_is_taken_out_while_it_asks_about_another() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("loose 2.txt"), "loose 2").unwrap();
+        fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
+        fs::write(scene.folder.join("backup/loose 2.txt"), "mine").unwrap();
+        scene.drop_on_backup(&["loose.txt", "loose 2.txt", "photos"]);
+        scene.until(is_asking);
+        let list = scene.app.list.as_mut().unwrap();
+        list.show();
+        scene.until(|app| !app.list.as_ref().unwrap().is_reading());
+        // The one that waits behind that question, and the folder that is already there.
+        let list = scene.app.list.as_mut().unwrap();
+        let place = |list: &List, name: &str| {
+            list.rows.iter().position(|row| row.path() == Some(Path::new(name))).unwrap()
+        };
+        let other = place(list, "loose 2.txt");
+        list.take_out(other);
+        assert_eq!(list.unwanted.list(), [Path::new("loose 2.txt")]);
+        scene.press(Button::Replace);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+        assert_eq!(scene.app.done.as_ref().unwrap().taken_out, 1);
+        assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
+        assert_eq!(scene.reads("loose 2.txt"), "mine");
+        assert_eq!(fs::read_to_string(scene.folder.join("loose 2.txt")).unwrap(), "loose 2");
+        assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
     }
 
     #[test]

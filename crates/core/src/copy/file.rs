@@ -170,7 +170,8 @@ pub(super) fn copy_one(
         Err(outcome) => return Report { outcome, leftover: None },
     };
     let size = plan.source.file_size();
-    let follow = Mutex::new(request.progress.follow(source_path, size, Doing::Copying));
+    let follow =
+        Mutex::new(request.progress.follow(source_path, request.current, size, Doing::Copying));
     let mut temporary = Temporary::of(&plan, request);
     let result = transfer(request, &mut plan, &mut temporary, &follow);
     let mut follow = lock(&follow);
@@ -203,7 +204,7 @@ fn discard(request: &Request, temporary: Temporary) -> Option<Leftover> {
 
 /// Before anything is created at the destination, so that there is nothing to clean if it fails.
 fn download(request: &Request, path: &Path, size: u64) -> Result<(), Outcome> {
-    let _follow = request.progress.follow(path, size, Doing::Downloading);
+    let _follow = request.progress.follow(path, request.current, size, Doing::Downloading);
     let is_here = cloud::bring(path, &|| !request.cancelled());
     if is_here.map_err(failed(Stage::Downloading, path))? {
         Ok(())

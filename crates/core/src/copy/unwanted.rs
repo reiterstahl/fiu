@@ -4,6 +4,7 @@
 //! means that nobody is going to copy it. What is said about a folder counts for everything inside,
 //! except where something closer was said.
 
+use super::ledger::{Ledger, Tally};
 use crate::journal::{Journal, Notes};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ pub struct Unwanted {
     /// Almost always nothing was said, and this is asked for every block.
     any: AtomicBool,
     inside: Mutex<Inside>,
+    ledger: Mutex<Ledger>,
 }
 
 #[derive(Default)]
@@ -93,6 +95,44 @@ impl Unwanted {
 
     pub fn is_out(&self, path: &Path) -> bool {
         self.any.load(Ordering::SeqCst) && self.inside().said.is_out(path)
+    }
+
+    /// How many things were taken out of that folder.
+    pub fn count_inside(&self, folder: &Path) -> usize {
+        if !self.any.load(Ordering::SeqCst) {
+            return 0;
+        }
+        let inside = self.inside();
+        let out = inside
+            .said
+            .0
+            .iter()
+            .filter(|(path, is_out)| **is_out && *path != folder && path.starts_with(folder));
+        out.count()
+    }
+
+    /// Whether it is too late to change anything.
+    pub fn is_over(&self) -> bool {
+        self.inside().is_over
+    }
+
+    /// Whether there is something that no journal knows yet.
+    pub(crate) fn has_news(&self) -> bool {
+        !self.inside().unwritten.is_empty()
+    }
+
+    /// Whether that file is already at the destination.
+    pub fn has_arrived(&self, file: &Path) -> bool {
+        self.ledger().has_arrived(file)
+    }
+
+    /// What was found so far inside that folder.
+    pub fn tally(&self, folder: &Path) -> Tally {
+        self.ledger().tally(folder)
+    }
+
+    pub(super) fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What was taken out, in order. What was put back inside is not told.
@@ -186,6 +226,7 @@ impl Unwanted {
         inside.is_over = false;
         inside.passed.clear();
         inside.fetched.clear();
+        *self.ledger() = Ledger::default();
         inside.write();
         self.any.store(!inside.said.0.is_empty(), Ordering::SeqCst);
     }

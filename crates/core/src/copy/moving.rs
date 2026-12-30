@@ -299,7 +299,7 @@ impl Shift<'_> {
     }
 
     fn count(&self, from: &Path, to: &Path, size: u64) {
-        let mut follow = self.request.progress.follow(from, size, Doing::Copying);
+        let mut follow = self.request.progress.follow(from, None, size, Doing::Copying);
         follow.copied(size);
         follow.compared(size);
         follow.publish();

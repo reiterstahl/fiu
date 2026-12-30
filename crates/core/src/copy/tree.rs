@@ -427,7 +427,8 @@ fn work(
                 }
                 let may_exist = !job.folder.is_new;
                 let turn = (job.size >= BIG).then(|| {
-                    let _waiting = request.progress.follow(&source, job.size, Doing::Waiting);
+                    let _waiting =
+                        request.progress.follow(&source, request.current, job.size, Doing::Waiting);
                     turns.take()
                 });
                 if job.size >= BIG && record.is_over() {
@@ -725,6 +726,9 @@ fn walk(
         } else {
             let (size, is_away) = (found.len(), cloud::is_away(&found));
             request.progress.found(size);
+            if let Some(unwanted) = request.unwanted {
+                unwanted.ledger().found(&relative, size);
+            }
             if is_away {
                 request.progress.away(size);
             }
@@ -1077,6 +1081,11 @@ impl<'a> Record<'a> {
             }
             _ => false,
         };
+        if let Some(unwanted) = self.request.unwanted
+            && matches!(report.outcome, Outcome::Published { .. } | Outcome::Confirmed { .. })
+        {
+            unwanted.ledger().arrived(&job.relative());
+        }
         self.file(report);
         // If its drive went away, it is still to be copied.
         if !arrives && !self.lost.load(Ordering::Relaxed) {
@@ -1088,6 +1097,7 @@ impl<'a> Record<'a> {
     fn dropped(&self, relative: &Path, size: u64) {
         self.request.progress.not_found(size);
         if let Some(unwanted) = self.request.unwanted {
+            unwanted.ledger().not_found(relative, size);
             unwanted.pass(relative);
         }
     }

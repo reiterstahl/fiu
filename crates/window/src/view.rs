@@ -6,6 +6,7 @@ use crate::app::{
     work,
 };
 use crate::canvas::Rect;
+use crate::list::{List, Note, ROWS, Row};
 use crate::looks::{ACCENTS, Shade, accent_name};
 use crate::pace::Speed;
 use crate::picture::Later;
@@ -31,6 +32,8 @@ const LATEST: usize = 5;
 /// How much is left of what would be gone.
 pub const FADED: f32 = 0.4;
 const PENDING: usize = 5;
+/// How wide the place to search is.
+pub const FIELD: f32 = 372.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Font {
@@ -90,6 +93,7 @@ pub enum Icon {
     Check,
     Down,
     Up,
+    Right,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,6 +115,10 @@ pub enum Kind {
     /// The same, for the one that is chosen among several.
     Chosen,
     Checkbox(bool),
+    /// Its place in the list is what lights up.
+    Plain,
+    /// Somewhere to type, and whether it is what the keyboard is for.
+    Field(bool),
     /// One of the colors.
     Swatch(usize, bool),
 }
@@ -141,6 +149,11 @@ pub enum Paint {
     /// The green of what was checked, and how much of it.
     Good(f32),
     Gray(f32),
+    /// Behind a row of the list: with the mouse over it, or chosen.
+    Over,
+    Chosen,
+    /// Where the words are being typed.
+    Caret,
 }
 
 /// What the line, the curve and the taskbar show.
@@ -189,6 +202,8 @@ pub struct View {
     pub portraits: Vec<Portrait>,
     pub controls: Vec<Control>,
     pub bar: Bar,
+    /// Where the scroll bar of the list goes up and down.
+    pub track: Option<Rect>,
 }
 
 /// How wide some words are with some font.
@@ -377,6 +392,7 @@ pub fn view(app: &App, measure: Measure) -> View {
             portraits: Vec::new(),
             controls: Vec::new(),
             bar,
+            track: None,
         },
         measure,
     };
@@ -645,7 +661,13 @@ fn done(app: &App, b: &mut Builder) {
         Ending::WithTrouble => (words::with_problems(), words::what_arrived_stays().into(), ""),
     };
     let is_over = !matches!(done.ending, Ending::Stopped | Ending::Postponed);
-    let below = if is_over && app.stripped > 0 { words::stripped(app.stripped) } else { below };
+    let below = match done.ending {
+        _ if is_over && app.stripped > 0 => words::stripped(app.stripped),
+        Ending::Whole | Ending::Unchecked | Ending::Skipped(_) if done.taken_out > 0 => {
+            words::stayed_out(done.taken_out)
+        }
+        _ => below,
+    };
     let files = last.published_files + last.confirmed_files;
     let checked = done.verifies && files > 0 && !done.renamed;
     let whole = !matches!(done.ending, Ending::Stopped | Ending::Postponed | Ending::WithTrouble);
@@ -921,8 +943,11 @@ fn detail(app: &App, b: &mut Builder) {
         }
     }
     y = failures(app, b, y);
-    let found = usize::try_from(shot.found_files).unwrap_or(LATEST);
-    let rows = if is_going { LATEST.min(found.max(1)) } else { shot.latest.len().min(LATEST) };
+    if let Some(list) = app.list.as_ref().filter(|_| is_going) {
+        b.view.height = files(app, list, b, y);
+        return;
+    }
+    let rows = shot.latest.len().min(LATEST);
     if rows > 0 {
         b.line(words::latest(), y, RIGHT, Font::Small, Tone::Soft);
         y += 22.0;
@@ -932,9 +957,6 @@ fn detail(app: &App, b: &mut Builder) {
         let height = if first { 30.0 } else { 24.0 };
         if first {
             b.fill(Rect::new(0.0, y, WIDTH, height), Paint::Panel);
-        }
-        if first && shot.latest.is_empty() {
-            b.line(words::none_yet(), y + 6.0, RIGHT, Font::Normal, Tone::Soft);
         }
         if let Some(file) = shot.latest.get(place) {
             let row = y + (height - 18.0) / 2.0;
@@ -959,14 +981,206 @@ fn detail(app: &App, b: &mut Builder) {
     b.view.height = y + 10.0;
 }
 
+/// What is going to be copied, to take something out. Returns where it ends.
+fn files(app: &App, list: &List, b: &mut Builder, y: f32) -> f32 {
+    const HIGH: f32 = 28.0;
+    let top = y + 34.0;
+    search(list, b, y);
+    let has_folders = list.rows.iter().any(|row| matches!(row, Row::Item { is_folder: true, .. }));
+    let lead = if has_folders { 18.0 } else { 0.0 };
+    for (place, (index, row)) in
+        list.rows.iter().enumerate().skip(list.first).take(ROWS).enumerate()
+    {
+        let at = Rect::new(0.0, top + HIGH * place as f32, WIDTH, HIGH);
+        let indent = |depth: usize| MARGIN + 20.0 * depth.min(8) as f32;
+        match row {
+            &Row::Note { note, depth } => {
+                let words = match note {
+                    Note::Reading if !list.query.is_empty() => words::searching(),
+                    Note::Reading => words::reading_folder(),
+                    Note::Failed => words::cannot_read(),
+                    Note::Empty => words::empty_folder(),
+                    Note::NotFound => words::nothing_found(),
+                    Note::More => words::more_by_name(),
+                };
+                let x = indent(depth) + if depth > 0 { lead } else { 0.0 };
+                let at = Rect::new(x, at.y + 5.0, RIGHT - x, 18.0);
+                b.text(words, at, Font::Small, Tone::Soft, Align::Left);
+            }
+            Row::Item { depth, .. } => {
+                file(app, list, b, at, (index, row), (indent(*depth), lead));
+            }
+        }
+    }
+    // Always some room, so that the window does not jump while a folder is being read.
+    let high = HIGH * list.rows.len().clamp(3, ROWS) as f32;
+    if let Some((size, start)) = list.window() {
+        let track = Rect::new(WIDTH - 12.0, top, 12.0, high);
+        let thumb = Rect::new(track.x + 3.0, top + high * start, 5.0, high * size);
+        b.fill(thumb, Paint::Gray(if app.over == Some(Button::Scroll) { 1.0 } else { 0.5 }));
+        let (button, name) = (Button::Scroll, "");
+        b.view.controls.push(Control { button, at: track, kind: Kind::Plain, name });
+        b.view.track = Some(track);
+    }
+    top + high + 8.0
+}
+
+/// Where to type a name, and what was taken out so far.
+fn search(list: &List, b: &mut Builder, y: f32) {
+    let field = Rect::new(MARGIN, y, FIELD, 26.0);
+    let has_words = !list.query.is_empty();
+    let kind = Kind::Field(list.is_typing);
+    // The cross is inside, but it is another button.
+    let at = Rect { w: field.w - if has_words { 26.0 } else { 0.0 }, ..field };
+    let name = words::search_list();
+    b.view.controls.push(Control { button: Button::Search, at, kind, name });
+    let room = field.w - 8.0 - 30.0;
+    let inside = |w: f32| Rect::new(field.x + 8.0, y + 4.0, w, 18.0);
+    let mut width = 0.0;
+    if has_words {
+        // The end is what is being typed.
+        let mut words = list.query.as_str();
+        while b.width(words, Font::Normal) > room {
+            words = words.char_indices().nth(1).map_or("", |(at, _)| &words[at..]);
+        }
+        width = b.width(words, Font::Normal) + 1.0;
+        b.text(words, inside(width), Font::Normal, Tone::Ink, Align::Left);
+        let at = Rect::new(field.x + field.w - 26.0, y, 26.0, 26.0);
+        let (button, name) = (Button::ClearSearch, words::clear_search());
+        b.view.controls.push(Control { button, at, kind: Kind::Flat, name });
+        b.sign(Icon::Close, at.x + 8.0, y + 8.0, 14.0, Tone::Soft);
+    } else if !list.is_typing {
+        b.text(name, inside(room), Font::Normal, Tone::Soft, Align::Left);
+    }
+    if list.is_typing {
+        b.fill(Rect::new(field.x + 8.0 + width, y + 5.0, 1.0, 16.0), Paint::Caret);
+    }
+    let out = list.unwanted.count_inside(std::path::Path::new(""));
+    if list.ready > 0 {
+        let words = words::take_out_some(list.ready);
+        let width = b.width(&words, Font::SmallStrong) + 1.0 + 18.0 + 2.0 * PAD;
+        let at = Rect::new(RIGHT + PAD - width, y, width, 26.0);
+        let (button, name) = (Button::TakeOutChosen, words::take_out());
+        b.view.controls.push(Control { button, at, kind: Kind::Flat, name });
+        let (x, y, button) = (at.x + PAD, y + 9.0, Some(button));
+        let (icon, tone) = (Icon::Close, Tone::Ink);
+        b.view.signs.push(Sign { icon, x, y, size: 12.0, tone, button });
+        let at = Rect::new(x + 18.0, y - 5.0, width - 18.0 - 2.0 * PAD, 18.0);
+        b.text(words, at, Font::SmallStrong, Tone::Ink, Align::Left);
+    } else if out > 0 {
+        let at =
+            Rect::new(field.x + field.w + 12.0, y + 4.0, RIGHT - field.x - field.w - 12.0, 18.0);
+        b.text(words::taken_out(out), at, Font::Small, Tone::Soft, Align::Right);
+    }
+}
+
+fn file(
+    app: &App,
+    list: &List,
+    b: &mut Builder,
+    at: Rect,
+    (index, row): (usize, &Row),
+    (from, lead): (f32, f32),
+) {
+    let Row::Item { path, is_folder, is_open, size, .. } = row else { return };
+    let (is_folder, middle) = (*is_folder, at.y + 5.0);
+    let is_there = list.is_there(path, is_folder);
+    let is_out = !is_there && list.unwanted.is_out(path);
+    let mine =
+        [Button::Row(index), Button::Fold(index), Button::TakeOut(index), Button::PutBack(index)];
+    if list.is_chosen(path) {
+        b.fill(at, Paint::Chosen);
+    } else if app.over.is_some_and(|over| mine.contains(&over)) {
+        b.fill(at, Paint::Over);
+    }
+    let mut left = from - 4.0;
+    if is_folder {
+        let icon = if *is_open { Icon::Down } else { Icon::Right };
+        let (button, name) = (Button::Fold(index), words::open_folder());
+        let fold = Rect::new(from - 4.0, at.y, 22.0, at.h);
+        b.view.controls.push(Control { button, at: fold, kind: Kind::Plain, name });
+        let (x, y, button) = (from, at.y + 8.0, Some(button));
+        b.view.signs.push(Sign { icon, x, y, size: 12.0, tone: Tone::Soft, button });
+        left += 22.0;
+    }
+    let icon = match (is_there, is_folder) {
+        (true, _) => Some((Icon::Check, Tone::Good)),
+        (false, true) => Some((Icon::Folder, Tone::Soft)),
+        (false, false) => None,
+    };
+    if let Some((icon, tone)) = icon {
+        b.sign(icon, from + lead, at.y + 8.0, 12.0, tone);
+    }
+    let mut right = RIGHT + PAD - 10.0;
+    let is_late = list.unwanted.is_over();
+    if is_out && !is_late {
+        let name = words::put_back();
+        let width = b.width(name, Font::Small) + 1.0 + 2.0 * PAD;
+        right -= width;
+        let button = Button::PutBack(index);
+        let place = Rect::new(right, at.y, width, at.h);
+        b.view.controls.push(Control { button, at: place, kind: Kind::Flat, name });
+        let place = Rect::new(right + PAD, middle, width - 2.0 * PAD, 18.0);
+        b.text(name, place, Font::Small, Tone::Ink, Align::Left);
+    } else if list.can_go(row) {
+        right -= 30.0;
+        let button = Button::TakeOut(index);
+        let name = if app.is_moving_away() { words::take_out_moving() } else { words::take_out() };
+        let place = Rect::new(right, at.y, 30.0, at.h);
+        b.view.controls.push(Control { button, at: place, kind: Kind::Flat, name });
+        let (x, y, button) = (right + 10.0, at.y + 9.0, Some(button));
+        b.view.signs.push(Sign { icon: Icon::Close, x, y, size: 14.0, tone: Tone::Soft, button });
+    } else {
+        right -= 30.0;
+    }
+    let whole = Rect::new(left, at.y, right - left, at.h);
+    let (button, kind) = (Button::Row(index), Kind::Plain);
+    b.view.controls.push(Control { button, at: whole, kind, name: "" });
+
+    let shot = app.sight.as_ref().map(|sight| &sight.now);
+    let active = shot
+        .and_then(|shot| shot.active.iter().find(|it| it.relative.as_ref() == Some(path)))
+        .filter(|file| file.doing != Doing::Waiting && !is_out);
+    let status = if is_out {
+        if app.is_moving_away() { words::not_moved() } else { words::not_copied() }.to_owned()
+    } else if let Some(file) = active {
+        let done = if file.doing == Doing::Checking { file.compared } else { file.copied };
+        let doing =
+            if app.is_moving() { words::doing(file.doing) } else { words::active_halfway() };
+        format!("{doing}, {}", percent(part(done, file.size)))
+    } else if is_folder {
+        let tally = list.unwanted.tally(path);
+        let out = list.unwanted.count_inside(path);
+        let inside =
+            (tally.files > 0).then(|| words::inside(tally.arrived, tally.files, tally.bytes));
+        let out = (out > 0).then(|| words::taken_out(out));
+        [inside, out].into_iter().flatten().collect::<Vec<_>>().join(", ")
+    } else {
+        words::size(*size)
+    };
+    let width = b.width(&status, Font::Small) + 1.0;
+    let status_at = Rect::new(right - 8.0 - width, middle, width, 18.0);
+    b.text(status, status_at, Font::Small, Tone::Soft, Align::Right);
+    let name = if list.query.is_empty() {
+        path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    } else {
+        // Where it was found matters too.
+        path.display().to_string()
+    };
+    let x = from + lead + 18.0;
+    let room = (status_at.x - 14.0 - x).max(0.0);
+    let width = (b.width(&name, Font::Normal) + 1.0).min(room);
+    let tone = if is_out || is_there { Tone::Soft } else { Tone::Ink };
+    b.text(name, Rect::new(x, middle, width, 18.0), Font::Normal, tone, Align::Left);
+    if is_out {
+        b.fill(Rect::new(x, middle + 9.0, width, 1.0), Paint::Gray(1.0));
+    }
+}
+
 fn active(b: &mut Builder, y: f32, file: &Active, alive: bool) {
     let doing = match file.doing {
         _ if !alive && file.copied < file.size => words::active_halfway(),
-        Doing::Waiting => words::active_waiting(),
-        Doing::Downloading => words::active_downloading(),
-        Doing::Recovering => words::active_recovering(),
-        Doing::Copying => words::active_copying(),
-        Doing::Checking => words::active_checking(),
+        doing => words::doing(doing),
     };
     let done = if file.doing == Doing::Checking { file.compared } else { file.copied };
     let mut right = RIGHT;
@@ -1090,6 +1304,17 @@ mod tests {
         }
     }
 
+    /// Without letting the copy go on, nor its question come back.
+    #[track_caller]
+    fn until_read(app: &mut App) {
+        let start = Instant::now();
+        while app.list.as_ref().unwrap().is_reading() {
+            assert!(start.elapsed() < Duration::from_secs(20), "it takes too long");
+            std::thread::sleep(Duration::from_millis(2));
+            app.list.as_mut().unwrap().hear();
+        }
+    }
+
     #[test]
     fn only_what_was_checked_is_green() {
         let folder = Folder::new();
@@ -1153,6 +1378,41 @@ mod tests {
         app.press(Button::Detail, Instant::now());
         look(&app);
         until(&mut app, |app| matches!(app.panel(), Panel::Question(_)));
+        // The list of files, in all the ways that it can be. The question goes first on the screen.
+        let sight = app.sight.as_mut().unwrap();
+        let question = sight.question.take();
+        until_read(&mut app);
+        let has = |view: &View, words: &str| view.texts.iter().any(|text| text.words == words);
+        let list = look(&app);
+        assert!(has(&list, words::search_list()) && has(&list, "loose.txt"));
+        let folder_row = |app: &App| {
+            let rows = &app.list.as_ref().unwrap().rows;
+            rows.iter().position(|row| matches!(row, Row::Item { is_folder: true, .. })).unwrap()
+        };
+        app.press(Button::Fold(folder_row(&app)), Instant::now());
+        app.sight.as_mut().unwrap().question = None;
+        until_read(&mut app);
+        let list = look(&app);
+        assert!(list.track.is_some(), "it does not fit, and there is a scroll bar");
+        for button in [Button::TakeOut(1), Button::Row(2), Button::Search, Button::Row(3)] {
+            app.press(button, Instant::now());
+            app.sight.as_mut().unwrap().question = None;
+            app.over = Some(button);
+            look(&app);
+        }
+        app.over = None;
+        assert!(has(&look(&app), words::put_back()) && has(&look(&app), words::not_copied()));
+        assert!(has(&look(&app), &words::take_out_some(1)));
+        app.press(Button::PutBack(1), Instant::now());
+        app.sight.as_mut().unwrap().question = None;
+        let list = app.list.as_mut().unwrap();
+        list.is_typing = true;
+        list.seek("a rather long name, longer than the place where it is being typed".into());
+        look(&app);
+        until_read(&mut app);
+        assert!(has(&look(&app), words::nothing_found()));
+        app.press(Button::ClearSearch, Instant::now());
+        app.sight.as_mut().unwrap().question = question;
         let was = app.numbers.clone();
         (app.numbers.leaving, app.numbers.found_files) = (true, 1_234_567);
         app.numbers.removed_files = 1_234_566;

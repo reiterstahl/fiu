@@ -105,6 +105,15 @@ impl Store {
         Journal::open(&self.0, id).map(Operation)
     }
 
+    /// Writes down what was said about a copy that is not running. Without anything new to say it
+    /// does nothing.
+    pub fn note(&self, id: u64, unwanted: &Unwanted) -> io::Result<()> {
+        if unwanted.has_news() {
+            self.resume(id)?.note(unwanted);
+        }
+        Ok(())
+    }
+
     /// Gives up on a copy. The files that had already arrived stay, and what was halfway is deleted if
     /// its drive is here. If it cannot be, the copy is not forgotten either.
     pub fn forget(&self, id: u64) -> io::Result<()> {
