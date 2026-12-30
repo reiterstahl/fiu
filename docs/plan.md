@@ -244,6 +244,7 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 - Al mover entre discos, los permisos propios de cada archivo no viajan: toma los de la carpeta de destino. Los atributos extendidos, que casi nadie usa, no se revisan.
 - Al mover dentro de un disco exFAT, un corte de luz en el instante exacto del cambio de nombre tiene el mismo riesgo que al reemplazar.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
+- Si se desconecta el disco de origen a mitad de un archivo grande, ese archivo empieza de nuevo al volver: Windows borra lo que llevaba. Si se desconecta el de destino, sigue desde donde quedó. Medido el 30/12/2026; por mejorar.
 - Al reemplazar en exFAT, un corte de luz en el instante exacto del cambio de nombre puede dejar el disco sin ninguno de los dos nombres. NTFS lleva un registro que lo evita; exFAT, no.
 - Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
 - Un lector de pantalla solo se entera del estado por el título de la ventana. Los botones se usan con el teclado, pero no se anuncian.
