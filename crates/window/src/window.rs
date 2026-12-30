@@ -2,6 +2,7 @@
 
 use crate::app::{App, Button, Effect};
 use crate::canvas::Canvas;
+use crate::list::{self, Keys, ROWS};
 use crate::looks::{ACCENTS, Shade, readable};
 use crate::pace::Speed;
 use crate::paint::{DARK, LIGHT, Motion, OLED, Scene, Theme, Touch, paint};
@@ -42,8 +43,9 @@ use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, IsWindowEnabled, ReleaseCapture, SetCapture, TME_LEAVE,
-    TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_V,
+    TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE,
+    VK_TAB, VK_UP, VK_V,
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -106,6 +108,10 @@ struct Window {
     goodbye: Goodbye,
     /// Its menu is open.
     in_menu: bool,
+    /// What the wheel turned without being enough for a row.
+    wheel: i32,
+    /// The first half of a letter that takes two.
+    half: Option<u16>,
     /// It is being destroyed.
     gone: bool,
 }
@@ -389,7 +395,9 @@ impl Window {
             return Some(QUICK);
         }
         let may_leave = self.app.leaves && (self.visit.is_some() || self.app.is_settled());
+        let is_reading = self.app.list.as_ref().is_some_and(|list| list.is_reading());
         match (self.app.is_busy() || may_leave, moving && !minimized) {
+            _ if is_reading && !minimized => Some(QUICK),
             (_, true) => Some(LIVELY),
             (true, false) => Some(SLOW),
             _ if self.app.is_looking() => Some(SLOW),
@@ -400,7 +408,15 @@ impl Window {
     }
 
     fn next_focus(&mut self, back: bool) {
-        let buttons: Vec<Button> = self.view.controls.iter().map(|c| c.button).collect();
+        // The arrows go through the rows of the list, and not this.
+        let is_stop = |button: &Button| {
+            !matches!(
+                button,
+                Button::Row(_) | Button::Fold(_) | Button::TakeOut(_) | Button::Scroll
+            )
+        };
+        let buttons: Vec<Button> =
+            self.view.controls.iter().map(|c| c.button).filter(is_stop).collect();
         let now = buttons.iter().position(|b| Some(*b) == self.touch.focus);
         let next = match (now, back) {
             (None, false) => 0,
@@ -414,6 +430,10 @@ impl Window {
     fn key(&mut self, key: VIRTUAL_KEY) -> Vec<Effect> {
         // SAFETY: it only asks about the keyboard.
         let held = |key: VIRTUAL_KEY| unsafe { GetKeyState(i32::from(key.0)) } < 0;
+        let keys = Keys { control: held(VK_CONTROL), shift: held(VK_SHIFT) };
+        if self.key_for_list(key, keys) {
+            return Vec::new();
+        }
         let has = |button| self.view.controls.iter().any(|c| c.button == button);
         let button = match key {
             VK_TAB => {
@@ -434,6 +454,87 @@ impl Window {
         match button {
             Some(button) => self.app.press(button, Instant::now()),
             None => Vec::new(),
+        }
+    }
+}
+
+impl Window {
+    /// Whether the list of files took that key.
+    fn key_for_list(&mut self, key: VIRTUAL_KEY, keys: Keys) -> bool {
+        let Some(list) = self.app.shown_list() else { return false };
+        if keys.control && key == VK_F {
+            list.is_typing = true;
+        } else if list.is_typing {
+            match key {
+                VK_ESCAPE if !list.query.is_empty() => list.seek(String::new()),
+                VK_ESCAPE | VK_RETURN => list.is_typing = false,
+                VK_DOWN => {
+                    list.is_typing = false;
+                    list.step(list::Step::First, Keys::default());
+                }
+                VK_TAB => {
+                    list.is_typing = false;
+                    return false;
+                }
+                // The letter that comes with it is what counts.
+                _ => {}
+            }
+            return true;
+        } else {
+            let step = match key {
+                VK_UP => list::Step::By(-1),
+                VK_DOWN => list::Step::By(1),
+                VK_PRIOR => list::Step::By(-(ROWS as isize)),
+                VK_NEXT => list::Step::By(ROWS as isize),
+                VK_HOME => list::Step::First,
+                VK_END => list::Step::Last,
+                VK_LEFT | VK_RIGHT => {
+                    list.open_or_close(key == VK_RIGHT);
+                    return true;
+                }
+                VK_DELETE => {
+                    list.take_out_chosen();
+                    return true;
+                }
+                VK_A if keys.control => {
+                    list.choose_all();
+                    return true;
+                }
+                _ => return false,
+            };
+            list.step(step, keys);
+        }
+        self.touch.focus = None;
+        true
+    }
+
+    /// A letter, for the search.
+    fn letter(&mut self, unit: u16) {
+        let units = match (self.half.take(), unit) {
+            (_, 0xD800..0xDC00) => {
+                self.half = Some(unit);
+                return;
+            }
+            (Some(half), 0xDC00..0xE000) => vec![half, unit],
+            _ => vec![unit],
+        };
+        let Some(list) = self.app.shown_list().filter(|list| list.is_typing) else { return };
+        let mut query = list.query.clone();
+        match unit {
+            // Backspace, and the same with Ctrl.
+            0x08 => _ = query.pop(),
+            0x7F => query.clear(),
+            0..0x20 => return,
+            _ => query += &String::from_utf16_lossy(&units),
+        }
+        list.seek(query);
+    }
+
+    /// The mouse on the scroll bar, at that height of the window.
+    fn drag(&mut self, y: i32, begins: bool) {
+        let y = y as f32 / self.scale;
+        if let (Some(track), Some(list)) = (self.view.track, self.app.shown_list()) {
+            list.drag((y - track.y) / track.h, begins);
         }
     }
 }
@@ -714,6 +815,10 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             let follow = with(|window| {
+                if window.touch.pressed == Some(Button::Scroll) {
+                    window.drag(y, false);
+                    window.look_again();
+                }
                 let over = window.button_at(x, y);
                 if mem::replace(&mut window.touch.over, over) != over {
                     // It says what would happen before anybody presses.
@@ -748,6 +853,13 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             with(|window| {
                 window.touch.pressed = window.button_at(x, y);
                 window.touch.focus = None;
+                match (window.touch.pressed, window.app.shown_list()) {
+                    (Some(Button::Scroll), _) => window.drag(y, true),
+                    (Some(Button::Search), _) | (_, None) => {}
+                    // What is typed no longer goes there.
+                    (_, Some(list)) => list.is_typing = false,
+                }
+                window.look_again();
             });
             // SAFETY: the window is ours.
             unsafe { SetCapture(handle) };
@@ -760,7 +872,12 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             let effects = with(|window| {
                 let pressed = window.touch.pressed.take();
                 match pressed.filter(|_| pressed == window.button_at(x, y)) {
-                    Some(button) => window.app.press(button, Instant::now()),
+                    Some(button) => {
+                        // As they were when the mouse was let go: 8 is Ctrl, and 4 is Shift.
+                        let (control, shift) = (wparam.0 & 8 != 0, wparam.0 & 4 != 0);
+                        window.app.keys = Keys { control, shift };
+                        window.app.press(button, Instant::now())
+                    }
                     None => Vec::new(),
                 }
             })?;
@@ -792,6 +909,24 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             }
             let effects = with(|window| window.key(key))?;
             update(handle, effects);
+            nothing
+        }
+        WM_CHAR => {
+            with(|window| window.letter(wparam.0 as u16));
+            update(handle, Vec::new());
+            nothing
+        }
+        WM_MOUSEWHEEL => {
+            with(|window| {
+                window.wheel += i32::from((wparam.0 >> 16) as u16 as i16);
+                // Three rows for each step of the wheel, and less for those that are finer.
+                let rows = window.wheel / 40;
+                window.wheel %= 40;
+                if let Some(list) = window.app.shown_list() {
+                    list.scroll(-(rows as isize));
+                }
+            });
+            update(handle, Vec::new());
             nothing
         }
         WM_PASTE => {
@@ -1129,6 +1264,8 @@ pub fn run() -> windows::core::Result<()> {
                 visit: request.visit.then(|| Visit::new(Instant::now())),
                 goodbye: Goodbye::default(),
                 in_menu: false,
+                wheel: 0,
+                half: None,
                 gone: false,
             });
         });

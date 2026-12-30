@@ -4,8 +4,8 @@ use crate::awake::Awake;
 use crate::checkpoint::Checkpoint;
 use crate::control::Control;
 use crate::copy::{
-    Judge, Problem, Progress, Request, Side, Summary, Trouble, Verify, clean, copy, final_name,
-    moving, random,
+    Judge, Problem, Progress, Request, Side, Summary, Trouble, Unwanted, Verify, clean, copy,
+    final_name, moving, random,
 };
 use crate::journal::{self, Journal, Order, Reached};
 use crate::volume::Place;
@@ -105,6 +105,15 @@ impl Store {
         Journal::open(&self.0, id).map(Operation)
     }
 
+    /// Writes down what was said about a copy that is not running. Without anything new to say it
+    /// does nothing.
+    pub fn note(&self, id: u64, unwanted: &Unwanted) -> io::Result<()> {
+        if unwanted.has_news() {
+            self.resume(id)?.note(unwanted);
+        }
+        Ok(())
+    }
+
     /// Gives up on a copy. The files that had already arrived stay, and what was halfway is deleted if
     /// its drive is here. If it cannot be, the copy is not forgotten either.
     pub fn forget(&self, id: u64) -> io::Result<()> {
@@ -153,14 +162,42 @@ impl Operation {
         judge: Option<&dyn Judge>,
         checkpoint: &dyn Checkpoint,
     ) -> Ran {
-        self.run_among(None, control, progress, judge, checkpoint)
+        self.run_among(None, None, control, progress, judge, checkpoint)
     }
 
     /// The same, but trying only these out of what is missing. They are given from the root of the
-    /// copy, as in [`Problem::relative`].
+    /// copy, as in [`Problem::relative`]. What the person says in `unwanted` counts at once, and is
+    /// remembered.
     pub fn run_among(
+        self,
+        among: Option<&[PathBuf]>,
+        unwanted: Option<&Unwanted>,
+        control: &Control,
+        progress: &Progress,
+        judge: Option<&dyn Judge>,
+        checkpoint: &dyn Checkpoint,
+    ) -> Ran {
+        // What was said another time counts even if nobody can change it now.
+        let own = Unwanted::default();
+        let unwanted = unwanted.unwrap_or(&own);
+        unwanted.open(&self.0);
+        let ran = self.go(among, unwanted, control, progress, judge, checkpoint);
+        if !matches!(ran, Ran::Finished(_)) {
+            unwanted.rest();
+        }
+        ran
+    }
+
+    /// Writes down what was said about a copy that has not begun.
+    pub fn note(&self, unwanted: &Unwanted) {
+        unwanted.open(&self.0);
+        unwanted.rest();
+    }
+
+    fn go(
         mut self,
         among: Option<&[PathBuf]>,
+        unwanted: &Unwanted,
         control: &Control,
         progress: &Progress,
         judge: Option<&dyn Judge>,
@@ -179,6 +216,7 @@ impl Operation {
         let _awake = Awake::new();
         let request = Request {
             among,
+            unwanted: Some(unwanted),
             verify,
             only: only.as_deref(),
             jobs,
@@ -191,6 +229,7 @@ impl Operation {
             let request = Request { journal: Some(&self.0), ..request };
             moves.then(|| moving::rename(&request)).flatten().unwrap_or_else(|| copy(&request))
         };
+        unwanted.close();
         // A rejection may be about a source that is gone, but only if it was there before.
         let is_later = |summary: &Summary| {
             summary.is_halfway()

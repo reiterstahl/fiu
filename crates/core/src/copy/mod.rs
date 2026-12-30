@@ -1,15 +1,18 @@
 //! Copies a file or a whole folder.
 
 mod file;
+mod ledger;
 pub(crate) mod moving;
 mod patience;
 mod progress;
 mod report;
 mod tree;
+mod unwanted;
 
 pub use crate::win32::is_damaged;
 pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
+pub use ledger::Tally;
 pub use patience::is_silent;
 pub use progress::{Active, Doing, Latest, Progress, Snapshot};
 pub use report::{
@@ -17,6 +20,8 @@ pub use report::{
     Trouble,
 };
 pub use tree::{QUEUE, copy};
+pub(crate) use unwanted::Said;
+pub use unwanted::Unwanted;
 
 use crate::checkpoint::Checkpoint;
 use crate::checkpoint::Unattended;
@@ -46,6 +51,11 @@ pub struct Request<'a> {
     /// Out of what is missing, only these files and folders, from the root of the copy. The rest is
     /// left for another time.
     pub among: Option<&'a [PathBuf]>,
+    /// What the person takes out while it is copied. It is looked at all the time.
+    pub unwanted: Option<&'a Unwanted>,
+    /// The file that this is about, from the root of the copy. Only the engine fills it, for each of
+    /// the ones that it copies.
+    pub current: Option<&'a Path>,
     /// How many files at once, when copying a folder.
     pub jobs: usize,
     pub control: &'a Control,
@@ -136,6 +146,8 @@ impl<'a> Request<'a> {
             verify: Verify::Blake3,
             only: None,
             among: None,
+            unwanted: None,
+            current: None,
             jobs: 1,
             control,
             progress,
@@ -147,7 +159,27 @@ impl<'a> Request<'a> {
 
     /// Whether to stop. During a pause it takes as long to answer as the pause lasts.
     fn cancelled(&self) -> bool {
-        !self.control.may_go_on()
+        !self.control.may_go_on() || self.is_dropped()
+    }
+
+    /// The same, without waiting for anything.
+    fn is_stopped(&self) -> bool {
+        self.control.is_cancelled() || self.is_dropped()
+    }
+
+    /// Whether the person took that out of the copy.
+    fn is_out(&self, relative: &Path) -> bool {
+        self.unwanted.is_some_and(|unwanted| unwanted.is_out(relative))
+    }
+
+    /// Whether they did so with the file that this is about.
+    fn is_dropped(&self) -> bool {
+        self.current.is_some_and(|current| self.is_out(current))
+    }
+
+    /// The same request, only about that file.
+    fn about<'b>(&'b self, relative: &'b Path) -> Request<'b> {
+        Request { current: Some(relative), ..*self }
     }
 
     /// The journal, only if this copy had begun some other time.

@@ -50,7 +50,7 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone, queue other copies and decide what to do with what already exists. A double click shows the files: the ones in progress, the latest to arrive and the ones that failed, to try them again. When everything goes well it closes by itself, and you can turn that off. You choose the colors, with a solid black theme for OLED screens.
+**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone, queue other copies and decide what to do with what already exists. A double click shows the files: the ones in progress, the ones that failed, to try them again, and the whole list, to search it and take out what you did not mean to copy, even if it is already halfway. Taking something out never deletes the original. When everything goes well it closes by itself, and you can turn that off. You choose the colors, with a solid black theme for OLED screens.
 
 It also moves. Inside one drive it is immediate. Between two drives it copies everything, checks it, and only then deletes the originals. If something did not arrive well, it deletes none.
 

@@ -386,7 +386,7 @@ fn only_what_was_asked_for_is_tried_again() {
         let id = scene.store().unfinished().unwrap()[0].id;
         let (control, progress) = (Control::new(), Progress::default());
         let operation = scene.store().resume(id).unwrap();
-        operation.run_among(Some(among), &control, &progress, None, &Unattended)
+        operation.run_among(Some(among), None, &control, &progress, None, &Unattended)
     };
     let ran = run_among(&missing[1..]);
     let Ran::Halfway(summary, None) = ran else { panic!("{ran:?}") };

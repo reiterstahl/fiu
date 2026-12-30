@@ -169,7 +169,7 @@ fn hear<T>(
         }
         was_busy = is_busy;
         let waited = begun.elapsed();
-        let why = if request.control.is_cancelled() {
+        let why = if request.is_stopped() {
             let grace = if side == Side::Source { GRACE } else { patience };
             let since: &mut Instant = stopping.get_or_insert_with(Instant::now);
             (since.elapsed() > grace).then_some(Left::Stopped)

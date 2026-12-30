@@ -4,7 +4,7 @@ use crate::app::Button;
 use crate::canvas::{Canvas, Color, Rect, Shape};
 use crate::looks::{ACCENTS, ink_over, readable};
 use crate::pace::Pace;
-use crate::view::{FADED, Icon, Kind, LINE, Paint, Sign, Tone, View, WIDTH};
+use crate::view::{FADED, FIELD, Icon, Kind, LINE, Paint, Sign, Tone, View, WIDTH};
 use std::time::Duration;
 
 pub struct Theme {
@@ -197,6 +197,9 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
             Paint::Accent(alpha) => (accent, alpha),
             Paint::Good(alpha) => (theme.good, alpha),
             Paint::Gray(alpha) => (GRAY, alpha),
+            Paint::Over => (theme.hover, 0.5),
+            Paint::Chosen => (accent, 0.22),
+            Paint::Caret => (theme.ink, 1.0),
         };
         canvas.rect(at, color, alpha);
         let is_block = matches!(fill.paint, Paint::Panel | Paint::AlertBack) && fill.at.w == WIDTH;
@@ -257,11 +260,18 @@ fn buttons(canvas: &mut Canvas, scene: &Scene) {
             (false, true) => Some(theme.hover),
             _ => None,
         };
-        if let Some(color) = lit {
+        let lights = !matches!(control.kind, Kind::Plain | Kind::Field(_));
+        if let Some(color) = lit.filter(|_| lights) {
             canvas.rect(at, color, 1.0);
         }
         match control.kind {
-            Kind::Flat => {}
+            Kind::Flat | Kind::Plain => {}
+            Kind::Field(is_typing) => {
+                let color = if is_typing { theme.soft } else { theme.edge };
+                // The cross at its end is another button.
+                let whole = Rect::new(control.at.x, control.at.y, FIELD, control.at.h);
+                frame(canvas, whole.scaled(scale), color, scale);
+            }
             Kind::Chosen => {
                 let height = 2.0 * scale;
                 // Above the edge of the window, which is where most of them end.
@@ -384,6 +394,7 @@ fn drawing(icon: Icon, scale: f32) -> Vec<(Shape, f32)> {
             vec![(Shape::line(&around, 1.5 * scale), 1.0), hands]
         }
         Icon::Down => vec![line(&[(3.0, 5.0), (7.0, 9.0), (11.0, 5.0)], 1.5)],
+        Icon::Right => vec![line(&[(5.0, 3.0), (9.0, 7.0), (5.0, 11.0)], 1.5)],
         Icon::Up => vec![line(&[(3.0, 9.0), (7.0, 5.0), (11.0, 9.0)], 1.5)],
         Icon::Arrow => {
             vec![
@@ -410,6 +421,7 @@ mod tests {
             portraits: Vec::new(),
             controls: Vec::new(),
             bar,
+            track: None,
         }
     }
 

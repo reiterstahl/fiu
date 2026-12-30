@@ -22,7 +22,7 @@ use crate::win32;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,6 +105,10 @@ fn try_rename(request: &Request, record: &Record) -> Result<bool, Outcome> {
         // If it is cut, what is not there anymore is already in its place.
         journal.leave();
     }
+    if let Some(unwanted) = request.unwanted {
+        // It takes an instant, and nobody is going back for anything.
+        unwanted.close();
+    }
     let shift = Shift { request, record };
     match request.only {
         None => drop(shift.one(&source, &destination, Path::new(""))),
@@ -154,6 +158,34 @@ impl Shift<'_> {
             record.skipped(size);
             return false;
         }
+        let is_folder = found.is_dir() && !is_link(&found);
+        let is_split =
+            is_folder && request.unwanted.is_some_and(|unwanted| unwanted.is_split(relative));
+        if request.is_out(relative) && !is_split {
+            return false;
+        }
+        if is_split {
+            // A part of it stays, so it cannot go in one piece.
+            match fs::create_dir(to) {
+                Ok(()) => {
+                    let all = self.merge(file, from, to, relative);
+                    let dressed = win32::open_folder(to).and_then(|folder| {
+                        let (created, written) = (found.creation_time(), found.last_write_time());
+                        let attributes = win32::plain_attributes(&found);
+                        win32::dress(&folder, Some(created), Some(written), Some(attributes))
+                    });
+                    if let Err(error) = dressed {
+                        record.failed(to, Stage::FinishingFolder, error);
+                    }
+                    return all;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    record.failed(to, Stage::Moving, error);
+                    return false;
+                }
+            }
+        }
         // It goes around again only if somebody changes things in the meantime.
         loop {
             let seen = match Seen::at(request, Side::Destination, to) {
@@ -179,7 +211,7 @@ impl Shift<'_> {
             } else if seen.is_link() {
                 Some(Rejection::DestinationIsLink)
             } else {
-                match (found.is_dir() && !is_link(&found), seen.metadata.is_dir()) {
+                match (is_folder, seen.metadata.is_dir()) {
                     (true, true) => return self.merge(file, from, to, relative),
                     (true, false) => Some(Rejection::DestinationIsFile),
                     (false, true) => Some(Rejection::DestinationIsFolder),
@@ -267,7 +299,7 @@ impl Shift<'_> {
     }
 
     fn count(&self, from: &Path, to: &Path, size: u64) {
-        let mut follow = self.request.progress.follow(from, size, Doing::Copying);
+        let mut follow = self.request.progress.follow(from, None, size, Doing::Copying);
         follow.copied(size);
         follow.compared(size);
         follow.publish();
@@ -404,7 +436,17 @@ impl Leave<'_> {
             if is_link(&found) || is_system(&level.from, &name) {
                 // The copy already said that it leaves them where they are.
                 level.is_empty = false;
-            } else if found.is_dir() {
+                continue;
+            }
+            if self.request.is_out(&relative) {
+                // Even if it had arrived before somebody took it out.
+                level.is_empty = false;
+                let unwanted = self.request.unwanted;
+                if !found.is_dir() || !unwanted.is_some_and(|it| it.is_split(&relative)) {
+                    continue;
+                }
+            }
+            if found.is_dir() {
                 let to = level.to.join(&name);
                 if !self.enter(from, to, relative, &mut open)
                     && let Some(level) = open.last_mut()
