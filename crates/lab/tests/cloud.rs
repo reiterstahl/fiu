@@ -79,7 +79,8 @@ fn child() {
         verify: Verify::Blake3,
         jobs: 2,
     };
-    let (control, progress, seen) = (Control::new(), Progress::default(), Mutex::new(0));
+    let (control, progress) = (Control::new(), Progress::default());
+    let seen = Mutex::new(Vec::new());
     let operation = Store::at(folder.join("state")).begin(&wanted).unwrap();
     let begun = Instant::now();
     let is_over = AtomicBool::new(false);
@@ -88,8 +89,7 @@ fn child() {
             while !is_over.load(Ordering::Relaxed) {
                 let now = progress.look();
                 if now.active.iter().any(|file| file.doing == Doing::Downloading) {
-                    let mut seen = seen.lock().unwrap();
-                    *seen = now.away_bytes.max(*seen);
+                    seen.lock().unwrap().push(now.away_bytes);
                 }
                 if cancel > 0 && begun.elapsed() > Duration::from_millis(cancel) {
                     control.cancel();
@@ -111,13 +111,17 @@ fn child() {
     let is_download =
         |trouble: &Trouble| matches!(trouble, Trouble::Failed { stage: Stage::Downloading, .. });
     let why = it.problems.iter().filter(|problem| is_download(&problem.trouble)).count();
+    let mut seen = seen.into_inner().unwrap();
+    let most = seen.iter().copied().max().unwrap_or(0);
+    let goes_back = seen.windows(2).filter(|two| two[0] < two[1]).count();
+    seen.dedup();
     println!(
-        "ran {how} published {} errors {} downloads {why} removed {} cancelled {}; {took} ms, {} pending",
+        "ran {how} published {} errors {} downloads {why} removed {} cancelled {}; {took} ms, {most} pending, {} steps, {goes_back} back",
         it.published,
         it.errors,
         it.removed,
         it.cancelled,
-        seen.into_inner().unwrap()
+        seen.len()
     );
 }
 
@@ -145,6 +149,28 @@ fn files_in_the_cloud_are_copied_and_moved() {
         assert!(said.starts_with("finished"), "{said}");
         scene.assert_arrived(&SIZES);
         assert_eq!(scene.from.exists(), !moves);
+    }
+}
+
+/// Otherwise it seems that it does nothing.
+#[test]
+#[ignore = "pretends to be a cloud, and needs a desktop: -- --ignored"]
+fn a_download_says_how_much_is_left() {
+    if !has_desktop() {
+        return;
+    }
+    for sizes in [&[40_000_000][..], &[30_000_000, 20_000_000, 9_000_000]] {
+        let scene = Scene::new();
+        scene.plant(sizes);
+        scene.cloud.slow_down(Duration::from_millis(40));
+        let said = scene.run(false, None);
+        println!("{said}");
+        let whole: usize = sizes.iter().sum();
+        assert!(said.starts_with("finished") && said.contains(&format!(" {whole} pending")));
+        assert!(said.ends_with(" 0 back"), "{said}");
+        let steps = said.rsplit(", ").nth(1).unwrap().strip_suffix(" steps").unwrap();
+        assert!(steps.parse::<usize>().unwrap() >= 10, "{said}");
+        scene.assert_arrived(sizes);
     }
 }
 

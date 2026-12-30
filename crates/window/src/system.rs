@@ -335,12 +335,15 @@ impl Taskbar {
 
     pub fn show(&mut self, window: HWND, bar: &Bar) {
         const WHOLE: u64 = 1000;
-        let now = (bar.state, (f64::from(bar.finished) * WHOLE as f64) as u64);
+        // What comes from the cloud is not copied yet, but something is happening.
+        let is_downloading = bar.state == State::Going && bar.downloaded.is_some();
+        let state = if is_downloading { State::Counting } else { bar.state };
+        let now = (state, (f64::from(bar.finished) * WHOLE as f64) as u64);
         if self.last == Some(now) {
             return;
         }
         self.last = Some(now);
-        let flag = match bar.state {
+        let flag = match state {
             State::Nothing => TBPF_NOPROGRESS,
             State::Counting => TBPF_INDETERMINATE,
             State::Going => TBPF_NORMAL,
@@ -350,7 +353,7 @@ impl Taskbar {
         // SAFETY: the window is ours. If the taskbar does not answer, nothing is lost.
         unsafe {
             _ = self.list.SetProgressState(window, flag);
-            if !matches!(bar.state, State::Nothing | State::Counting) {
+            if !matches!(state, State::Nothing | State::Counting) {
                 _ = self.list.SetProgressValue(window, now.1, WHOLE);
             }
         }

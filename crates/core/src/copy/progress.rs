@@ -24,6 +24,8 @@ pub struct Progress {
     confirmed_bytes: AtomicU64,
     left_bytes: AtomicU64,
     away_bytes: AtomicU64,
+    /// How much of that already came, of the files that are not done yet.
+    arrived_bytes: AtomicU64,
     /// How many are waiting for a disk that does not answer.
     waiting: AtomicU64,
     behind: Mutex<Vec<Arc<AtomicBool>>>,
@@ -69,7 +71,7 @@ pub struct Active {
 pub enum Doing {
     /// Big files take turns.
     Waiting,
-    /// It was only in the cloud. How far it is, only Windows knows.
+    /// It was only in the cloud.
     Downloading,
     /// Comparing what an earlier run left of it, to go on from there.
     Recovering,
@@ -134,9 +136,38 @@ impl Snapshot {
     }
 }
 
+/// A file that is in the cloud. Once this goes away, it is not waited for anymore.
+pub struct Away<'a> {
+    progress: &'a Progress,
+    size: u64,
+    arrived: AtomicU64,
+}
+
+impl<'a> Away<'a> {
+    /// Its size was already added to what is away.
+    pub(super) fn new(progress: &'a Progress, size: u64) -> Self {
+        Self { progress, size, arrived: AtomicU64::new(0) }
+    }
+
+    /// How much of it came so far. Whoever says it may know less than before.
+    pub(super) fn arrived(&self, total: u64) {
+        let total = total.min(self.size);
+        let before = self.arrived.fetch_max(total, Relaxed);
+        self.progress.arrived_bytes.fetch_add(total.saturating_sub(before), Relaxed);
+    }
+}
+
+impl Drop for Away<'_> {
+    fn drop(&mut self) {
+        self.progress.away_bytes.fetch_sub(self.size, Relaxed);
+        self.progress.arrived_bytes.fetch_sub(*self.arrived.get_mut(), Relaxed);
+    }
+}
+
 impl Progress {
     pub fn look(&self) -> Snapshot {
         let files = self.files();
+        let (away, arrived) = (self.away_bytes.load(Relaxed), self.arrived_bytes.load(Relaxed));
         Snapshot {
             found_files: self.found_files.load(Relaxed),
             found_bytes: self.found_bytes.load(Relaxed),
@@ -148,7 +179,7 @@ impl Progress {
             confirmed_files: self.confirmed_files.load(Relaxed),
             confirmed_bytes: self.confirmed_bytes.load(Relaxed),
             left_bytes: self.left_bytes.load(Relaxed),
-            away_bytes: self.away_bytes.load(Relaxed),
+            away_bytes: away.saturating_sub(arrived),
             kept_bytes: self.kept_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
@@ -246,10 +277,6 @@ impl Progress {
     /// Whether it is worth looking if a file is in the cloud.
     pub(super) fn has_away(&self) -> bool {
         self.away_bytes.load(Relaxed) > 0
-    }
-
-    pub(super) fn not_away(&self, bytes: u64) {
-        self.away_bytes.fetch_sub(bytes, Relaxed);
     }
 
     /// An earlier run left this here, but it has to be looked at from the beginning: it is no longer

@@ -163,6 +163,8 @@ pub enum Paint {
 pub struct Bar {
     pub copied: f32,
     pub finished: f32,
+    /// Up to where it is on this computer, while all that happens is that the cloud brings it.
+    pub downloaded: Option<f32>,
     /// In color, or gray while nothing moves.
     pub alive: bool,
     /// What is finished goes in green: everything is there, and it is being checked or already was.
@@ -171,8 +173,14 @@ pub struct Bar {
 }
 
 impl Bar {
-    pub const NOTHING: Self =
-        Self { copied: 0.0, finished: 0.0, alive: true, checked: false, state: State::Nothing };
+    pub const NOTHING: Self = Self {
+        copied: 0.0,
+        finished: 0.0,
+        downloaded: None,
+        alive: true,
+        checked: false,
+        state: State::Nothing,
+    };
 
     /// Whether something is still on its way. At the end it stays still.
     pub fn is_going(&self) -> bool {
@@ -507,7 +515,7 @@ impl Builder<'_> {
         };
         let (copied, finished) = (far(|bar| bar.copied) as f32, far(|bar| bar.finished) as f32);
         let state = state.unwrap_or(State::Paused);
-        self.view.bar = Bar { copied, finished, alive: true, checked: false, state };
+        self.view.bar = Bar { copied, finished, state, ..Bar::NOTHING };
         let far = if state == State::Counting { String::new() } else { percent(copied) + " · " };
         self.view.title = format!("{far}{}", words::at_once(app.count()));
     }
@@ -786,7 +794,10 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
         State::Counting
     };
     let alive = lane.is_moving() && !sight.stopping;
-    let bar = Bar { copied, finished, alive, checked, state };
+    let here = numbers.found_bytes.saturating_sub(numbers.away_bytes);
+    let downloaded =
+        all_are(Doing::Downloading).then(|| part(here, numbers.found_bytes.max(1)).max(copied));
+    let bar = Bar { copied, finished, downloaded, alive, checked, state };
     b.band(bar, sight.now.found_bytes);
     let status = match state {
         State::Paused => words::paused().to_owned(),
@@ -874,7 +885,7 @@ fn done(app: &App, lane: &Lane, b: &mut Builder) {
     }
     actions(app, lane, b, LINE, &items);
     let checked = checked && whole;
-    let bar = Bar { copied, finished, alive: whole, checked, state: State::Nothing };
+    let bar = Bar { copied, finished, alive: whole, checked, ..Bar::NOTHING };
     b.band(bar, last.found_bytes);
     b.view.title = format!("{right} · {} → {}", done.route.from, done.route.to);
 }
