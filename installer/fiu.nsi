@@ -22,6 +22,7 @@ BrandingText "Fiu ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Fiu"
+VIAddVersionKey "OriginalFilename" "Instalar-Fiu-${VERSION}.exe"
 VIAddVersionKey "FileDescription" "Instalador de Fiu"
 VIAddVersionKey "CompanyName" "Reiterstahl"
 VIAddVersionKey "LegalCopyright" "Copyright © 2026 Rolando QR. Licencia GNU GPL 3.0."

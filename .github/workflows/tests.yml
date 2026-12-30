@@ -61,8 +61,9 @@ jobs:
           $files = "target\release\fiu.exe", "target\release\fiuw.exe", "target\release\fiu_shell.dll"
           foreach ($file in Get-Item ($files + "dist\*.exe")) {
             $info = $file.VersionInfo
-            $info | Format-List CompanyName, FileDescription, LegalCopyright, ProductVersion
-            foreach ($what in "CompanyName", "FileDescription", "LegalCopyright", "ProductVersion") {
+            $info | Format-List CompanyName, FileDescription, LegalCopyright, ProductName, OriginalFilename, FileVersion, ProductVersion
+            $all = "CompanyName", "FileDescription", "LegalCopyright", "ProductName", "OriginalFilename", "FileVersion", "ProductVersion"
+            foreach ($what in $all) {
               if (!"$($info.$what)".Trim()) { throw "$($file.Name) has no $what" }
             }
             if ($info.ProductVersion -ne $version) { throw "$($file.Name) says $($info.ProductVersion)" }
