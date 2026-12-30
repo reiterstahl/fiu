@@ -1,6 +1,7 @@
 //! Tells drives apart by what they are and not by the letter Windows gave them today.
 
 use crate::win32;
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, ErrorKind};
@@ -20,12 +21,15 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, DISK_EXTENT, IOCTL_STORAGE_QUERY_PROPERTY,
+    PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
 };
 
 /// How the name of every local volume starts. It goes on with an identifier that Windows remembers.
 const VOLUME: &str = r"\\?\Volume{";
+
+/// The one that `windows-sys` leaves out.
+const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
 
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
@@ -230,6 +234,59 @@ pub fn is_nimble(real: &Path) -> bool {
     found.is_ok() && length as usize >= size_of_val(&answer) && answer.IncursSeekPenalty == 0
 }
 
+/// The disks where something is, however many letters they have: two copies at once to the same one
+/// get in the way of each other.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Disks {
+    numbers: BTreeSet<u32>,
+    /// Instead of them, for what is not in this computer or does not say.
+    root: Option<PathBuf>,
+}
+
+impl Disks {
+    pub fn of(real: &Path) -> Self {
+        let root = root(real);
+        match numbers(root) {
+            Ok(numbers) if !numbers.is_empty() => Self { numbers, root: None },
+            _ => Self { numbers: BTreeSet::new(), root: Some(root.to_owned()) },
+        }
+    }
+
+    pub fn overlap(&self, other: &Self) -> bool {
+        !self.numbers.is_disjoint(&other.numbers) || self.root.is_some() && self.root == other.root
+    }
+}
+
+/// How Windows numbers the disks of a volume. Most have one.
+fn numbers(root: &Path) -> io::Result<BTreeSet<u32>> {
+    /// As Windows defines it, with room for as many as anybody has.
+    #[repr(C)]
+    struct Extents {
+        count: u32,
+        list: [DISK_EXTENT; 32],
+    }
+    let name = wide_root(root);
+    let drive = OsString::from_wide(&name[..name.len() - 2]);
+    let drive = File::options().access_mode(0).open(drive)?;
+    let none = DISK_EXTENT { DiskNumber: 0, StartingOffset: 0, ExtentLength: 0 };
+    let mut answer = Extents { count: 0, list: [none; 32] };
+    let mut length = 0;
+    // SAFETY: the handle is open, and the length passed is that of the structure next to it.
+    check(unsafe {
+        DeviceIoControl(
+            drive.as_raw_handle(),
+            IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+            ptr::null(),
+            0,
+            (&raw mut answer).cast(),
+            size_of_val(&answer) as u32,
+            &mut length,
+            ptr::null_mut(),
+        )
+    })?;
+    Ok(answer.list.iter().take(answer.count as usize).map(|part| part.DiskNumber).collect())
+}
+
 fn capacity(root: &Path) -> io::Result<u64> {
     let root = wide_root(root);
     let mut total = 0;
@@ -376,6 +433,19 @@ mod tests {
         place.volume.as_mut().unwrap().name =
             r"\\?\Volume{00000000-0000-0000-0000-000000000000}\".into();
         assert_eq!(place.find(), found);
+    }
+
+    #[test]
+    fn everything_in_one_drive_is_in_the_same_disk() {
+        let real = real_path(&env::temp_dir()).unwrap();
+        let disks = Disks::of(&real);
+        assert!(!disks.numbers.is_empty() && disks.root.is_none(), "{disks:?}");
+        assert!(disks.overlap(&Disks::of(root(&real))));
+        let far = |path: &str| Disks::of(Path::new(path));
+        let share = far(r"\\?\UNC\no.such.server\share\folder");
+        assert!(!share.overlap(&disks) && !disks.overlap(&share));
+        assert!(share.overlap(&far(r"\\?\UNC\no.such.server\share\other")));
+        assert!(!share.overlap(&far(r"\\?\UNC\no.such.server\another\folder")));
     }
 
     #[test]
