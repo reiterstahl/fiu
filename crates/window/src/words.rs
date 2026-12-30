@@ -41,6 +41,9 @@ phrases! {
     same_drive: "Es el mismo disco: no hizo falta copiar nada", "It is the same drive: there was nothing to copy";
     originals_stay: "No se borró ningún original", "No original was deleted";
     some_originals_stay: "Lo que llegó, queda. Faltan originales por borrar", "What arrived stays. Some originals are still there";
+    in_line: "En cola", "In line";
+    start_now: "Empezar ya", "Start now";
+    leave_queue: "Quitar de la cola", "Take out of the line";
     keep_going: "Seguir", "Go on";
     take_up: "Retomar", "Resume";
     take_up_all: "Retomar todas", "Resume all";
@@ -309,12 +312,16 @@ pub fn items(count: usize, from: &str) -> String {
 }
 
 pub fn queued(count: usize) -> String {
-    match (is_spanish(), count) {
-        (true, 1) => "Después sigue 1 copia más".into(),
-        (true, _) => format!("Después siguen {count} copias más"),
-        (false, 1) => "1 more copy after this one".into(),
-        (false, _) => format!("{count} more copies after this one"),
-    }
+    say(format!("{count} en cola"), format!("{count} in line"))
+}
+
+/// Of copies, when there is more than one.
+pub fn at_once(count: usize) -> String {
+    say(format!("{count} copias a la vez"), format!("{count} copies at once"))
+}
+
+pub fn waits_for(name: &str) -> String {
+    say(format!("Espera a {name}"), format!("Waits for {name}"))
 }
 
 pub fn exists(name: &str) -> String {

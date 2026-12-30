@@ -84,7 +84,7 @@ mod tests {
     use std::fs;
 
     fn until_idle(app: &mut App) {
-        while app.is_busy() && !matches!(app.panel(), Panel::Question(_)) {
+        while app.is_busy() && !matches!(app.lanes[0].panel(), Panel::Question(_)) {
             std::thread::sleep(Duration::from_millis(5));
             app.tick(Instant::now());
         }
@@ -108,7 +108,7 @@ mod tests {
         assert_eq!(visit.step(&app, false, start), Step::Show, "it already exists");
         let later = start + GOODBYE * 10;
         assert_eq!(visit.step(&app, false, later), Step::Stay, "it waits for the answer");
-        app.press(Button::Skip, later);
+        app.press((app.lanes[0].id, Button::Skip), later);
         while app.is_busy() {
             app.tick(Instant::now());
         }
@@ -148,7 +148,7 @@ mod tests {
         app.bring(vec![folder.join("a.txt")], &folder.join("other"), false);
         until_idle(&mut app);
         assert!(ends(&mut goodbye, &app));
-        app.stripped = 1;
+        app.lanes[0].stripped = 1;
         assert!(!ends(&mut goodbye, &app), "not everything that it had arrived");
         app.bring(vec![folder.join("a.txt")], &folder.join("another"), false);
         until_idle(&mut app);
@@ -168,7 +168,7 @@ mod tests {
 
         app.bring(vec![folder.join("not there.txt")], &folder.join("to"), false);
         until_idle(&mut app);
-        assert!(app.troubles().all > 0);
+        assert!(app.lanes[0].troubles().all > 0);
         assert_eq!(visit.step(&app, false, start + GOODBYE * 10), Step::Stay);
     }
 }

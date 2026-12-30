@@ -41,6 +41,14 @@ impl Root {
             Self::Place(place) => place.find(),
         }
     }
+
+    /// By the name that Windows gives to the drive. What is missing of the path does not matter.
+    pub fn real(&self) -> Option<PathBuf> {
+        match self {
+            Self::Path(path) => Place::of(path).ok()?.find(),
+            Self::Place(place) => place.find(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
