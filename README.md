@@ -45,6 +45,7 @@ These are the promises the design is built around. Each one gets checked off whe
 - [x] **Picks up where it left off** after a shutdown or an unplugged drive, without repeating what was already confirmed.
 - [x] **Knows your drives.** If Windows gives the same letter to another drive, Fiu waits for the right one.
 - [x] **Moving deletes last.** The original goes only after everything has arrived, checked and safely written.
+- [x] **Does not get stuck on a failing disk.** What cannot be read is skipped and reported, and the rest goes on.
 - [x] **Clear errors.** Which file, at what point and why.
 
 ## Status

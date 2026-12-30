@@ -16,8 +16,8 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT,
-    POINT, RECT, SIZE, WPARAM,
+    COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -46,7 +46,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, Owned, PCWSTR, w};
 
 const CLASS: PCWSTR = w!("FiuWindow");
 const TICK: usize = 1;
@@ -1008,24 +1008,25 @@ fn hand_over(request: &Request) -> bool {
 }
 
 /// Everything goes to the same window: two copies at once to the same drive only get in the way.
-/// It says whether this one has to open it.
-fn is_first(request: &Request) -> windows::core::Result<bool> {
+/// It gives what makes this one the only one, if it has to open it.
+fn be_first(request: &Request) -> windows::core::Result<Option<Owned<HANDLE>>> {
     // The other may be just starting, or about to leave.
     for _ in 0..200 {
-        // SAFETY: the name lives through the call. If it is new, it lasts as long as the program.
-        unsafe {
+        // SAFETY: the name lives through the call, and nobody else has that handle.
+        let (only_one, is_new) = unsafe {
             let only_one = CreateMutexW(None, false, w!("Local\\Fiu"))?;
-            if GetLastError() != ERROR_ALREADY_EXISTS {
-                return Ok(true);
-            }
-            _ = CloseHandle(only_one);
+            (Owned::new(only_one), GetLastError() != ERROR_ALREADY_EXISTS)
+        };
+        if is_new {
+            return Ok(Some(only_one));
         }
+        drop(only_one);
         if hand_over(request) {
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(true)
+    Ok(Some(Owned::default()))
 }
 
 pub fn run() -> windows::core::Result<()> {
@@ -1034,9 +1035,9 @@ pub fn run() -> windows::core::Result<()> {
         alert(words::lost_list());
         return Ok(());
     };
-    if !is_first(&request)? {
-        return Ok(());
-    }
+    // It is let go at the end by hand: with a disk that does not answer, Windows may keep what is
+    // left of this program for a while, and it must not get in the way of the next one.
+    let Some(_only_one) = be_first(&request)? else { return Ok(()) };
     // SAFETY: the usual way to create a window. Everything passed lives through each call.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;

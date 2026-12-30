@@ -80,6 +80,7 @@ phrases! {
     none_yet: "Todavía ninguno", "None yet";
     active_waiting: "En espera", "Waiting";
     active_recovering: "Comprobando lo que ya había", "Checking what was there";
+    active_downloading: "Descargando de la nube", "Downloading from the cloud";
     active_copying: "Copiando", "Copying";
     active_checking: "Comprobando", "Checking";
     active_halfway: "Por la mitad", "Halfway";
@@ -90,6 +91,9 @@ phrases! {
     paused: "En pausa", "Paused";
     safe_so_far: "Lo que ya llegó está a salvo", "What already arrived is safe";
     waiting: "Esperando el disco", "Waiting for the drive";
+    not_answering: "El disco no responde", "The drive is not answering";
+    until_it_is_back: "Esperando a que vuelva", "Waiting for it to come back";
+    stopped_answering: "el disco dejó de responder: lo que falta queda para después", "the drive stopped answering: the rest is left for later";
     plug_it: "Conectá el disco y sigue solo, aunque cambie de letra", "Plug the drive in and it goes on by itself, even with another letter";
     done: "Listo, y está entero", "Done, and it is all there";
     done_unchecked: "Listo", "Done";
@@ -208,6 +212,11 @@ pub fn left(seconds: f64) -> String {
         (true, _) => format!("Quedan {number} {unit}"),
         (false, _) => format!("{number} {unit} left"),
     }
+}
+
+/// How much of it is still only in the cloud.
+pub fn left_to_download(bytes: u64) -> String {
+    say(format!("Faltan {}", size(bytes)), format!("{} left", size(bytes)))
 }
 
 /// How a selection is called: by its name, or by how many there are.
@@ -375,6 +384,10 @@ pub mod trouble {
             Stage::CheckingDestination => {
                 say("no se pudo usar el destino", "the destination could not be used")
             }
+            Stage::Downloading => say(
+                "está solo en la nube y no se pudo descargar",
+                "it is only in the cloud, and it could not be downloaded",
+            ),
             Stage::Copying => say("falló la copia", "copying failed"),
             Stage::Flushing => {
                 say("no se pudo guardar en el disco", "it could not be saved to the drive")
@@ -399,6 +412,10 @@ pub mod trouble {
             Trouble::Exists => say("ya existe", "it already exists").into(),
             Trouble::Unsuitable(reason) => rejection(*reason).into(),
             // Windows explains its own errors in the language of the person.
+            Trouble::Failed { stage: Stage::Downloading, error } => {
+                let why = known(error).map_or_else(|| system(error), Into::into);
+                format!("{}: {why}", stage(Stage::Downloading))
+            }
             Trouble::Failed { stage, error } => match known(error) {
                 Some(reason) => reason.into(),
                 None => format!("{}. {}", self::stage(*stage), system(error)),
@@ -428,6 +445,18 @@ pub mod trouble {
         const LOCK_VIOLATION: i32 = 33;
         const HANDLE_DISK_FULL: i32 = 39;
         const DISK_FULL: i32 = 112;
+        if fiu_core::copy::is_silent(error) {
+            return Some(say(
+                "el disco no respondió: Fiu lo dejó de lado y siguió",
+                "the drive did not answer: Fiu left it aside and went on",
+            ));
+        }
+        if fiu_core::copy::is_damaged(error) {
+            return Some(say(
+                "el disco falló ahí: puede tener sectores dañados",
+                "the drive failed there: it may have damaged sectors",
+            ));
+        }
         Some(match error.raw_os_error()? {
             SHARING_VIOLATION | LOCK_VIOLATION => {
                 say("otro programa lo está usando", "another program is using it")

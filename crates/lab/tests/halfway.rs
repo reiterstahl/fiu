@@ -307,14 +307,16 @@ fn if_the_original_changed_the_copy_is_of_the_new_one() {
 #[test]
 fn stopping_for_good_or_forgetting_leaves_nothing_halfway() {
     let scene = Scene::new();
-    scene.stopped_at(30 * MEGA, Control::cancel);
+    let (first, _) = scene.stopped_at(30 * MEGA, Control::cancel);
     assert!(temporaries(&scene.inner()).is_empty());
-    scene.postponed_at(30 * MEGA);
+    let second = scene.postponed_at(30 * MEGA);
     let id = scene.store().unfinished().unwrap()[0].id;
     scene.store().forget(id).unwrap();
     assert!(temporaries(&scene.inner()).is_empty());
     assert!(scene.store().unfinished().unwrap().is_empty());
-    assert!(scene.to.join("small").exists(), "what arrived stays");
+    // On a slow drive the small one may not have had the time.
+    let has_arrived = first.published + second.published_files > 0;
+    assert_eq!(scene.to.join("small").exists(), has_arrived, "what arrived stays");
 }
 
 #[test]
@@ -459,7 +461,7 @@ fn dying_in_the_middle_of_a_file() {
 fn a_disk_that_goes_away_in_the_middle_of_a_file() {
     for file_system in [FileSystem::Ntfs, FileSystem::ExFat] {
         for side in [Side::Destination, Side::Source] {
-            let disk = VirtualDisk::create(file_system, 200).unwrap();
+            let mut disk = VirtualDisk::create(file_system, 200).unwrap();
             let folder = Folder::new();
             let on_disk = disk.root().unwrap().join("photos");
             let (from, to) = match side {
@@ -468,9 +470,16 @@ fn a_disk_that_goes_away_in_the_middle_of_a_file() {
             };
             let mut scene = Scene { folder, from, to, verify: Verify::Blake3 };
             scene.plant();
+            // What is still in memory would arrive without its disk.
+            disk.unplug().unwrap();
+            disk.plug().unwrap();
+            let now = disk.root().unwrap().join("photos");
+            *(if side == Side::Source { &mut scene.from } else { &mut scene.to }) = now;
             let disk = Mutex::new(disk);
-            let (summary, _) = scene.stopped_at(25 * MEGA, |_| {
+            let (summary, _) = scene.stopped_at(25 * MEGA, |control| {
+                control.pause();
                 disk.lock().unwrap().unplug().unwrap();
+                control.go_on();
             });
             assert_eq!(summary.lost, Some(side), "{summary:?}");
             assert!(summary.problems.is_empty(), "it blamed the files: {summary:?}");

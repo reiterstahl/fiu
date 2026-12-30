@@ -2,12 +2,15 @@
 
 mod file;
 pub(crate) mod moving;
+mod patience;
 mod progress;
 mod report;
 mod tree;
 
+pub use crate::win32::is_damaged;
 pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
+pub use patience::is_silent;
 pub use progress::{Active, Doing, Latest, Progress, Snapshot};
 pub use report::{
     Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Side, Stage, Stay, Summary,

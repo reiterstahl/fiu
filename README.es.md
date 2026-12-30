@@ -45,6 +45,7 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 - [x] **Retoma donde quedó** tras un apagón o un disco desconectado, sin repetir lo ya confirmado.
 - [x] **Conoce tus discos.** Si Windows le da la misma letra a otro disco, Fiu espera al correcto.
 - [x] **Al mover, borrar es lo último.** El original se va solo cuando todo llegó, está comprobado y bien guardado.
+- [x] **No se pega con un disco que falla.** Lo que no se puede leer se salta y se informa, y el resto sigue.
 - [x] **Errores claros.** Qué archivo, en qué momento y por qué.
 
 ## Estado

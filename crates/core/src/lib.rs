@@ -6,6 +6,8 @@ pub mod control;
 #[cfg(windows)]
 pub mod awake;
 #[cfg(windows)]
+pub mod cloud;
+#[cfg(windows)]
 pub mod copy;
 #[cfg(windows)]
 pub mod journal;

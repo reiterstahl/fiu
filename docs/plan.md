@@ -83,6 +83,33 @@ Hecho el 29/12/2026, para los archivos de 16 MiB o más:
 
 De paso aparecieron tres errores, ya corregidos. Una copia a la raíz de una carpeta de red no se anotaba, así que no se podía retomar. Cancelar un reintento podía dar por seguros archivos que un corte había dejado en duda. Y la ventana podía decir que había comprobado cuando no lo había hecho. Los dos últimos los encontró Chatcito al revisar el código.
 
+#### Discos que fallan en parte
+
+Lo pidió Rolo el 30/12/2026: en un disco gastado a veces fallan unos sectores o un solo archivo, y otros copiadores se quedan pegados hasta que uno desconecta el disco. La regla: **un archivo que no se puede leer no se copia, se informa, y Fiu sigue con los demás.**
+
+Se probó con un disco de mentira (`crates/lab/src/failing.rs`) que Windows ve como uno de verdad, y que falla donde se le pide. Lo que enseñó:
+
+- **Un sector dañado**: Windows insiste 9 veces por su cuenta y después avisa. Fiu no insiste más: anota el archivo y sigue.
+- **Un disco que no contesta**: no vuelve ni la lectura ni la orden de cancelarla. Ni siquiera se puede cerrar el programa del todo hasta que el disco responde o se desconecta. Por eso todo lo que toca un disco lo hace un ayudante aparte, al que Fiu puede dejar atrás.
+
+Cómo quedó, desde la 0.0.11:
+
+| Qué pasa | Qué hace Fiu |
+|---|---|
+| El origen no puede leer una parte | Ese archivo no se copia, se explica, y sigue con el resto ✔ |
+| El origen no contesta en 30 segundos | Deja ese archivo de lado y sigue. Las veces siguientes espera 10. El margen es para un disco dormido, que tarda en arrancar ✔ |
+| El disco sigue ocupado con lo que se dejó atrás | Espera sin culpar a otro archivo, hasta 10 minutos. Si no vuelve, la copia queda para después ✔ |
+| El destino no contesta en 2 minutos | La copia queda para después: sin destino no tiene sentido seguir. Se le da más tiempo porque un USB barato y sano puede hacer pausas largas al escribir ✔ |
+| Alguien toca «Detener» mientras tanto | Termina en unos 2 segundos ✔ |
+| Se retoma la copia | El archivo que dio problemas va al final ✔ |
+| Se estaba moviendo | No se borra ningún original ✔ |
+
+Lo que falta:
+
+- Un disco que contesta, pero lentísimo, no se salta: mientras avance, Fiu lo espera.
+- Al borrar los originales y al mover dentro de un mismo disco todavía no hay ayudante: ahí un disco mudo sí puede detener a Fiu. En el primer caso, todo ya está leído y copiado.
+- Probarlo con un disco gastado de verdad.
+
 ### 4. USB, red y velocidad
 
 - Discos exFAT y carpetas de red, con sus límites explicados a quien los usa.
@@ -113,6 +140,12 @@ La comparación, el 29/12/2026, en un Windows 11 virtual de 4 núcleos, dentro d
 Es una máquina virtual y son tres vueltas: sirve para saber que Fiu no se queda atrás, no para anunciar cifras. TeraCopy abre una ventana, que cuesta más o menos un segundo. Se repite con `tools\measure.ps1`.
 
 Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y una carpeta de otra computadora.
+
+**Por revisar: baja a mitad de camino en un SSD externo por USB4.** Rolo lo vio el 29/12/2026 al copiar 11 archivos, 158 GB: empezó rápido y, cerca del 65 % (unos 100 GB), la curva cayó y siguió más baja, con 1,4 GB/s de copia. Puede ser la caché rápida del SSD, que al llenarse deja la velocidad real del disco, o el calor. También puede ser Fiu: los archivos grandes van de a dos, así que mientras uno se escribe el otro se relee del mismo disco, y la curva suma las dos cosas. Para distinguirlo, con el disco descansado y el mismo espacio libre:
+
+1. La misma copia con Fiu comprobando, con Fiu sin comprobar y con Robocopy, anotando en qué GB baja cada una. Si las tres bajan cerca del mismo punto, es el disco.
+2. Si solo baja la que comprueba, probar los archivos grandes de a uno.
+3. Repetirla enseguida, sin descanso: si baja mucho antes, es la caché o el calor.
 
 ### 5. La ventana
 
@@ -211,6 +244,7 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 - Al mover entre discos, los permisos propios de cada archivo no viajan: toma los de la carpeta de destino. Los atributos extendidos, que casi nadie usa, no se revisan.
 - Al mover dentro de un disco exFAT, un corte de luz en el instante exacto del cambio de nombre tiene el mismo riesgo que al reemplazar.
 - Las carpetas que faltan en el destino se crean, y quedan aunque la copia falle.
+- Si se desconecta el disco de origen a mitad de un archivo grande, ese archivo empieza de nuevo al volver: Windows borra lo que llevaba. Si se desconecta el de destino, sigue desde donde quedó. Medido el 30/12/2026; por mejorar.
 - Al reemplazar en exFAT, un corte de luz en el instante exacto del cambio de nombre puede dejar el disco sin ninguno de los dos nombres. NTFS lleva un registro que lo evita; exFAT, no.
 - Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
 - Un lector de pantalla solo se entera del estado por el título de la ventana. Los botones se usan con el teclado, pero no se anuncian.
@@ -233,7 +267,7 @@ Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/l
 2. **Había un hueco entre comprobar y publicar.** ✔ Se cierra abriendo el temporal una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para leerlo y para darle su nombre final. Nadie más pudo escribirlo, borrarlo ni renombrarlo, y si el nombre ya existe, Windows rechaza el cambio y ese archivo queda intacto. Funciona en NTFS y en exFAT.
 3. **Los archivos de solo lectura complican la limpieza.** ✔ `CopyFile2` conserva ese atributo. En NTFS, `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` los borra en un paso; exFAT lo rechaza y hay que quitarles el atributo antes.
 4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: la pone Fiu. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
-5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ⚠
+5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ✔ Resuelto en la 0.0.11: Fiu los reconoce, dice cuánto falta descargar, y la descarga se puede detener enseguida. Se comprobó con una nube de mentira que usa el mecanismo de Windows; falta con un OneDrive de verdad.
 6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits que propone el encargo (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
 8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
@@ -248,7 +282,7 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 | Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
 | Que lo guardado sobreviva a un apagón | ✔ En una máquina virtual, tirando abajo Windows entero (ver «Apagones»). Falta en una PC de verdad, con un disco de verdad |
-| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 556 copias y movidas con al menos 479 cortes por la mitad, sin perder nada ✔ 29/12/2026. Falta dejarla horas seguidas |
+| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Falta dejarla horas seguidas |
 | Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
 
 ### Apagones

@@ -7,13 +7,15 @@
 //! Every folder stays open, without permission to rename or delete it, until its last file is done.
 //! Nobody can replace it with a link that leads somewhere else in the meantime.
 
-use super::file::{self, BIG, Seen, copy_located, copy_one, failed, final_name};
+use super::file::{self, BIG, Seen, copy_located, copy_one, failed, final_name, is_present};
+use super::patience::{self, ask, let_go};
 use super::report::{
     MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Stay, Summary, Trouble,
 };
-use super::{Clash, Decision, Doing, Judge, Leftover, Outcome, Request, Verify};
+use super::{Clash, Decision, Doing, Judge, Leftover, Outcome, Progress, Request, Verify};
+use crate::cloud;
 use crate::journal::Resolved;
-use crate::volume::{self, is_present, real_path};
+use crate::volume::{self, real_path};
 use crate::win32::{self, Identity};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, ReadDir};
@@ -43,7 +45,8 @@ const SYSTEM_FOLDERS: [&str; 2] = ["$RECYCLE.BIN", "System Volume Information"];
 pub fn copy(request: &Request) -> Summary {
     let record = Record::new(request, Summary::default());
     // Links count as what they are, not as what they point to.
-    if fs::symlink_metadata(request.source).is_ok_and(|found| found.is_dir()) {
+    let found = file::metadata(request, Side::Source, request.source);
+    if found.is_ok_and(|found| found.is_dir()) {
         match locate(request) {
             Ok(root) => {
                 record.drives(&root.source_path, &root.destination_path);
@@ -58,7 +61,7 @@ pub fn copy(request: &Request) -> Summary {
                 copy_tree(request, root, &record);
                 // After this, the journal may be gone.
                 if request.verify == Verify::Blake3
-                    && let Err(error) = volume::settle(&destination)
+                    && let Err(error) = settle_drive(request, &destination)
                 {
                     record.failed(&destination, Stage::Flushing, error);
                 }
@@ -69,6 +72,9 @@ pub fn copy(request: &Request) -> Summary {
     } else {
         if let Ok(found) = fs::metadata(request.source) {
             request.progress.found(found.len());
+            if cloud::is_away(&found) {
+                request.progress.away(found.len());
+            }
         }
         request.progress.all_found();
         let report = match file::locate(request) {
@@ -91,6 +97,12 @@ pub fn copy(request: &Request) -> Summary {
     record.end()
 }
 
+/// What is written on exFAT has no name until its root is sent to the drive.
+fn settle_drive(request: &Request, destination: &Path) -> io::Result<()> {
+    let destination = destination.to_owned();
+    ask(request, Side::Destination, move || volume::settle(&destination))
+}
+
 /// The roots, checked, with the destination already created.
 fn locate(request: &Request) -> Result<Folder, Outcome> {
     let full = |path: &Path| {
@@ -101,8 +113,7 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
 
     let wanted = full(request.source)?;
     let at_source = failed(Stage::OpeningSource, &wanted);
-    let source = open_source(&wanted).map_err(&at_source)?;
-    let metadata = source.metadata().map_err(&at_source)?;
+    let (metadata, source) = hold_source(request, &wanted).map_err(&at_source)?;
     if is_link(&metadata) {
         return Err(reject(&wanted, Rejection::SourceIsLink));
     }
@@ -136,7 +147,7 @@ fn locate(request: &Request) -> Result<Folder, Outcome> {
         source_path,
         destination_path,
         relative: PathBuf::new(),
-        _source: source,
+        source,
         destination,
         is_new: created,
         dress,
@@ -221,7 +232,7 @@ struct Folder {
     destination_path: PathBuf,
     /// What comes after the roots.
     relative: PathBuf,
-    _source: File,
+    source: File,
     destination: File,
     /// This run created it, so nothing else should be in it.
     is_new: bool,
@@ -237,6 +248,15 @@ struct Job {
     folder: Arc<Folder>,
     name: OsString,
     size: u64,
+    /// It is only in the cloud.
+    is_away: bool,
+}
+
+impl Job {
+    /// Where it is, from the root of the copy.
+    fn relative(&self) -> PathBuf {
+        self.folder.relative.join(&self.name)
+    }
 }
 
 /// How many big files at once. More are not faster, and they would all be halfway if the power went
@@ -251,6 +271,15 @@ struct Turns {
 }
 
 struct Turn<'a>(&'a Turns);
+
+/// Something in the cloud that is not going to be waited for anymore, once this goes away.
+struct Away<'a>(&'a Progress, u64);
+
+impl Drop for Away<'_> {
+    fn drop(&mut self) {
+        self.0.not_away(self.1);
+    }
+}
 
 impl Turns {
     fn take(&self) -> Turn<'_> {
@@ -302,9 +331,10 @@ fn work(
     loop {
         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = job else { return };
+        let _away = job.is_away.then(|| Away(request.progress, job.size));
         // After cancelling, the queue still has to be emptied: the walker may be waiting for room.
         if !record.is_over() {
-            let relative = job.folder.relative.join(&job.name);
+            let relative = job.relative();
             // Somebody already decided about this one, in an earlier run.
             let resolved = request.resumed().and_then(|journal| journal.resolved(&relative));
             if let Some(Resolved::Skipped) = resolved {
@@ -366,7 +396,7 @@ fn settle(request: &Request, judge: &dyn Judge, clashes: &Receiver<Job>, record:
 
 /// Returns whether to go on asking.
 fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> bool {
-    let relative = job.folder.relative.join(&job.name);
+    let relative = job.relative();
     let source = job.folder.source_path.join(&job.name);
     let destination = job.folder.destination_path.join(&job.name);
     let copy_to =
@@ -377,7 +407,7 @@ fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> 
     };
     // It goes around again only if somebody changes things in the meantime.
     loop {
-        let seen = match Seen::at(&destination) {
+        let seen = match Seen::at(request, Side::Destination, &destination) {
             Ok(Some(seen)) if seen.is_link() => {
                 record.unsuitable(&destination, Rejection::DestinationIsLink);
                 request.progress.left(job.size);
@@ -395,7 +425,7 @@ fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> 
             },
             Err(outcome) => return done(Report { outcome, leftover: None }),
         };
-        let arriving = match file::look(&source, &seen) {
+        let arriving = match file::look(request, &source, &seen) {
             Ok((_, true)) => Err(file::rejected(&destination, Rejection::SameFile)),
             Ok((metadata, false)) => Ok(metadata),
             Err(outcome) => Err(outcome),
@@ -423,7 +453,7 @@ fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> 
                 for number in 2.. {
                     let name = numbered(&job.name, number);
                     let free = job.folder.destination_path.join(&name);
-                    if !matches!(Seen::at(&free), Ok(None)) {
+                    if !matches!(Seen::at(request, Side::Destination, &free), Ok(None)) {
                         continue;
                     }
                     // Written down before, or a cut right after publishing would end in a third one.
@@ -452,30 +482,73 @@ pub(super) fn numbered(name: &OsStr, number: u64) -> OsString {
     new
 }
 
-/// What is inside a folder: each name with what it is. An error between names means that the rest is
-/// unknown.
-type Entries = Box<dyn Iterator<Item = io::Result<(OsString, io::Result<Metadata>)>>>;
+/// A name with what it is.
+type Entry = (OsString, io::Result<Metadata>);
 
-fn everything(entries: ReadDir) -> Entries {
-    Box::new(entries.map(|entry| entry.map(|entry| (entry.file_name(), entry.metadata()))))
+/// How many names are asked for at once.
+const NAMES: usize = 256;
+
+/// What is inside a folder. An error between names means that the rest is unknown.
+struct Entries<'a> {
+    request: &'a Request<'a>,
+    /// The next ones, from the last to the first.
+    ready: Vec<io::Result<Entry>>,
+    /// `None` when there are no more.
+    rest: Option<ReadDir>,
 }
 
-fn chosen(folder: &Path, only: &[OsString]) -> Entries {
-    let found: Vec<_> = only
-        .iter()
-        .map(|name| Ok((name.clone(), fs::symlink_metadata(folder.join(name)))))
-        .collect();
-    Box::new(found.into_iter())
+impl<'a> Entries<'a> {
+    fn all(request: &'a Request<'a>, folder: &Path) -> io::Result<Self> {
+        let folder = folder.to_owned();
+        let rest = ask(request, Side::Source, move || fs::read_dir(folder))?;
+        Ok(Self { request, ready: Vec::new(), rest: Some(rest) })
+    }
+
+    fn chosen(request: &'a Request<'a>, folder: &Path, only: &[OsString]) -> Self {
+        let look = |name: &OsString| {
+            Ok((name.clone(), file::metadata(request, Side::Source, &folder.join(name))))
+        };
+        Self { request, ready: only.iter().rev().map(look).collect(), rest: None }
+    }
+}
+
+impl Iterator for Entries<'_> {
+    type Item = io::Result<Entry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ready.is_empty()
+            && let Some(mut rest) = self.rest.take()
+        {
+            let asked = ask(self.request, Side::Source, move || {
+                let more = rest.by_ref().take(NAMES);
+                let mut names: Vec<_> = more
+                    .map(|entry| entry.map(|entry| (entry.file_name(), entry.metadata())))
+                    .collect();
+                names.reverse();
+                Ok((names, rest))
+            });
+            match asked {
+                Ok((names, rest)) => {
+                    self.rest = (!names.is_empty()).then_some(rest);
+                    self.ready = names;
+                }
+                Err(error) => return Some(Err(error)),
+            }
+        }
+        self.ready.pop()
+    }
 }
 
 /// Goes through the source, one folder open per level.
 fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record) {
     let mut open: Vec<(Arc<Folder>, Entries)> = Vec::new();
+    // What the disk could not read the other time goes last, or it would be in the way again.
+    let mut troubled = Vec::new();
     let enter = |folder: Folder, only: Option<&[OsString]>, open: &mut Vec<_>| {
         let folder = Arc::new(folder);
         let entries = match only {
-            Some(only) => Ok(chosen(&folder.source_path, only)),
-            None => fs::read_dir(&folder.source_path).map(everything),
+            Some(only) => Ok(Entries::chosen(request, &folder.source_path, only)),
+            None => Entries::all(request, &folder.source_path),
         };
         match entries {
             Ok(entries) => open.push((folder, entries)),
@@ -525,9 +598,18 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
                 enter(child, None, &mut open);
             }
         } else {
-            request.progress.found(found.len());
+            let (size, is_away) = (found.len(), cloud::is_away(&found));
+            request.progress.found(size);
+            if is_away {
+                request.progress.away(size);
+            }
+            let job = Job { folder: Arc::clone(folder), name, size, is_away };
+            if request.resumed().is_some_and(|it| it.is_troubled(&job.relative())) {
+                troubled.push(job);
+                continue;
+            }
             // It only fails if every worker died, and then the panic is on its way.
-            if jobs.send(Job { folder: Arc::clone(folder), name, size: found.len() }).is_err() {
+            if jobs.send(job).is_err() {
                 break;
             }
         }
@@ -537,6 +619,10 @@ fn walk(request: &Request, root: Folder, jobs: &SyncSender<Job>, record: &Record
         finish(folder, record);
     }
     request.progress.all_found();
+    for job in troubled {
+        // The workers know what to do with it, even if everything is over.
+        let _ = jobs.send(job);
+    }
 }
 
 /// Whether it is one of Windows' own folders, given the one that holds it.
@@ -553,8 +639,8 @@ fn create(
 ) -> Option<Folder> {
     let destination_path = parent.destination_path.join(name);
     let relative = parent.relative.join(name);
-    let source = open_source(source_path).and_then(|folder| Ok((folder.metadata()?, folder)));
-    let (metadata, source) = match source {
+    let request = record.request;
+    let (metadata, source) = match hold_source(request, source_path) {
         Ok((metadata, _)) if is_link(&metadata) => {
             record.unsuitable(source_path, Rejection::SourceIsLink);
             return None;
@@ -567,8 +653,9 @@ fn create(
     };
     // Written down before, or an abrupt end right after creating it would leave it with the wrong
     // dates forever.
-    if let Some(journal) = record.request.journal
-        && fs::symlink_metadata(&destination_path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    if let Some(journal) = request.journal
+        && file::metadata(request, Side::Destination, &destination_path)
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
     {
         journal.folder(&relative);
     }
@@ -577,20 +664,23 @@ fn create(
         record.unsuitable(source_path, Rejection::Overlap);
         return None;
     }
-    let is_new = match fs::create_dir(&destination_path) {
-        Ok(()) => {
-            parent.touched.store(true, Ordering::Relaxed);
-            true
-        }
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
-        Err(error) => {
-            record.failed(&destination_path, Stage::CheckingDestination, error);
-            return None;
-        }
+    let path = destination_path.clone();
+    let made = ask(request, Side::Destination, move || {
+        let is_new = match fs::create_dir(&path) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+            made => made.map(|()| true)?,
+        };
+        let opened = win32::open_folder(&path).and_then(|it| Ok((it.metadata()?, it)));
+        Ok((is_new, opened))
+    });
+    let (is_new, opened) = match made {
+        Ok((is_new, opened)) => (is_new, opened),
+        Err(error) => (false, Err(error)),
     };
-    let destination =
-        win32::open_folder(&destination_path).and_then(|folder| Ok((folder.metadata()?, folder)));
-    let destination = match destination {
+    if is_new {
+        parent.touched.store(true, Ordering::Relaxed);
+    }
+    let destination = match opened {
         Ok((metadata, _)) if is_link(&metadata) => {
             record.unsuitable(&destination_path, Rejection::DestinationIsLink);
             return None;
@@ -614,7 +704,7 @@ fn create(
         source_path: source_path.to_owned(),
         destination_path,
         relative,
-        _source: source,
+        source,
         destination,
         is_new,
         dress: ours.then_some(metadata),
@@ -628,22 +718,31 @@ fn create(
 fn finish(folder: Arc<Folder>, record: &Record) {
     let mut next = Some(folder);
     while let Some(folder) = next.and_then(Arc::into_inner) {
-        let destination = &folder.destination;
-        if let Some(like) = &folder.dress {
-            let (created, written) = (Some(like.creation_time()), Some(like.last_write_time()));
-            let attributes = Some(win32::plain_attributes(like));
-            if let Err(error) = win32::dress(destination, created, written, attributes) {
-                record.failed(&folder.destination_path, Stage::FinishingFolder, error);
-            }
-        }
+        let request = record.request;
+        let Folder { source, destination, dress, touched, parent, destination_path, .. } = folder;
+        let_go(request, source);
+        next = parent;
         // One time per folder is enough: what each file holds is already on the drive.
-        if record.request.verify == Verify::Blake3
-            && folder.touched.load(Ordering::Relaxed)
-            && let Err(error) = win32::flush_folder(destination)
-        {
-            record.failed(&folder.destination_path, Stage::Flushing, error);
+        let flushes = request.verify == Verify::Blake3 && touched.load(Ordering::Relaxed);
+        let finished = ask(request, Side::Destination, move || {
+            let dressed = dress.map_or(Ok(()), |like| {
+                let (created, written) = (Some(like.creation_time()), Some(like.last_write_time()));
+                let attributes = Some(win32::plain_attributes(&like));
+                win32::dress(&destination, created, written, attributes)
+            });
+            let flushed = if flushes { win32::flush_folder(&destination) } else { Ok(()) };
+            Ok([(Stage::FinishingFolder, dressed), (Stage::Flushing, flushed)])
+        });
+        match finished {
+            Ok(results) => {
+                for (stage, result) in results {
+                    if let Err(error) = result {
+                        record.failed(&destination_path, stage, error);
+                    }
+                }
+            }
+            Err(error) => record.failed(&destination_path, Stage::FinishingFolder, error),
         }
-        next = folder.parent;
     }
 }
 
@@ -655,6 +754,15 @@ fn open_source(path: &Path) -> io::Result<File> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
+}
+
+/// The same, without waiting forever, and what it is like.
+fn hold_source(request: &Request, path: &Path) -> io::Result<(Metadata, File)> {
+    let path = path.to_owned();
+    ask(request, Side::Source, move || {
+        let folder = open_source(&path)?;
+        Ok((folder.metadata()?, folder))
+    })
 }
 
 pub(super) fn is_link(metadata: &Metadata) -> bool {
@@ -762,7 +870,8 @@ impl<'a> Record<'a> {
             return true;
         }
         let Some([source, destination]) = self.drives.get() else { return false };
-        let side = match (is_present(&source.0), is_present(&destination.0)) {
+        let is_there = |root: &Path| is_present(self.request, root);
+        let side = match (is_there(&source.0), is_there(&destination.0)) {
             (true, true) => return false,
             (_, false) => Side::Destination,
             (false, true) => Side::Source,
@@ -800,7 +909,7 @@ impl<'a> Record<'a> {
     /// Cleans what an abrupt end left in a folder of the destination.
     fn sweep(&self, folder: &Path, relative: Option<&Path>) {
         if let Some(journal) = self.request.resumed() {
-            for left in file::sweep(folder, relative, journal) {
+            for left in file::sweep(self.request, folder, relative, journal) {
                 self.leftover(left);
             }
         }
@@ -823,6 +932,16 @@ impl<'a> Record<'a> {
                 true
             }
             Outcome::Confirmed { .. } | Outcome::Cancelled => true,
+            Outcome::Failed { ref error, ref path, .. } => {
+                // Once is enough to know that it will be in the way the next time.
+                if let Some(journal) = self.request.journal
+                    && (patience::is_silent(error) || win32::is_damaged(error))
+                    && path.starts_with(&job.folder.source_path)
+                {
+                    journal.troubled(&job.relative());
+                }
+                false
+            }
             _ => false,
         };
         self.file(report);
@@ -861,6 +980,15 @@ impl<'a> Record<'a> {
     }
 
     pub fn failed(&self, path: &Path, stage: Stage, error: io::Error) {
+        if patience::is_stopped(&error) {
+            return self.cancel();
+        }
+        if let Some(side) = patience::dead(&error) {
+            // What was not copied because of that is not anybody's fault.
+            self.lock().silent = Some(side);
+            self.lost.store(true, Ordering::Relaxed);
+            return;
+        }
         // What was open fails a moment before Windows admits that the drive is gone.
         for _ in 0..20 {
             if self.is_lost() {

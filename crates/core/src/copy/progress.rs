@@ -1,10 +1,10 @@
 //! How the copy is going. Whoever wants to show it looks whenever it likes: the engine never waits
 //! for a screen, and nothing piles up if nobody looks.
 
-use super::report::{MAX_PROBLEMS, Problem};
+use super::report::{MAX_PROBLEMS, Problem, Side};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -23,6 +23,13 @@ pub struct Progress {
     confirmed_files: AtomicU64,
     confirmed_bytes: AtomicU64,
     left_bytes: AtomicU64,
+    away_bytes: AtomicU64,
+    /// How many are waiting for a disk that does not answer.
+    waiting: AtomicU64,
+    behind: Mutex<Vec<Arc<AtomicBool>>>,
+    has_a_past: AtomicBool,
+    /// By side.
+    dead: [AtomicBool; 2],
     kept_bytes: AtomicU64,
     again_files: AtomicU64,
     again_bytes: AtomicU64,
@@ -60,6 +67,8 @@ pub struct Active {
 pub enum Doing {
     /// Big files take turns.
     Waiting,
+    /// It was only in the cloud. How far it is, only Windows knows.
+    Downloading,
     /// Comparing what an earlier run left of it, to go on from there.
     Recovering,
     Copying,
@@ -92,11 +101,15 @@ pub struct Snapshot {
     pub confirmed_bytes: u64,
     /// Of files that were looked at and will not arrive.
     pub left_bytes: u64,
+    /// Of files that still have to be downloaded from the cloud.
+    pub away_bytes: u64,
     /// Of files that an earlier run left halfway: what did not have to be copied again. Neither
     /// `copied_bytes` nor `compared_bytes` count them.
     pub kept_bytes: u64,
     pub conflicts: u64,
     pub errors: u64,
+    /// A disk has not answered for a while.
+    pub silent: bool,
     /// Everything arrived, and now it takes the originals away.
     pub leaving: bool,
     pub removed_files: u64,
@@ -133,9 +146,11 @@ impl Progress {
             confirmed_files: self.confirmed_files.load(Relaxed),
             confirmed_bytes: self.confirmed_bytes.load(Relaxed),
             left_bytes: self.left_bytes.load(Relaxed),
+            away_bytes: self.away_bytes.load(Relaxed),
             kept_bytes: self.kept_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
+            silent: self.waiting.load(Relaxed) > 0,
             leaving: self.leaving.load(Relaxed),
             removed_files: self.removed_files.load(Relaxed),
             current: files.current.clone(),
@@ -152,6 +167,43 @@ impl Progress {
     pub(super) fn found(&self, bytes: u64) {
         self.found_files.fetch_add(1, Relaxed);
         self.found_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    /// While what it returns exists, somebody is waiting for a disk that does not answer.
+    pub(super) fn waits_for_a_disk(&self) -> Quiet<'_> {
+        self.waiting.fetch_add(1, Relaxed);
+        Quiet(self)
+    }
+
+    /// Something that a disk never finished. What is given tells if it is over at last.
+    pub(super) fn left_behind(&self, is_over: Arc<AtomicBool>) {
+        self.has_a_past.store(true, Relaxed);
+        self.behind().push(is_over);
+    }
+
+    /// Whether a disk already failed to answer in time.
+    pub(super) fn has_a_past(&self) -> bool {
+        self.has_a_past.load(Relaxed)
+    }
+
+    /// Whether a disk is still busy with something that was left behind.
+    pub(super) fn is_busy_with_the_past(&self) -> bool {
+        let mut behind = self.behind();
+        behind.retain(|is_over| !is_over.load(SeqCst));
+        !behind.is_empty()
+    }
+
+    fn behind(&self) -> MutexGuard<'_, Vec<Arc<AtomicBool>>> {
+        self.behind.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The disk on that side does not answer to anything.
+    pub(super) fn dead(&self, side: Side) {
+        self.dead[side as usize].store(true, Relaxed);
+    }
+
+    pub(super) fn is_dead(&self, side: Side) -> bool {
+        self.dead[side as usize].load(Relaxed)
     }
 
     pub(super) fn all_found(&self) {
@@ -177,6 +229,19 @@ impl Progress {
 
     pub(super) fn left(&self, bytes: u64) {
         self.left_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    pub(super) fn away(&self, bytes: u64) {
+        self.away_bytes.fetch_add(bytes, Relaxed);
+    }
+
+    /// Whether it is worth looking if a file is in the cloud.
+    pub(super) fn has_away(&self) -> bool {
+        self.away_bytes.load(Relaxed) > 0
+    }
+
+    pub(super) fn not_away(&self, bytes: u64) {
+        self.away_bytes.fetch_sub(bytes, Relaxed);
     }
 
     /// An earlier run left this here, but it has to be looked at from the beginning: it is no longer
@@ -227,6 +292,14 @@ impl Progress {
         let path = path.to_owned();
         files.active.push((id, Active { path, size, copied: 0, compared: 0, doing }));
         Follow { progress: self, id, size, copied: 0, compared: 0, kept: 0, end: End::Forgotten }
+    }
+}
+
+pub(super) struct Quiet<'a>(&'a Progress);
+
+impl Drop for Quiet<'_> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Relaxed);
     }
 }
 

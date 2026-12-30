@@ -13,10 +13,12 @@ use std::path::Path;
 use std::ptr;
 use windows_sys::Wdk::Storage::FileSystem::{FileEaInformation, NtQueryInformationFile};
 use windows_sys::Win32::Foundation::{
-    ERROR_BAD_NET_NAME, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_NOT_CONNECTED, ERROR_HANDLE_EOF,
+    ERROR_BAD_NET_NAME, ERROR_CRC, ERROR_DEV_NOT_EXIST, ERROR_DEVICE_HARDWARE_ERROR,
+    ERROR_DEVICE_NOT_CONNECTED, ERROR_DISK_CORRUPT, ERROR_FILE_CORRUPT, ERROR_HANDLE_EOF,
     ERROR_INVALID_FUNCTION, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_IO_DEVICE,
     ERROR_MORE_DATA, ERROR_NETNAME_DELETED, ERROR_NO_SUCH_DEVICE, ERROR_NOT_READY,
-    ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, ERROR_UNEXP_NET_ERR,
+    ERROR_NOT_SUPPORTED, ERROR_READ_FAULT, ERROR_SECTOR_NOT_FOUND, ERROR_SEM_TIMEOUT,
+    ERROR_SHARING_VIOLATION, ERROR_UNEXP_NET_ERR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_FAIL_IF_EXISTS, COPYFILE2_CALLBACK_CHUNK_FINISHED,
@@ -50,6 +52,27 @@ fn check(result: i32) -> io::Result<()> {
 /// Whether somebody else is using the file in a way that does not let us in.
 pub fn is_busy(error: &io::Error) -> bool {
     error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+}
+
+/// Whether the disk is there but could not read that part of it.
+pub fn is_unreadable(error: &io::Error) -> bool {
+    let code = error.raw_os_error().map(|code| code as u32);
+    matches!(code, Some(ERROR_CRC | ERROR_SECTOR_NOT_FOUND | ERROR_READ_FAULT))
+}
+
+/// The same, or anything else that a worn out disk says.
+pub fn is_damaged(error: &io::Error) -> bool {
+    is_unreadable(error)
+        || matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(
+                ERROR_SEM_TIMEOUT
+                    | ERROR_DEVICE_HARDWARE_ERROR
+                    | ERROR_IO_DEVICE
+                    | ERROR_FILE_CORRUPT
+                    | ERROR_DISK_CORRUPT
+            )
+        )
 }
 
 /// Whether it sounds like the drive, or the server, has just gone away.
@@ -286,8 +309,13 @@ pub fn keeps_streams(file: &File) -> bool {
 /// Whether a file has other streams that would be lost with it. The mark that browsers leave on what
 /// they download does not count.
 pub fn has_more(file: &File) -> io::Result<bool> {
+    Ok(are_more(&streams(file)?))
+}
+
+/// The same, once its streams are known.
+pub fn are_more(streams: &[(OsString, u64)]) -> bool {
     let is_mark = |name: &OsString| name.eq_ignore_ascii_case(":Zone.Identifier:$DATA");
-    Ok(streams(file)?.iter().any(|(name, _)| !is_mark(name)))
+    streams.iter().any(|(name, _)| !is_mark(name))
 }
 
 /// Whether it has more than its main stream.
