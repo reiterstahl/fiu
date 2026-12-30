@@ -802,6 +802,14 @@ pub fn parts(now: &Snapshot, verifies: bool) -> (f32, f32) {
     (part(now.copied_bytes), part(finished.min(now.copied_bytes)))
 }
 
+/// Whether everything is there, and all that is missing is to read back the last of it.
+pub fn is_last_check(now: &Snapshot, verifies: bool) -> bool {
+    verifies
+        && now.all_found
+        && now.found_bytes > 0
+        && now.copied_bytes + settled(now) >= now.found_bytes
+}
+
 fn untold(summary: &Summary) -> u64 {
     (summary.conflicts + summary.errors).saturating_sub(summary.problems.len() as u64)
 }

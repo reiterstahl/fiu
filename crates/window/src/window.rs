@@ -77,7 +77,7 @@ const MENU_LEAVE: usize = 6;
 /// The first of the ways to name. It is the last number of the menu.
 const MENU_NAMING: usize = 7;
 /// How long after moving the mouse over the window somebody is still using it.
-const ATTENTION: Duration = Duration::from_secs(4);
+const ATTENTION: Duration = Duration::from_secs(3);
 
 struct Window {
     handle: HWND,

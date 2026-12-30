@@ -2,7 +2,8 @@
 //! of each screen when they are drawn.
 
 use crate::app::{
-    App, Asking, Button, Ending, Panel, Pending, Retry, is_watched, parts, settled, work,
+    App, Asking, Button, Ending, Panel, Pending, Retry, is_last_check, is_watched, parts, settled,
+    work,
 };
 use crate::canvas::Rect;
 use crate::looks::{ACCENTS, Shade, accent_name};
@@ -50,6 +51,8 @@ pub enum Tone {
     Soft,
     Alert,
     Accent,
+    /// About what was read back and is the same.
+    Good,
     /// About something that would be gone.
     Faded,
     /// Over the color of the person, which may be faded too.
@@ -135,6 +138,8 @@ pub enum Paint {
     Rail,
     /// The color of the person, and how much of it.
     Accent(f32),
+    /// The green of what was checked, and how much of it.
+    Good(f32),
     Gray(f32),
 }
 
@@ -145,7 +150,16 @@ pub struct Bar {
     pub finished: f32,
     /// In color, or gray while nothing moves.
     pub alive: bool,
+    /// What is finished goes in green: everything is there, and it is being checked or already was.
+    pub checked: bool,
     pub state: State,
+}
+
+impl Bar {
+    /// Whether something is still on its way. At the end it stays still.
+    pub fn is_going(&self) -> bool {
+        self.alive && self.state != State::Nothing
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,7 +265,13 @@ impl Builder<'_> {
     }
 
     /// The first two rows: what on the left, and how on the right.
-    fn header(&mut self, below: &str, right: &str, right_below: &str, route: Option<(&str, &str)>) {
+    fn header(
+        &mut self,
+        below: &str,
+        (right, tone): (&str, Tone),
+        right_below: &str,
+        route: Option<(&str, &str)>,
+    ) {
         let wide = self.width(right, Font::Title).max(self.width(right_below, Font::Normal));
         let side = wide + 1.0;
         let room = RIGHT - MARGIN - if side > 1.0 { side + 24.0 } else { 0.0 };
@@ -270,16 +290,24 @@ impl Builder<'_> {
         }
         self.line(below, 55.0, MARGIN + room, Font::Normal, Tone::Soft);
         let right_at = |y, h| Rect::new(RIGHT - side, y, side, h);
-        self.text(right, right_at(34.0, 20.0), Font::Title, Tone::Ink, Align::Right);
+        self.text(right, right_at(34.0, 20.0), Font::Title, tone, Align::Right);
         self.text(right_below, right_at(55.0, 18.0), Font::Normal, Tone::Soft, Align::Right);
     }
 
     /// The third row: how many files, how many failed, how many bytes and how much of everything.
-    fn numbers(&mut self, files: String, failed: u64, bytes: String, part: Option<f32>, ok: bool) {
+    /// `check` is the color of the sign, if what arrives is checked.
+    fn numbers(
+        &mut self,
+        files: String,
+        failed: u64,
+        bytes: String,
+        part: Option<f32>,
+        check: Option<Tone>,
+    ) {
         const Y: f32 = 83.0;
         let mut x = MARGIN;
-        if ok {
-            self.sign(Icon::Check, x, Y + 4.0, 12.0, Tone::Accent);
+        if let Some(tone) = check {
+            self.sign(Icon::Check, x, Y + 4.0, 12.0, tone);
             x += 18.0;
         }
         let width = self.width(&files, Font::Normal) + 1.0;
@@ -314,12 +342,12 @@ impl Builder<'_> {
     }
 
     /// Three pixels that say how far one thing is.
-    fn progress(&mut self, y: f32, copied: f32, finished: f32, alive: bool) {
+    fn progress(&mut self, y: f32, copied: f32, finished: f32, alive: bool, checks: bool) {
         let at = |part: f32| Rect::new(MARGIN, y, (RIGHT - MARGIN) * part.clamp(0.0, 1.0), 3.0);
         let paint = |alpha| if alive { Paint::Accent(alpha) } else { Paint::Gray(alpha) };
         self.fill(at(1.0), Paint::Rail);
         self.fill(at(copied), paint(0.4));
-        self.fill(at(finished), paint(1.0));
+        self.fill(at(finished), if alive && checks { Paint::Good(1.0) } else { paint(1.0) });
     }
 }
 
@@ -337,7 +365,8 @@ fn name(path: &str) -> &str {
 }
 
 pub fn view(app: &App, measure: Measure) -> View {
-    let bar = Bar { copied: 0.0, finished: 0.0, alive: true, state: State::Nothing };
+    let bar =
+        Bar { copied: 0.0, finished: 0.0, alive: true, checked: false, state: State::Nothing };
     let mut b = Builder {
         view: View {
             height: BASE,
@@ -532,9 +561,12 @@ fn going(app: &App, b: &mut Builder) {
         } else if all_are(Doing::Recovering) {
             (name.into_owned(), words::active_recovering().into(), String::new())
         } else {
-            (name.into_owned(), speed, left)
+            (name.into_owned(), speed.clone(), left)
         };
-    b.header(&below, &right, &right_below, Some(route));
+    let checked = is_last_check(&sight.now, sight.verifies);
+    let (tone, check) = if checked { (Tone::Good, Tone::Good) } else { (Tone::Ink, Tone::Accent) };
+    let tone = if right == speed { tone } else { Tone::Ink };
+    b.header(&below, (&right, tone), &right_below, Some(route));
     b.numbers(
         words::files(numbers.published_files + numbers.confirmed_files, numbers.found_files),
         app.troubles().all,
@@ -544,7 +576,7 @@ fn going(app: &App, b: &mut Builder) {
             numbers.found_bytes.saturating_sub(numbers.left_bytes),
         ),
         whole.then_some(readable),
-        sight.verifies,
+        sight.verifies.then_some(check),
     );
     let mut items: Vec<Item> = Vec::new();
     if !sight.stopping {
@@ -570,7 +602,7 @@ fn going(app: &App, b: &mut Builder) {
         State::Counting
     };
     let alive = app.is_moving() && !sight.stopping;
-    b.view.bar = Bar { copied, finished, alive, state };
+    b.view.bar = Bar { copied, finished, alive, checked, state };
     let status = match state {
         State::Paused => words::paused().to_owned(),
         State::Asking if waiting => words::waiting().to_owned(),
@@ -614,10 +646,15 @@ fn done(app: &App, b: &mut Builder) {
     };
     let is_over = !matches!(done.ending, Ending::Stopped | Ending::Postponed);
     let below = if is_over && app.stripped > 0 { words::stripped(app.stripped) } else { below };
-    b.header(&below, right, right_below, Some((&done.route.from, &done.route.to)));
     let files = last.published_files + last.confirmed_files;
-    let troubles = app.troubles();
+    let checked = done.verifies && files > 0 && !done.renamed;
     let whole = !matches!(done.ending, Ending::Stopped | Ending::Postponed | Ending::WithTrouble);
+    // Green words only if nothing at all is missing.
+    let is_all = checked && done.ending == Ending::Whole && app.stripped == 0;
+    let tone = if is_all { Tone::Good } else { Tone::Ink };
+    let route = (done.route.from.as_str(), done.route.to.as_str());
+    b.header(&below, (right, tone), right_below, Some(route));
+    let troubles = app.troubles();
     let (mut copied, mut finished) = parts(last, done.verifies);
     if whole {
         (copied, finished) = (1.0, 1.0);
@@ -629,13 +666,13 @@ fn done(app: &App, b: &mut Builder) {
         finished = copied;
         readable = Some(copied);
     }
-    let checked = done.verifies && files > 0 && !done.renamed;
+    let check = if whole { Tone::Good } else { Tone::Accent };
     let (mut files, mut bytes) = (words::files(files, last.found_files), bytes);
     if done.renamed {
         // Nobody looked inside of the folders.
         (files, bytes) = (words::some_items(last.published_files), String::new());
     }
-    b.numbers(files, troubles.all, bytes, readable, checked);
+    b.numbers(files, troubles.all, bytes, readable, checked.then_some(check));
     let open = (Button::OpenFolder, Some(Icon::Folder), words::open_folder(), false);
     let mut items = vec![open];
     if let (Some(index), Ending::Postponed) = (index, done.ending) {
@@ -645,7 +682,8 @@ fn done(app: &App, b: &mut Builder) {
         ];
     }
     actions(app, b, LINE, &items);
-    b.view.bar = Bar { copied, finished, alive: whole, state: State::Nothing };
+    let checked = checked && whole;
+    b.view.bar = Bar { copied, finished, alive: whole, checked, state: State::Nothing };
     b.view.title = format!("{right} · {} → {}", done.route.from, done.route.to);
 }
 
@@ -724,7 +762,7 @@ fn pending_row(b: &mut Builder, y: f32, index: usize, pending: &Pending, now: u6
     }
     b.line(route, y + 7.0, right, Font::Strong, Tone::Ink);
     b.line(detail, y + 26.0, RIGHT, Font::Small, Tone::Soft);
-    b.progress(y + 47.0, far, far, false);
+    b.progress(y + 47.0, far, far, false, false);
 }
 
 /// A file arrives where there is another one: both of them side by side, and what sets them apart.
@@ -943,7 +981,8 @@ fn active(b: &mut Builder, y: f32, file: &Active, alive: bool) {
     b.text(how, at, Font::Small, Tone::Soft, Align::Right);
     let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     b.line(name, y, right - width - 14.0, Font::Normal, Tone::Ink);
-    b.progress(y + 23.0, part(file.copied, file.size), part(file.compared, file.size), alive);
+    let (copied, compared) = (part(file.copied, file.size), part(file.compared, file.size));
+    b.progress(y + 23.0, copied, compared, alive, file.doing == Doing::Checking);
 }
 
 /// Returns where the next thing goes.
@@ -1006,6 +1045,7 @@ fn failures(app: &App, b: &mut Builder, y: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::looks::Looks;
+    use fiu_core::copy::Snapshot;
     use fiu_core::operation::Store;
     use fiu_lab::folder::Folder;
     use std::time::{Duration, Instant};
@@ -1048,6 +1088,38 @@ mod tests {
             app.tick(Instant::now());
             look(app);
         }
+    }
+
+    #[test]
+    fn only_what_was_checked_is_green() {
+        let folder = Folder::new();
+        std::fs::write(folder.join("photo.jpg"), vec![7; 2000]).unwrap();
+        for (verify, name) in [(true, "checked"), (false, "not checked")] {
+            let to = folder.join(name);
+            std::fs::create_dir(&to).unwrap();
+            let mut app = App::new(None, verify, Looks::default());
+            app.bring(vec![folder.join("photo.jpg")], &to, false);
+            until(&mut app, |app| !app.is_busy());
+            let green = |app: &App| {
+                let view = look(app);
+                assert!(!view.bar.is_going());
+                let words = view.texts.iter().any(|text| text.tone == Tone::Good);
+                (view.bar.checked, words, view.signs.iter().any(|sign| sign.tone == Tone::Good))
+            };
+            assert_eq!(green(&app), (verify, verify, verify));
+            app.stripped = 1;
+            assert_eq!(green(&app), (verify, false, verify), "it is not whole");
+            app.done.as_mut().unwrap().ending = Ending::WithTrouble;
+            assert_eq!(green(&app), (false, false, false));
+        }
+
+        let mut now = Snapshot { found_bytes: 100, all_found: true, ..Snapshot::default() };
+        (now.copied_bytes, now.confirmed_bytes) = (69, 30);
+        assert!(!is_last_check(&now, true));
+        now.copied_bytes = 70;
+        assert!(is_last_check(&now, true) && !is_last_check(&now, false));
+        now.all_found = false;
+        assert!(!is_last_check(&now, true));
     }
 
     #[test]

@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 /// A copy that takes less than this does not need a window.
 const BRIEF: Duration = Duration::from_millis(700);
 /// How long the ending stays on the screen.
-const GOODBYE: Duration = Duration::from_millis(2500);
+const GOODBYE: Duration = Duration::from_millis(1400);
 /// The same, if the window was opened by the person.
-const LONG_GOODBYE: Duration = Duration::from_millis(4000);
+const LONG_GOODBYE: Duration = Duration::from_millis(2000);
 
 /// For a window that somebody opened: it closes when everything went well, unless they do not want.
 #[derive(Default)]
@@ -22,11 +22,12 @@ pub struct Goodbye {
 impl Goodbye {
     /// Whether it is time to leave. `in_use`: somebody is doing something with the window.
     pub fn is_over(&mut self, app: &App, in_use: bool, at: Instant) -> bool {
-        if !app.leaves || in_use || !app.is_settled() {
+        if !app.leaves || !app.is_settled() {
             self.since = None;
             return false;
         }
-        at.duration_since(*self.since.get_or_insert(at)) >= LONG_GOODBYE
+        // Whoever was using it has seen the ending: it does not count again after that.
+        at.duration_since(*self.since.get_or_insert(at)) >= LONG_GOODBYE && !in_use
     }
 }
 
@@ -57,11 +58,12 @@ impl Visit {
     pub fn step(&mut self, app: &App, looked_at: bool, at: Instant) -> Step {
         // An old copy that is pending can wait until the person opens Fiu.
         let speaks = app.speaks();
-        if app.is_busy() || speaks || (self.shown && looked_at) {
+        if app.is_busy() || speaks {
             self.ended = None;
         } else {
             let ended = *self.ended.get_or_insert(at);
-            if !self.shown || app.leaves && at.duration_since(ended) >= GOODBYE {
+            let is_seen = at.duration_since(ended) >= GOODBYE && !looked_at;
+            if !self.shown || app.leaves && is_seen {
                 return Step::Leave;
             }
         }
@@ -112,8 +114,7 @@ mod tests {
         }
         assert_eq!(visit.step(&app, false, later), Step::Stay);
         assert_eq!(visit.step(&app, true, later + GOODBYE), Step::Stay, "somebody is reading it");
-        assert_eq!(visit.step(&app, false, later + GOODBYE * 2), Step::Stay);
-        assert_eq!(visit.step(&app, false, later + GOODBYE * 4), Step::Leave);
+        assert_eq!(visit.step(&app, false, later + GOODBYE), Step::Leave);
     }
 
     #[test]
@@ -135,7 +136,7 @@ mod tests {
         until_idle(&mut app);
         assert!(ends(&mut goodbye, &app));
         assert!(!goodbye.is_over(&app, true, late + LONG_GOODBYE * 2), "somebody is using it");
-        assert!(!goodbye.is_over(&app, false, late + LONG_GOODBYE * 2), "it counts again");
+        assert!(goodbye.is_over(&app, false, late + LONG_GOODBYE * 2), "nobody uses it anymore");
         app.leaves = false;
         assert!(!ends(&mut goodbye, &app), "the person wants it to stay");
         app.leaves = true;

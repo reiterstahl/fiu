@@ -123,6 +123,7 @@ mod tests {
                 }
             }
             assert!(contrast(theme.alert, theme.alert_back) >= 4.5);
+            assert!(contrast(theme.good, theme.background) >= 4.5);
         }
         // Where it can be seen as it is, it is not touched.
         assert_eq!(readable(ACCENTS[2], OLED.background), ACCENTS[2]);

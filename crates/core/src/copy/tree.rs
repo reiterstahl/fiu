@@ -259,18 +259,26 @@ impl Job {
     }
 }
 
-/// How many big files at once. More are not faster, and they would all be halfway if the power went
-/// out.
-const BIG_AT_ONCE: usize = 2;
+/// How many big files are written at once. More are not faster.
+const WRITTEN_AT_ONCE: usize = 2;
+/// The same, counting also the ones that are being read back. While those are checked others are
+/// written, or the drive would do only one of the two things at a time. All of them would be halfway
+/// if the power went out.
+const BIG_AT_ONCE: usize = 4;
 
 /// Where big files wait for their turn, while the small ones go on.
 #[derive(Default)]
 struct Turns {
-    taken: Mutex<usize>,
+    /// How many are being written, and how many there are in all.
+    taken: Mutex<(usize, usize)>,
     freed: Condvar,
 }
 
-struct Turn<'a>(&'a Turns);
+/// The turn of a big file. It is over once this goes away.
+pub(super) struct Turn<'a> {
+    turns: &'a Turns,
+    is_written: AtomicBool,
+}
 
 /// Something in the cloud that is not going to be waited for anymore, once this goes away.
 struct Away<'a>(&'a Progress, u64);
@@ -283,17 +291,35 @@ impl Drop for Away<'_> {
 
 impl Turns {
     fn take(&self) -> Turn<'_> {
-        let taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
-        let full = |taken: &mut usize| *taken >= BIG_AT_ONCE;
-        *self.freed.wait_while(taken, full).unwrap_or_else(PoisonError::into_inner) += 1;
-        Turn(self)
+        let full = |&mut (written, all): &mut (usize, usize)| {
+            written >= WRITTEN_AT_ONCE || all >= BIG_AT_ONCE
+        };
+        let taken = self.freed.wait_while(self.lock(), full);
+        let mut taken = taken.unwrap_or_else(PoisonError::into_inner);
+        *taken = (taken.0 + 1, taken.1 + 1);
+        Turn { turns: self, is_written: AtomicBool::new(false) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (usize, usize)> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Turn<'_> {
+    /// All of it is on the drive. Another one may be written while this one is read back.
+    pub fn written(&self) {
+        if !self.is_written.swap(true, Ordering::Relaxed) {
+            self.turns.lock().0 -= 1;
+            self.turns.freed.notify_one();
+        }
     }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        self.0.freed.notify_one();
+        self.written();
+        self.turns.lock().1 -= 1;
+        self.turns.freed.notify_one();
     }
 }
 
@@ -357,7 +383,7 @@ fn work(
                     continue;
                 }
                 let may_exist = !job.folder.is_new;
-                let _turn = (job.size >= BIG).then(|| {
+                let turn = (job.size >= BIG).then(|| {
                     let _waiting = request.progress.follow(&source, job.size, Doing::Waiting);
                     turns.take()
                 });
@@ -366,7 +392,15 @@ fn work(
                     finish(job.folder, record);
                     continue;
                 }
-                let report = copy_one(request, &source, &destination, &relative, may_exist, None);
+                let report = copy_one(
+                    request,
+                    &source,
+                    &destination,
+                    &relative,
+                    may_exist,
+                    None,
+                    turn.as_ref(),
+                );
                 if let (Outcome::Conflict { .. }, Some(ask)) = (&report.outcome, &ask) {
                     // It only fails if that thread died, and then the panic is on its way.
                     let _ = ask.send(job);
@@ -399,8 +433,9 @@ fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> 
     let relative = job.relative();
     let source = job.folder.source_path.join(&job.name);
     let destination = job.folder.destination_path.join(&job.name);
-    let copy_to =
-        |to: &Path, seen: Option<&Seen>| copy_one(request, &source, to, &relative, true, seen);
+    let copy_to = |to: &Path, seen: Option<&Seen>| {
+        copy_one(request, &source, to, &relative, true, seen, None)
+    };
     let done = |report: Report| {
         record.of(job, report);
         true
@@ -1053,5 +1088,44 @@ impl<'a> Record<'a> {
         if summary.problems.len() < MAX_PROBLEMS {
             summary.problems.push(problem);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_read_back_makes_room_to_write_but_only_so_much() {
+        let turns = Turns::default();
+        let taken = || *turns.lock();
+        let mut read_back = Vec::new();
+        for already in 0..BIG_AT_ONCE {
+            let turn = turns.take();
+            assert_eq!(taken(), (1, already + 1));
+            turn.written();
+            turn.written();
+            read_back.push(turn);
+        }
+        assert_eq!(taken(), (0, BIG_AT_ONCE));
+        thread::scope(|scope| {
+            // It has to wait for one of those to end.
+            let next = scope.spawn(|| drop(turns.take()));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!next.is_finished());
+            read_back.pop();
+        });
+        read_back.clear();
+        assert_eq!(taken(), (0, 0));
+
+        let writing: Vec<_> = (0..WRITTEN_AT_ONCE).map(|_| turns.take()).collect();
+        thread::scope(|scope| {
+            let next = scope.spawn(|| drop(turns.take()));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!next.is_finished());
+            writing[0].written();
+        });
+        drop(writing);
+        assert_eq!(taken(), (0, 0));
     }
 }

@@ -151,7 +151,7 @@ Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y u
 
 - **La baja es del disco.** Robocopy cae casi en el mismo punto que Fiu sin comprobar: es lo esperable cuando se llena la caché rápida. Comprobando cae antes, y no se sabe por qué: fue la primera copia, y además relee mientras tanto.
 - **La diferencia de tiempo es la relectura.** Los dos archivos grandes van a la par: se escriben juntos, y después se releen juntos sin que nadie escriba. La relectura va a 1,5 GB/s, que es lo máximo que ese disco dio leyendo, con cualquier tamaño de bloque y cantidad de lecturas a la vez.
-- **Se puede ganar tiempo.** Ese SSD leyó a 1,4 GB/s mientras escribía a 1,2 GB/s. Si se escribe un archivo mientras se relee otro, comprobar costaría mucho menos. Solo para discos sin partes móviles.
+- **Se puede ganar tiempo.** Ese SSD leyó a 1,4 GB/s mientras escribía a 1,2 GB/s. Desde la 0.0.13, un archivo grande que ya está escrito deja su turno: mientras se relee, se escribe otro. Son dos escribiéndose a la vez como máximo, y cuatro contando los que se releen. Solo entre discos sin partes móviles. En la máquina virtual no se nota diferencia (una vuelta de cada una, de 26 a 29 segundos): falta medirlo en ese SSD.
 
 ### 5. La ventana
 
@@ -162,6 +162,8 @@ Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y u
 - Las miniaturas las hace otro proceso de Fiu ✔. Abrir una foto o un video ejecuta código de otros programas, que puede fallar o no volver, y eso no debe llevarse la copia. Ese proceso se cierra antes de tocar los archivos. Lo que está solo en la nube muestra su ícono, para no descargarlo. Al mover dentro de un mismo disco, el que llega también muestra solo su ícono.
 - Al reemplazar, el archivo anterior se va solo cuando el nuevo ya está comprobado.
 - La [maqueta aprobada](https://claude.ai/artifact/Tu8Ro9YimiLEofgKgXPxPG): una ventana pequeña y discreta, con la velocidad real dibujada en el fondo, sin quitarle tiempo a la copia.
+- Lo comprobado va en verde ✔ desde la 0.0.13. Cuando ya está todo copiado y solo falta releer, el verde avanza sobre el color elegido, y al terminar bien queda todo verde. Si algo no se comprobó, no se usa.
+- El final no se arrastra ✔ desde la 0.0.13. Al terminar, la ventana se redibujaba 5 veces por segundo y el brillo seguía andando a un cuarto de su velocidad; ahora se detiene con suavidad. Se cierra a los 2 segundos, o a 1,4 si la abrió el Explorador (antes 4 y 2,5).
 - Ventana Win32 directa, en español e inglés, clara y oscura, como Zas y Pidi.
 - La interfaz no toca archivos: le pide todo al mismo motor de las fases anteriores.
 
