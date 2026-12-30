@@ -505,6 +505,9 @@ fn going(app: &App, b: &mut Builder) {
             (words::safe_so_far().into(), words::paused().into(), String::new())
         } else if sight.phase == Phase::Starting {
             (words::getting_ready().into(), String::new(), String::new())
+        } else if numbers.silent {
+            let what = words::giving_it_time().into();
+            (name.into_owned(), words::not_answering().into(), what)
         } else if all_are(Doing::Downloading) {
             let left = words::left_to_download(numbers.away_bytes);
             (name.into_owned(), words::active_downloading().into(), left)

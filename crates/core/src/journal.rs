@@ -90,6 +90,8 @@ enum Record {
     Kept(Key, OsString),
     /// The temporary with this number is for this file, and it is worth keeping.
     Halfway(PathBuf, u64),
+    /// The disk could not read this one. Next time it goes last.
+    Troubled(Key),
     /// How far it was when it stopped.
     Reached(Reached),
     /// Everything had arrived, and it began to take the originals away.
@@ -121,6 +123,7 @@ pub struct Journal {
     folders: HashSet<Key>,
     files: HashMap<Key, Done>,
     resolved: HashMap<Key, Resolved>,
+    troubled: HashSet<Key>,
     /// The temporaries that earlier runs left, and that nobody has asked for yet.
     halfway: Mutex<HashMap<Key, (PathBuf, u64)>>,
     /// The last time that it stopped.
@@ -166,6 +169,7 @@ impl Journal {
             folders: HashSet::new(),
             files: HashMap::new(),
             resolved: HashMap::new(),
+            troubled: HashSet::new(),
             halfway: Mutex::default(),
             reached: None,
             doubt_from: doubt_from.unwrap_or(u64::MAX),
@@ -203,7 +207,7 @@ impl Journal {
         let (mut order, mut end) = read_order(&mut reader)?;
         let (mut folders, mut files) = (HashSet::new(), HashMap::new());
         let (mut resolved, mut halfway) = (HashMap::new(), HashMap::new());
-        let (mut reached, mut leaving) = (None, false);
+        let (mut reached, mut leaving, mut troubled) = (None, false, HashSet::new());
         let (mut last, mut settled) = (0, true);
         while let Some((record, bytes)) = read(&mut reader)? {
             match record {
@@ -224,6 +228,7 @@ impl Journal {
                     files.remove(&key(&relative));
                     halfway.insert(key(&relative), (relative, number));
                 }
+                Record::Troubled(key) => drop(troubled.insert(key)),
                 Record::Reached(how_far) => reached = Some(how_far),
                 Record::Leaving => leaving = true,
             }
@@ -237,6 +242,7 @@ impl Journal {
             folders,
             files,
             resolved,
+            troubled,
             halfway: Mutex::new(halfway),
             reached,
             resumed: true,
@@ -361,6 +367,15 @@ impl Journal {
 
     pub(crate) fn resolved(&self, relative: &Path) -> Option<Resolved> {
         self.resolved.get(&key(relative)).cloned()
+    }
+
+    /// Whether an earlier run found that the disk could not read it.
+    pub(crate) fn is_troubled(&self, relative: &Path) -> bool {
+        self.troubled.contains(&key(relative))
+    }
+
+    pub(crate) fn troubled(&self, relative: &Path) {
+        self.append(&Record::Troubled(key(relative)));
     }
 
     pub(crate) fn skipped(&self, relative: &Path) {
@@ -567,6 +582,10 @@ fn frame(record: &Record) -> Vec<u8> {
             bytes.push(b'N');
             bytes.extend(key);
         }
+        Record::Troubled(key) => {
+            bytes.push(b'T');
+            bytes.extend(key);
+        }
         Record::Kept(key, name) => {
             bytes.push(b'K');
             bytes.extend(key);
@@ -635,6 +654,7 @@ impl Pieces<'_> {
                 }))
             }
             [b'D'] => Record::Folder(self.take()?),
+            [b'T'] => Record::Troubled(self.take()?),
             [b'F'] => {
                 let key = self.take()?;
                 let done = Done {

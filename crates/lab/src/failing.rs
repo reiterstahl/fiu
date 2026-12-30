@@ -142,6 +142,11 @@ impl FailingDisk {
         found.len() * content.len()
     }
 
+    /// From now on, whatever is asked fails.
+    pub fn fail_everywhere(&self, fault: Fault) {
+        self.image.faults.lock().unwrap().insert(0, (u64::MAX, fault));
+    }
+
     /// Every sector works again, and whoever was waiting gets an answer.
     pub fn heal(&self) {
         self.image.faults.lock().unwrap().clear();
@@ -160,8 +165,11 @@ impl Drop for FailingDisk {
         self.heal();
         let port = self.port;
         let gone = powershell(&format!(
-            "Disconnect-IscsiTarget -NodeAddress '{NAME}-{port}' -Confirm:$false; \
-             Get-IscsiTargetPortal | ? TargetPortalPortNumber -eq {port} | Remove-IscsiTargetPortal -Confirm:$false -ErrorAction SilentlyContinue"
+            "for($i=0; $i -lt 20; $i++){{ \
+               try {{ Disconnect-IscsiTarget -NodeAddress '{NAME}-{port}' -Confirm:$false; break }} \
+               catch {{ if($i -eq 19){{ throw }}; Start-Sleep -Milliseconds 250 }} }}; \
+             Get-IscsiTargetPortal | ? TargetPortalPortNumber -eq {port} | Remove-IscsiTargetPortal -Confirm:$false -ErrorAction SilentlyContinue; \
+             exit 0"
         ));
         if let Err(error) = gone {
             eprintln!("the failing disk is still there: {error}");

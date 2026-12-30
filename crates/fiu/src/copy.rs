@@ -191,6 +191,9 @@ fn finish(store: &Store, operation: Operation) -> u8 {
                 if let Some(error) = trouble {
                     eprintln!("Not everything could be written down for later: {error}");
                 }
+                if summary.silent.is_some() {
+                    eprintln!("The drive stopped answering, and the copy stopped with it.");
+                }
                 match summary.lost {
                     Some(side) => side,
                     None => {
@@ -318,6 +321,9 @@ fn line(now: &Snapshot) -> String {
         format!("of {files} files found so far, {bytes}")
     };
     let done = now.published_files + now.confirmed_files;
+    if now.silent {
+        return format!("{done} {total}. The drive is not answering");
+    }
     if now.leaving {
         return format!("Everything arrived. Originals deleted: {}", now.removed_files);
     }

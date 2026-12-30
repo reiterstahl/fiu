@@ -12,7 +12,9 @@
 
 use super::file::{Seen, failed, is_taken, patiently, rejected};
 use super::tree::{Record, is_link, is_system, nearest, numbered, overlaps};
-use super::{Clash, Decision, Doing, Outcome, Rejection, Request, Stage, Stay, Summary, Trouble};
+use super::{
+    Clash, Decision, Doing, Outcome, Rejection, Request, Side, Stage, Stay, Summary, Trouble,
+};
 use crate::checkpoint::Step;
 use crate::journal::{Journal, Resolved};
 use crate::volume::{self, real_path};
@@ -154,7 +156,7 @@ impl Shift<'_> {
         }
         // It goes around again only if somebody changes things in the meantime.
         loop {
-            let seen = match Seen::at(to) {
+            let seen = match Seen::at(request, Side::Destination, to) {
                 Ok(None) => match win32::rename_new(&file, to) {
                     Ok(()) => {
                         self.arrived(from, to, size);
@@ -214,7 +216,7 @@ impl Shift<'_> {
                 }
                 Some(Decision::Replace) => {
                     // Somebody agreed to replace what they saw, not what may be there now.
-                    let result = if seen.is_as_it_was(to) {
+                    let result = if seen.is_as_it_was(request, to) {
                         win32::rename_over(&file, to)
                     } else {
                         Err(ErrorKind::AlreadyExists.into())

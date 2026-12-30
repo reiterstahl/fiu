@@ -423,10 +423,12 @@ impl Shared {
                     };
                 }
                 Ran::Halfway(summary, trouble) => {
-                    let lost = summary.lost;
+                    let (lost, silent) = (summary.lost, summary.silent);
                     end.last = progress.look();
                     end.summary = Some(summary);
-                    end.trouble = trouble.map(|error| words::trouble::system(&error));
+                    end.trouble = trouble
+                        .map(|error| words::trouble::system(&error))
+                        .or_else(|| silent.map(|_| words::stopped_answering().into()));
                     match lost {
                         Some(side) if !self.control.is_cancelled() => side,
                         _ => break,

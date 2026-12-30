@@ -91,6 +91,9 @@ phrases! {
     paused: "En pausa", "Paused";
     safe_so_far: "Lo que ya llegó está a salvo", "What already arrived is safe";
     waiting: "Esperando el disco", "Waiting for the drive";
+    not_answering: "El disco no responde", "The drive is not answering";
+    giving_it_time: "Le doy un momento", "Giving it a moment";
+    stopped_answering: "el disco dejó de responder: lo que falta queda para después", "the drive stopped answering: the rest is left for later";
     plug_it: "Conectá el disco y sigue solo, aunque cambie de letra", "Plug the drive in and it goes on by itself, even with another letter";
     done: "Listo, y está entero", "Done, and it is all there";
     done_unchecked: "Listo", "Done";
@@ -442,6 +445,18 @@ pub mod trouble {
         const LOCK_VIOLATION: i32 = 33;
         const HANDLE_DISK_FULL: i32 = 39;
         const DISK_FULL: i32 = 112;
+        if fiu_core::copy::is_silent(error) {
+            return Some(say(
+                "el disco no respondió: Fiu lo dejó de lado y siguió",
+                "the drive did not answer: Fiu left it aside and went on",
+            ));
+        }
+        if fiu_core::copy::is_damaged(error) {
+            return Some(say(
+                "el disco falló ahí: puede tener sectores dañados",
+                "the drive failed there: it may have damaged sectors",
+            ));
+        }
         Some(match error.raw_os_error()? {
             SHARING_VIOLATION | LOCK_VIOLATION => {
                 say("otro programa lo está usando", "another program is using it")

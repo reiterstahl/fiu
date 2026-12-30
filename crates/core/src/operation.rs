@@ -226,7 +226,8 @@ impl Operation {
             return Ran::Finished(summary);
         }
         // If the drive went away, the last files are in doubt, and so they must stay.
-        let settled = self.0.settle(self.reached(progress), summary.lost.is_none());
+        let settled =
+            self.0.settle(self.reached(progress), summary.lost.or(summary.silent).is_none());
         Ran::Halfway(summary, settled.err())
     }
 

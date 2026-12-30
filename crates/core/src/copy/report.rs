@@ -155,6 +155,8 @@ pub struct Summary {
     /// The drive on that side went away, and the copy stopped. What failed because of that is not
     /// counted as an error.
     pub lost: Option<Side>,
+    /// The drive on that side is there, but it does not answer to anything, and the copy stopped.
+    pub silent: Option<Side>,
     pub published: u64,
     /// Files that an earlier run of this same copy had left done.
     pub confirmed: u64,
@@ -203,7 +205,7 @@ impl Summary {
 
     /// It stopped before the end.
     pub fn is_halfway(&self) -> bool {
-        self.cancelled || self.lost.is_some()
+        self.cancelled || self.lost.is_some() || self.silent.is_some()
     }
 }
 
