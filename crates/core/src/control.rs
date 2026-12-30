@@ -67,7 +67,8 @@ impl Control {
         self.set(&self.paused, false);
     }
 
-    pub(crate) fn patience(&self) -> Duration {
+    /// What [`Control::with_patience`] was given, or half a minute.
+    pub fn patience(&self) -> Duration {
         self.patience
     }
 

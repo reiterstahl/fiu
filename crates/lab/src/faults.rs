@@ -21,13 +21,24 @@ impl Checkpoint for FailAt {
     }
 }
 
+/// Aborting would do too, but Windows takes two seconds to write a report about it.
+fn die() -> ! {
+    #[cfg(windows)]
+    // SAFETY: that handle always means this process, and there is nothing after this.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 99)
+    };
+    std::process::abort()
+}
+
 /// Ends the process at one step, with no cleanup of any kind, like a power cut would.
 pub struct CrashAt(pub Step);
 
 impl Checkpoint for CrashAt {
     fn reached(&self, step: Step, _: &Path) -> io::Result<()> {
         if step == self.0 {
-            std::process::abort();
+            die();
         }
         Ok(())
     }
@@ -39,7 +50,7 @@ pub struct CrashAfter(pub AtomicUsize);
 impl Checkpoint for CrashAfter {
     fn reached(&self, _: Step, _: &Path) -> io::Result<()> {
         if self.0.fetch_sub(1, Ordering::Relaxed) == 0 {
-            std::process::abort();
+            die();
         }
         Ok(())
     }

@@ -168,7 +168,7 @@ impl Drop for FailingDisk {
             "for($i=0; $i -lt 20; $i++){{ \
                try {{ Disconnect-IscsiTarget -NodeAddress '{NAME}-{port}' -Confirm:$false; break }} \
                catch {{ if($i -eq 19){{ throw }}; Start-Sleep -Milliseconds 250 }} }}; \
-             Get-IscsiTargetPortal | ? TargetPortalPortNumber -eq {port} | Remove-IscsiTargetPortal -Confirm:$false -ErrorAction SilentlyContinue; \
+             iscsicli RemoveTargetPortal 127.0.0.1 {port} * | Out-Null; \
              exit 0"
         ));
         if let Err(error) = gone {
