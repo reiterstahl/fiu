@@ -112,6 +112,14 @@ impl Job {
         }
     }
 
+    /// Where they go.
+    pub fn destination(&self) -> Root {
+        match self {
+            Self::New(wish) => Root::Path(wish.destination.clone()),
+            Self::Resume(again) => Root::Place(Box::new(again.old.order.destination.clone())),
+        }
+    }
+
     /// Where the files are, and which ones if they are not all.
     pub fn files(&self) -> (Root, Option<Vec<OsString>>) {
         match self {

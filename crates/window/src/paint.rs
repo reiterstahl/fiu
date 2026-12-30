@@ -1,10 +1,12 @@
 //! Draws everything except the words, which Windows writes on top.
 
-use crate::app::Button;
+use crate::app::Spot;
 use crate::canvas::{Canvas, Color, Rect, Shape};
 use crate::looks::{ACCENTS, ink_over, readable};
 use crate::pace::Pace;
-use crate::view::{FADED, FIELD, Icon, Kind, LINE, Paint, Sign, Tone, View, WIDTH};
+use crate::view::{
+    Band, Bar, FADED, FIELD, Icon, Kind, LINE, Paint, Sign, State, Tone, View, WIDTH,
+};
 use std::time::Duration;
 
 pub struct Theme {
@@ -127,7 +129,7 @@ impl Motion {
         }
     }
 
-    pub fn advance(&mut self, view: &View, speed: f64, time: Duration) {
+    pub fn advance(&mut self, bar: &Bar, speed: f64, time: Duration) {
         let time = time.as_secs_f32().min(0.05);
         let ease = |now: f32, goal: f32, rate: f32| {
             if self.calm || (goal - now).abs() < 0.0004 {
@@ -138,12 +140,12 @@ impl Motion {
         };
         // Another copy begins from zero, and does not go backwards to get there.
         let fresh = |now: f32, goal: f32| if goal + 0.2 < now { goal } else { now };
-        let (copied, finished) = (view.bar.copied, view.bar.finished);
+        let (copied, finished) = (bar.copied, bar.finished);
         self.copied = ease(fresh(self.copied, copied), copied, 10.0);
         self.finished = ease(fresh(self.finished, finished), finished, 10.0).min(self.copied);
-        self.life = ease(self.life, f32::from(view.bar.alive), 7.0);
-        self.checked = ease(self.checked, f32::from(view.bar.checked), 7.0);
-        self.glow = ease(self.glow, f32::from(view.bar.is_going()), 7.0);
+        self.life = ease(self.life, f32::from(bar.alive), 7.0);
+        self.checked = ease(self.checked, f32::from(bar.checked), 7.0);
+        self.glow = ease(self.glow, f32::from(bar.is_going()), 7.0);
         // A drive that stops for a moment, as they do at the end, does not make it stumble.
         let fast = ((speed.max(1.0).log10() as f32 - 7.0) / 2.4).clamp(0.0, 1.0);
         self.speed = ease(self.speed, fast, 1.5);
@@ -153,21 +155,21 @@ impl Motion {
     }
 
     /// Whether it is still on its way somewhere.
-    pub fn is_moving(&self, view: &View) -> bool {
-        self.copied != view.bar.copied
-            || self.finished != view.bar.finished
-            || self.life != f32::from(view.bar.alive)
-            || self.checked != f32::from(view.bar.checked)
-            || self.glow != f32::from(view.bar.is_going())
+    pub fn is_moving(&self, bar: &Bar) -> bool {
+        self.copied != bar.copied
+            || self.finished != bar.finished
+            || self.life != f32::from(bar.alive)
+            || self.checked != f32::from(bar.checked)
+            || self.glow != f32::from(bar.is_going())
     }
 }
 
 /// Which button is under the mouse, being pressed, or chosen with the keyboard.
 #[derive(Clone, Copy, Default)]
 pub struct Touch {
-    pub over: Option<Button>,
-    pub pressed: Option<Button>,
-    pub focus: Option<Button>,
+    pub over: Option<Spot>,
+    pub pressed: Option<Spot>,
+    pub focus: Option<Spot>,
 }
 
 pub struct Scene<'a> {
@@ -175,9 +177,8 @@ pub struct Scene<'a> {
     pub theme: &'a Theme,
     /// The one that the person chose, ready to be seen over the background.
     pub accent: Color,
-    pub motion: &'a Motion,
-    /// The speed so far, and how many bytes the whole width stands for.
-    pub curve: Option<(&'a Pace, u64)>,
+    /// For each of the places of the view: how it moves, and the speed so far.
+    pub motions: Vec<(&'a Motion, Option<&'a Pace>)>,
     pub touch: Touch,
     pub scale: f32,
     /// How round Windows cuts the corners of the window, if there is a line around it.
@@ -185,9 +186,11 @@ pub struct Scene<'a> {
 }
 
 pub fn paint(canvas: &mut Canvas, scene: &Scene) {
-    let &Scene { view, theme, accent, motion, scale, .. } = scene;
+    let &Scene { view, theme, accent, scale, .. } = scene;
     canvas.clear(theme.background);
-    curve(canvas, scene);
+    for (band, (motion, pace)) in view.bands.iter().zip(&scene.motions) {
+        curve(canvas, scene, band, motion, *pace);
+    }
     for fill in &view.fills {
         let at = fill.at.scaled(scale);
         let (color, alpha) = match fill.paint {
@@ -208,10 +211,13 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
             canvas.rect(Rect::new(at.x, at.y, at.w, scale.round()), theme.rail, 1.0);
         }
     }
-    if view.bar.copied > 0.0 || motion.copied > 0.0 || view.bar.state != crate::view::State::Nothing
-    {
-        let line = |part: f32| Rect::new(0.0, LINE - 3.0, WIDTH * part, 3.0).scaled(scale);
-        let [copied, finished] = colors(scene);
+    for (band, (motion, _)) in view.bands.iter().zip(&scene.motions) {
+        if band.bar.copied == 0.0 && motion.copied == 0.0 && band.bar.state == State::Nothing {
+            continue;
+        }
+        let y = band.top + LINE - 3.0;
+        let line = |part: f32| Rect::new(0.0, y, WIDTH * part, 3.0).scaled(scale);
+        let [copied, finished] = colors(scene, motion);
         canvas.rect(line(1.0), theme.rail, 1.0);
         canvas.rect(line(motion.copied), copied, 0.4);
         canvas.rect(line(motion.finished), finished, 1.0);
@@ -241,7 +247,7 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
 
 fn sign(canvas: &mut Canvas, scene: &Scene, sign: &Sign) {
     let &Scene { theme, accent, scale, touch, .. } = scene;
-    let is_lit = sign.button.is_some() && sign.button == touch.over;
+    let is_lit = sign.spot.is_some() && sign.spot == touch.over;
     let color = if is_lit { readable(accent, theme.hover) } else { theme.tone(sign.tone, accent) };
     // They are drawn in a square of 14.
     for (shape, alpha) in drawing(sign.icon, scale * sign.size / 14.0) {
@@ -253,7 +259,7 @@ fn sign(canvas: &mut Canvas, scene: &Scene, sign: &Sign) {
 fn buttons(canvas: &mut Canvas, scene: &Scene) {
     let &Scene { view, theme, scale, touch, .. } = scene;
     for control in &view.controls {
-        let is = |which: Option<Button>| which == Some(control.button);
+        let is = |which: Option<Spot>| which == Some(control.spot);
         let at = control.at.scaled(scale);
         let lit = match (is(touch.pressed), is(touch.over)) {
             (true, true) => Some(theme.pressed),
@@ -315,25 +321,27 @@ fn frame(canvas: &mut Canvas, r: Rect, color: Color, width: f32) {
 }
 
 /// Of what is copied, and of what is finished.
-fn colors(scene: &Scene) -> [Color; 2] {
-    let motion = scene.motion;
+fn colors(scene: &Scene, motion: &Motion) -> [Color; 2] {
     let finished = scene.accent.towards(scene.theme.good, motion.checked);
     [scene.accent, finished].map(|color| GRAY.towards(color, motion.life))
 }
 
 /// The speed at every moment of the copy, as a silhouette behind the words.
-fn curve(canvas: &mut Canvas, scene: &Scene) {
-    let &Scene { theme, motion, scale, .. } = scene;
-    let Some((pace, total)) = scene.curve.filter(|(pace, _)| pace.has_curve()) else { return };
+fn curve(canvas: &mut Canvas, scene: &Scene, band: &Band, motion: &Motion, pace: Option<&Pace>) {
+    let &Scene { theme, scale, .. } = scene;
+    let Some(pace) = pace.filter(|pace| pace.has_curve()) else { return };
     let width = canvas.width as f32;
     let (copied, finished) = (motion.copied * width, motion.finished * width);
     if copied < 1.0 {
         return;
     }
-    let [on_its_way, done] = colors(scene);
-    let bottom = LINE * scale;
-    let heights: Vec<f32> =
-        pace.curve(total, canvas.width).iter().map(|part| bottom - 40.0 * scale * part).collect();
+    let [on_its_way, done] = colors(scene, motion);
+    let bottom = (band.top + LINE) * scale;
+    let heights: Vec<f32> = pace
+        .curve(band.weight, canvas.width)
+        .iter()
+        .map(|part| bottom - 40.0 * scale * part)
+        .collect();
     let center = motion.shine * (copied + 160.0 * scale) - 80.0 * scale;
     let (from, peak, until) = (center - 90.0 * scale, center + 6.0 * scale, center + 30.0 * scale);
     let shines = !motion.calm && motion.glow > 0.0;
@@ -409,35 +417,20 @@ fn drawing(icon: Icon, scale: f32) -> Vec<(Shape, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view::{Bar, State};
-
-    fn showing(bar: Bar) -> View {
-        View {
-            height: 100.0,
-            title: String::new(),
-            fills: Vec::new(),
-            texts: Vec::new(),
-            signs: Vec::new(),
-            portraits: Vec::new(),
-            controls: Vec::new(),
-            bar,
-            track: None,
-        }
-    }
 
     #[test]
     fn the_light_does_not_stumble_and_everything_rests_at_the_end() {
         let bar =
             Bar { copied: 1.0, finished: 0.5, alive: true, checked: true, state: State::Going };
-        let (mut view, mut motion) = (showing(bar), Motion::new(false));
+        let mut motion = Motion::new(false);
         let frame = Duration::from_millis(16);
         for _ in 0..200 {
-            motion.advance(&view, 1.5e9, frame);
+            motion.advance(&bar, 1.5e9, frame);
         }
         // The drive stops for a moment.
         let step = |motion: &mut Motion, speed| {
             let before = motion.shine;
-            motion.advance(&view, speed, frame);
+            motion.advance(&bar, speed, frame);
             (motion.shine - before).rem_euclid(1.5)
         };
         let usual = step(&mut motion, 1.5e9);
@@ -448,15 +441,15 @@ mod tests {
             last = now;
         }
         // It is over: it gets to the end without hurry, and then nothing else moves.
-        view.bar = Bar { finished: 1.0, state: State::Nothing, ..bar };
+        let bar = Bar { finished: 1.0, state: State::Nothing, ..bar };
         let mut frames = 0;
-        while motion.is_moving(&view) {
-            motion.advance(&view, 0.0, frame);
+        while motion.is_moving(&bar) {
+            motion.advance(&bar, 0.0, frame);
             frames += 1;
         }
         assert!((30..120).contains(&frames), "{frames}");
         let shine = motion.shine;
-        motion.advance(&view, 0.0, frame);
+        motion.advance(&bar, 0.0, frame);
         assert_eq!((motion.shine, motion.finished, motion.checked), (shine, 1.0, 1.0));
     }
 

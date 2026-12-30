@@ -1,6 +1,6 @@
 //! The window itself: it hears from Windows, tells the app, and puts the drawing on the screen.
 
-use crate::app::{App, Button, Effect};
+use crate::app::{App, Button, Effect, Spot};
 use crate::canvas::Canvas;
 use crate::list::{self, Keys, ROWS};
 use crate::looks::{ACCENTS, Shade, readable};
@@ -85,7 +85,10 @@ struct Window {
     handle: HWND,
     app: App,
     view: View,
-    motion: Motion,
+    /// How each copy moves on the screen.
+    motions: Vec<(u64, Motion)>,
+    /// The person asked Windows for less movement.
+    calm: bool,
     touch: Touch,
     /// Whether the mouse was already asked to say when it leaves.
     followed: bool,
@@ -279,9 +282,16 @@ impl Window {
         let (fonts, scale) = (&self.fonts, self.scale);
         self.app.over = self.touch.over.or(self.touch.focus);
         self.view = view(&self.app, &|text, font| fonts.measure(text, font, scale));
-        let is_there = |button: &Button| self.view.controls.iter().any(|c| c.button == *button);
+        let is_there = |spot: &Spot| self.view.controls.iter().any(|c| c.spot == *spot);
         self.touch.focus = self.touch.focus.filter(is_there);
         self.touch.pressed = self.touch.pressed.filter(is_there);
+        // The same places as the view, in the same order.
+        let mut motions = mem::take(&mut self.motions);
+        for band in &self.view.bands {
+            let known = motions.iter().position(|(copy, _)| *copy == band.copy);
+            let motion = known.map_or_else(|| Motion::new(self.calm), |at| motions.remove(at).1);
+            self.motions.push((band.copy, motion));
+        }
     }
 
     /// The whole drawing, on the image in memory.
@@ -294,19 +304,17 @@ impl Window {
         }
         let theme = self.theme();
         let accent = readable(ACCENTS[self.app.looks.accent], theme.background);
-        let total = match (&self.app.sight, &self.app.done) {
-            (Some(sight), _) => Some(sight.now.found_bytes),
-            (None, Some(done)) => Some(done.last.found_bytes),
-            _ => None,
-        };
         let surface = self.surface.as_mut()?;
         let mut canvas = surface.canvas();
         let scene = Scene {
             view: &self.view,
             theme,
             accent,
-            motion: &self.motion,
-            curve: total.map(|total| (&self.app.pace, total)),
+            motions: self
+                .motions
+                .iter()
+                .map(|(copy, motion)| (motion, self.app.lane(*copy).map(|lane| &lane.pace)))
+                .collect(),
             touch: self.touch,
             scale: self.scale,
             edge: (!self.app.looks.bare).then_some(if self.is_round {
@@ -349,9 +357,9 @@ impl Window {
         Some(surface)
     }
 
-    fn button_at(&self, x: i32, y: i32) -> Option<Button> {
+    fn button_at(&self, x: i32, y: i32) -> Option<Spot> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        self.view.controls.iter().find(|c| c.at.contains(x, y)).map(|c| c.button)
+        self.view.controls.iter().find(|c| c.at.contains(x, y)).map(|c| c.spot)
     }
 
     fn tick(&mut self) -> Vec<Effect> {
@@ -359,8 +367,12 @@ impl Window {
         let effects = self.app.tick(now);
         self.look_again();
         let passed = now.duration_since(mem::replace(&mut self.last_tick, now));
-        let (Speed::Copying(speed) | Speed::Checking(speed)) = self.app.pace.speed();
-        self.motion.advance(&self.view, speed, passed);
+        for (band, (_, motion)) in self.view.bands.iter().zip(&mut self.motions) {
+            let pace = self.app.lane(band.copy).map(|lane| lane.pace.speed());
+            let (Speed::Copying(speed) | Speed::Checking(speed)) =
+                pace.unwrap_or(Speed::Copying(0.0));
+            motion.advance(&band.bar, speed, passed);
+        }
         effects
     }
 
@@ -390,12 +402,14 @@ impl Window {
     fn wanted_pace(&self) -> Option<u32> {
         // SAFETY: the window is ours.
         let minimized = unsafe { IsIconic(self.handle) }.as_bool();
-        let moving = self.motion.is_moving(&self.view) || self.app.is_moving() && !self.motion.calm;
+        let mut bands = self.view.bands.iter().zip(&self.motions);
+        let moving = bands.any(|(band, (_, motion))| motion.is_moving(&band.bar))
+            || self.app.is_moving() && !self.calm;
         if self.is_hidden() {
             return Some(QUICK);
         }
         let may_leave = self.app.leaves && (self.visit.is_some() || self.app.is_settled());
-        let is_reading = self.app.list.as_ref().is_some_and(|list| list.is_reading());
+        let is_reading = self.app.is_reading();
         match (self.app.is_busy() || may_leave, moving && !minimized) {
             _ if is_reading && !minimized => Some(QUICK),
             (_, true) => Some(LIVELY),
@@ -409,14 +423,14 @@ impl Window {
 
     fn next_focus(&mut self, back: bool) {
         // The arrows go through the rows of the list, and not this.
-        let is_stop = |button: &Button| {
+        let is_stop = |(_, button): &Spot| {
             !matches!(
                 button,
                 Button::Row(_) | Button::Fold(_) | Button::TakeOut(_) | Button::Scroll
             )
         };
-        let buttons: Vec<Button> =
-            self.view.controls.iter().map(|c| c.button).filter(is_stop).collect();
+        let buttons: Vec<Spot> =
+            self.view.controls.iter().map(|c| c.spot).filter(is_stop).collect();
         let now = buttons.iter().position(|b| Some(*b) == self.touch.focus);
         let next = match (now, back) {
             (None, false) => 0,
@@ -434,20 +448,30 @@ impl Window {
         if self.key_for_list(key, keys) {
             return Vec::new();
         }
-        let has = |button| self.view.controls.iter().any(|c| c.button == button);
+        let find = |button| self.view.controls.iter().map(|c| c.spot).find(|it| it.1 == button);
         let button = match key {
             VK_TAB => {
                 self.next_focus(held(VK_SHIFT));
                 None
             }
             VK_RETURN | VK_SPACE if self.touch.focus.is_some() => self.touch.focus,
-            VK_SPACE => [Button::Pause, Button::GoOn].into_iter().find(|&b| has(b)),
-            VK_ESCAPE if has(Button::KeepCopying) => Some(Button::KeepCopying),
-            VK_ESCAPE if has(Button::KeepPending) => Some(Button::KeepPending),
-            VK_ESCAPE if has(Button::LooksReady) => Some(Button::LooksReady),
+            VK_SPACE => {
+                // All of them stop, and if all of them are stopped, they go on.
+                let all = |button| {
+                    let spots = self.view.controls.iter().map(|c| c.spot);
+                    spots.filter(|spot| spot.1 == button).collect::<Vec<_>>()
+                };
+                let pauses = all(Button::Pause);
+                let spots = if pauses.is_empty() { all(Button::GoOn) } else { pauses };
+                for spot in spots {
+                    self.app.press(spot, Instant::now());
+                }
+                None
+            }
             VK_ESCAPE => {
                 self.touch.focus = None;
-                None
+                let answers = [Button::KeepCopying, Button::KeepPending, Button::LooksReady];
+                answers.into_iter().find_map(find)
             }
             _ => None,
         };
@@ -531,9 +555,10 @@ impl Window {
     }
 
     /// The mouse on the scroll bar, at that height of the window.
-    fn drag(&mut self, y: i32, begins: bool) {
+    fn drag(&mut self, copy: u64, y: i32, begins: bool) {
         let y = y as f32 / self.scale;
-        if let (Some(track), Some(list)) = (self.view.track, self.app.shown_list()) {
+        let track = self.view.tracks.iter().find(|(whose, _)| *whose == copy).map(|it| it.1);
+        if let (Some(track), Some(list)) = (track, self.app.shown_list_of(copy)) {
             list.drag((y - track.y) / track.h, begins);
         }
     }
@@ -815,8 +840,8 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             let follow = with(|window| {
-                if window.touch.pressed == Some(Button::Scroll) {
-                    window.drag(y, false);
+                if let Some((copy, Button::Scroll)) = window.touch.pressed {
+                    window.drag(copy, y, false);
                     window.look_again();
                 }
                 let over = window.button_at(x, y);
@@ -853,11 +878,10 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             with(|window| {
                 window.touch.pressed = window.button_at(x, y);
                 window.touch.focus = None;
-                match (window.touch.pressed, window.app.shown_list()) {
-                    (Some(Button::Scroll), _) => window.drag(y, true),
-                    (Some(Button::Search), _) | (_, None) => {}
-                    // What is typed no longer goes there.
-                    (_, Some(list)) => list.is_typing = false,
+                match window.touch.pressed {
+                    Some((copy, Button::Scroll)) => window.drag(copy, y, true),
+                    // What is typed no longer goes where it went.
+                    _ => window.app.stop_typing(),
                 }
                 window.look_again();
             });
@@ -886,7 +910,9 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         }
         // Anywhere that is not a button: it shows the files, or puts them away.
         WM_NCLBUTTONDBLCLK if wparam.0 == HTCAPTION as usize => {
-            let effects = with(|window| window.app.press(Button::Detail, Instant::now()))?;
+            let effects = with(|window| {
+                window.app.press((window.app.first(), Button::Detail), Instant::now())
+            })?;
             update(handle, effects);
             nothing
         }
@@ -922,7 +948,7 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
                 // Three rows for each step of the wheel, and less for those that are finer.
                 let rows = window.wheel / 40;
                 window.wheel %= 40;
-                if let Some(list) = window.app.shown_list() {
+                if let Some(list) = window.app.list_below() {
                     list.scroll(-(rows as isize));
                 }
             });
@@ -989,13 +1015,15 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         WM_SETTINGCHANGE => {
             with(|window| {
                 window.dark = system::is_dark();
-                window.motion.calm = is_calm();
+                window.calm = is_calm();
+                let calm = window.calm;
+                window.motions.iter_mut().for_each(|(_, motion)| motion.calm = calm);
             });
             dress(handle);
             repaint(handle)
         }
         WM_CLOSE => {
-            let effects = with(|window| window.app.press(Button::Close, Instant::now()))?;
+            let effects = with(|window| window.app.press((0, Button::Close), Instant::now()))?;
             update(handle, effects);
             nothing
         }
@@ -1247,7 +1275,8 @@ pub fn run() -> windows::core::Result<()> {
                 handle,
                 app,
                 view: first,
-                motion: Motion::new(is_calm()),
+                motions: Vec::new(),
+                calm: is_calm(),
                 touch: Touch::default(),
                 followed: false,
                 mouse: (Instant::now(), (0, 0)),
