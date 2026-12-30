@@ -19,6 +19,10 @@ use std::{env, thread};
 
 const WHY: &str = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored";
 
+/// How many times a drive goes away in one run. The desktop of Windows keeps something of each drive
+/// that comes: after a thousand or so it takes 3 GB, and then it closes.
+const UNPLUGGED: usize = 400;
+
 /// SplitMix64: what matters is that a seed always gives the same round.
 struct Dice(u64);
 
@@ -77,6 +81,13 @@ fn plant(from: &Path, dice: &mut Dice) {
     for number in 0..5 + dice.roll(40) {
         let folder = &folders[dice.roll(folders.len() as u64) as usize];
         fs::write(folder.join(format!("file {number}.bin")), sample(dice.size())).unwrap();
+    }
+    // Sometimes enough big ones for them to wait for their turn.
+    if dice.roll(8) == 0 {
+        for number in 0..4 + dice.roll(6) {
+            let size = (16 << 20) + dice.roll(16 << 20) as usize;
+            fs::write(from.join(format!("big {number}.bin")), sample(size)).unwrap();
+        }
     }
 }
 
@@ -216,6 +227,7 @@ fn whatever_happens_nothing_is_lost() {
                 5..=7 => Cut::Kill,
                 // Without checking, what was in the memory of Windows goes away with the drive.
                 _ if verify == Verify::None => Cut::Kill,
+                _ if tally.get(&Cut::Unplug).is_some_and(|&times| times >= UNPLUGGED) => Cut::Kill,
                 _ => Cut::Unplug,
             };
             let after = Duration::from_millis(dice.roll(whole));
