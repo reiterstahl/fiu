@@ -249,7 +249,7 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 
 - Revisión del repositorio antes de hacerlo público ✔ 30/12/2026: sin claves, correos ni rutas personales en ningún commit.
 - La [web](https://fiu.centeran.com/), en español e inglés.
-- **La 1.0.0** es la 0.0.16 con otro número: no suma ni cambia nada de lo que hace.
+- **La 1.0.0** es la 0.0.16 y muestra cuánto va bajando lo que viene de la nube. Defender marcó un armado suyo como `Wacatac.H!ml`, aunque ya tenía los datos completos. Desde entonces el instalador va sin comprimir, para que un antivirus vea los programas tal cual son. Ese armado se instaló en la PC de Rolo sin alarma ✔ 30/12/2026. Cada versión se juzga de nuevo: la solución de fondo es la firma.
 - Después: versión portable, firma de código y Microsoft Store.
 
 ## Límites hasta acá
