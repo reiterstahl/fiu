@@ -151,7 +151,10 @@ Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y u
 
 - **La baja es del disco.** Robocopy cae casi en el mismo punto que Fiu sin comprobar: es lo esperable cuando se llena la caché rápida. Comprobando cae antes, y no se sabe por qué: fue la primera copia, y además relee mientras tanto.
 - **La diferencia de tiempo es la relectura.** Los dos archivos grandes van a la par: se escriben juntos, y después se releen juntos sin que nadie escriba. La relectura va a 1,5 GB/s, que es lo máximo que ese disco dio leyendo, con cualquier tamaño de bloque y cantidad de lecturas a la vez.
-- **Se puede ganar tiempo.** Ese SSD leyó a 1,4 GB/s mientras escribía a 1,2 GB/s. Desde la 0.0.13, un archivo grande que ya está escrito deja su turno: mientras se relee, se escribe otro. Son dos escribiéndose a la vez como máximo, y cuatro contando los que se releen. Solo entre discos sin partes móviles. En la máquina virtual no se nota diferencia (una vuelta de cada una, de 26 a 29 segundos): falta medirlo en ese SSD.
+- **Se puede ganar tiempo.** Ese SSD leyó a 1,4 GB/s mientras escribía a 1,2 GB/s. Desde la 0.0.13, un archivo grande que ya está escrito deja su turno: mientras se relee, se escribe otro. Son dos escribiéndose a la vez como máximo, y cuatro contando los que se releen. Solo entre discos sin partes móviles. En la máquina virtual no se nota diferencia (una vuelta de cada una, de 26 a 29 segundos).
+- **Medido con la 0.0.13, el mismo día y con los mismos 165 GB: 241 s contra 266 s.** Mientras dura la caché la ganancia es mayor: a los 90 segundos había 113 GB escritos y 80 releídos, contra 82 y 60. Cuando se llena, cerca de los 116 GB, el disco reparte entre las dos cosas y la ventaja se va. No se acerca a los 130 s de Robocopy, que no comprueba. Es una sola vuelta de cada una.
+- **Falta saber si conviene escribir de a uno o de a dos.** Se intentó con 75 GB, pero la primera empezó con la caché sin recuperar después de 3 minutos de descanso (240 s contra 92 s), así que no sirve para comparar. Para repetirlo hay que dejar descansar el disco mucho más.
+- **El equipo:** Samsung 990 EVO Plus de 4 TB, con 497 GB libres, en una caja ASUS TUF Gaming A2 de 20 Gbps. Los 1,5 GB/s de lectura son razonables para esa caja, que llega hasta 2.
 
 ### 5. La ventana
 
