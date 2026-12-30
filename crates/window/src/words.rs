@@ -92,7 +92,7 @@ phrases! {
     safe_so_far: "Lo que ya llegó está a salvo", "What already arrived is safe";
     waiting: "Esperando el disco", "Waiting for the drive";
     not_answering: "El disco no responde", "The drive is not answering";
-    giving_it_time: "Le doy un momento", "Giving it a moment";
+    until_it_is_back: "Esperando a que vuelva", "Waiting for it to come back";
     stopped_answering: "el disco dejó de responder: lo que falta queda para después", "the drive stopped answering: the rest is left for later";
     plug_it: "Conectá el disco y sigue solo, aunque cambie de letra", "Plug the drive in and it goes on by itself, even with another letter";
     done: "Listo, y está entero", "Done, and it is all there";

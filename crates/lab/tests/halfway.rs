@@ -307,14 +307,16 @@ fn if_the_original_changed_the_copy_is_of_the_new_one() {
 #[test]
 fn stopping_for_good_or_forgetting_leaves_nothing_halfway() {
     let scene = Scene::new();
-    scene.stopped_at(30 * MEGA, Control::cancel);
+    let (first, _) = scene.stopped_at(30 * MEGA, Control::cancel);
     assert!(temporaries(&scene.inner()).is_empty());
-    scene.postponed_at(30 * MEGA);
+    let second = scene.postponed_at(30 * MEGA);
     let id = scene.store().unfinished().unwrap()[0].id;
     scene.store().forget(id).unwrap();
     assert!(temporaries(&scene.inner()).is_empty());
     assert!(scene.store().unfinished().unwrap().is_empty());
-    assert!(scene.to.join("small").exists(), "what arrived stays");
+    // On a slow drive the small one may not have had the time.
+    let has_arrived = first.published + second.published_files > 0;
+    assert_eq!(scene.to.join("small").exists(), has_arrived, "what arrived stays");
 }
 
 #[test]

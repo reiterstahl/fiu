@@ -159,10 +159,10 @@ fn hear<T>(
             Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("a helper broke")),
             Err(RecvTimeoutError::Timeout) => {}
         }
-        if begun.elapsed() > NOTICE && notice.is_none() {
+        let is_busy = progress.is_busy_with_the_past();
+        if notice.is_none() && (is_busy || begun.elapsed() > NOTICE) {
             notice = Some(progress.waits_for_a_disk());
         }
-        let is_busy = progress.is_busy_with_the_past();
         if was_busy && !is_busy {
             // Now it can begin with this one.
             begun = Instant::now();
@@ -182,6 +182,8 @@ fn hear<T>(
         } else {
             // It already showed that it is not asleep.
             let limit = if progress.has_a_past() { patience / 3 } else { patience };
+            // Asking which of the two it is takes time too.
+            let limit = is_source_fine.map_or(limit, |_| limit.saturating_sub(glance(request)));
             (waited > limit + more).then_some(Left::Behind)
         };
         if why == Some(Left::Behind) && is_source_fine.is_some_and(|ask| ask()) {
@@ -225,6 +227,11 @@ pub(super) fn ask_for<T: Send + 'static>(
     hear(request, &heard, &is_over, side, Duration::from_secs(bytes / SLOWEST), None)?
 }
 
+/// How long is a moment.
+fn glance(request: &Request) -> Duration {
+    GRACE.max(request.control.patience() / 5)
+}
+
 /// Asks something without waiting for more than a moment, whatever else is going on. `None` if there
 /// was no answer.
 pub(super) fn at_a_glance<T: Send + 'static>(
@@ -234,7 +241,7 @@ pub(super) fn at_a_glance<T: Send + 'static>(
     let (say, heard) = sync_channel(1);
     let (errand, is_over) = errand(move || drop(say.send(work())));
     thread::Builder::new().spawn(errand).ok()?;
-    let answer = heard.recv_timeout(GRACE.max(request.control.patience() / 3)).ok();
+    let answer = heard.recv_timeout(glance(request)).ok();
     if answer.is_none() {
         request.progress.left_behind(is_over);
     }
