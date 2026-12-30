@@ -132,6 +132,9 @@ fn a_server_that_goes_away_in_the_middle_of_a_file() {
         fs::create_dir(&from).unwrap();
         fs::create_dir(&to).unwrap();
         fs::write(from.join("big.iso"), sample((60 << 20) + 9)).unwrap();
+        // When the server is this same computer, Windows may go on reading what was already open.
+        // This one is not.
+        fs::write(from.join("later"), "it comes after").unwrap();
         let share = Share::new(if side == Side::Source { &from } else { &to }).expect(WHY);
         let (source, destination) = match side {
             Side::Source => (share.path().to_owned(), to.clone()),
@@ -139,15 +142,18 @@ fn a_server_that_goes_away_in_the_middle_of_a_file() {
         };
         let store = Store::at(folder.join("state"));
         let operation = store.begin(&wanted(&source, &destination, 1)).unwrap();
-        let progress = Progress::default();
+        let (control, progress) = (Control::new(), Progress::default());
         let ran = thread::scope(|scope| {
             scope.spawn(|| {
                 while !progress.look().active.iter().any(|file| file.copied > 25 << 20) {
                     thread::yield_now();
                 }
+                // Or it may end before Windows gets to close it.
+                control.pause();
                 share.close().unwrap();
+                control.go_on();
             });
-            operation.run(&Control::new(), &progress, None, &Unattended)
+            operation.run(&control, &progress, None, &Unattended)
         });
         let Ran::Halfway(summary, _) = ran else { panic!("{ran:?}") };
         assert_eq!(summary.lost, Some(side), "{summary:?}");
