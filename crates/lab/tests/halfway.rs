@@ -461,7 +461,7 @@ fn dying_in_the_middle_of_a_file() {
 fn a_disk_that_goes_away_in_the_middle_of_a_file() {
     for file_system in [FileSystem::Ntfs, FileSystem::ExFat] {
         for side in [Side::Destination, Side::Source] {
-            let disk = VirtualDisk::create(file_system, 200).unwrap();
+            let mut disk = VirtualDisk::create(file_system, 200).unwrap();
             let folder = Folder::new();
             let on_disk = disk.root().unwrap().join("photos");
             let (from, to) = match side {
@@ -470,9 +470,16 @@ fn a_disk_that_goes_away_in_the_middle_of_a_file() {
             };
             let mut scene = Scene { folder, from, to, verify: Verify::Blake3 };
             scene.plant();
+            // What is still in memory would arrive without its disk.
+            disk.unplug().unwrap();
+            disk.plug().unwrap();
+            let now = disk.root().unwrap().join("photos");
+            *(if side == Side::Source { &mut scene.from } else { &mut scene.to }) = now;
             let disk = Mutex::new(disk);
-            let (summary, _) = scene.stopped_at(25 * MEGA, |_| {
+            let (summary, _) = scene.stopped_at(25 * MEGA, |control| {
+                control.pause();
                 disk.lock().unwrap().unplug().unwrap();
+                control.go_on();
             });
             assert_eq!(summary.lost, Some(side), "{summary:?}");
             assert!(summary.problems.is_empty(), "it blamed the files: {summary:?}");
