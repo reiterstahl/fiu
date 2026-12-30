@@ -1,6 +1,6 @@
 # Plan de Fiu
 
-Parte del [encargo original](prompt-semilla.md), que sigue siendo la referencia para el detalle de la fase 1. Este documento ordena el trabajo, señala dónde conviene apartarse del encargo y junta lo que falta decidir.
+Este documento ordena el trabajo, cuenta cómo se probó cada parte y junta lo que falta decidir. Sale de una primera idea del proyecto, y más abajo dice qué cambió respecto de ella.
 
 **Regla para avanzar:** una fase se cierra cuando sus pruebas pasan en Windows real. Si algo pone en riesgo un archivo, se arregla antes de seguir.
 
@@ -19,7 +19,7 @@ Un proyecto donde equivocarse sea barato, antes de escribir el motor.
 
 ### 1. Copia local segura
 
-Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
+En cuatro entregas que se pueden revisar por separado.
 
 | Entrega | Qué queda funcionando |
 |---|---|
@@ -28,11 +28,11 @@ Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
 | 1c. Los casos difíciles ✔ | Rutas solapadas, enlaces, disco lleno, archivo ocupado, destino que aparece a último momento, byte alterado |
 | 1d. La medición ✔ | Comparación con `std::fs::copy` y Robocopy, con todas las muestras en CSV |
 
-**Se cierra cuando** pasa la tabla de pruebas del encargo y hay resultados medidos en Windows. ✔ 29/12/2026. Las [mediciones](resultados/) son de un equipo compartido de GitHub: falta repetirlas en una PC de verdad.
+**Se cierra cuando** pasan sus pruebas y hay resultados medidos en Windows. ✔ 29/12/2026. Las [mediciones](resultados/) son de un equipo compartido de GitHub: falta repetirlas en una PC de verdad.
 
 ### 2. Comprobación de verdad
 
-El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van enseguida, antes de sumar funciones.
+La fase 1 deja afuera cosas que para Fiu son centrales. Van enseguida, antes de sumar funciones.
 
 - Mandar los datos al disco antes de dar un archivo por terminado.
 - Volver a leer la copia sin pasar por la memoria de Windows.
@@ -117,7 +117,7 @@ Lo que falta:
 - Cuántos archivos a la vez conviene en cada tipo de disco.
 - Retomar dentro de un archivo grande ✔ (ver la fase 3).
 
-**Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
+**Se cierra cuando** los tres escenarios (un archivo grande entre discos, una colección en USB y miles de archivos por la red) tienen resultados publicables.
 
 Hecho el 29/12/2026, sin tocar equipos reales:
 
@@ -139,7 +139,7 @@ La comparación, el 29/12/2026, en un Windows 11 virtual de 4 núcleos, dentro d
 
 Es una máquina virtual y son tres vueltas: sirve para saber que Fiu no se queda atrás, no para anunciar cifras. TeraCopy abre una ventana, que cuesta más o menos un segundo. Se repite con `tools\measure.ps1`.
 
-Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y una carpeta de otra computadora.
+Falta, y necesita otro equipo: probar una carpeta de otra computadora.
 
 **Medido: la baja a mitad de camino en un SSD externo por USB4.** Rolo la vio el 29/12/2026 al copiar 158 GB. El 30/12/2026 se midió en su PC, con 11 archivos y 165 GB desde el disco interno, tres minutos de descanso entre copias y una máquina virtual de pruebas trabajando de fondo (unos 20 MB/s):
 
@@ -247,8 +247,10 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 
 ### 7. Salir a la calle
 
-- Versión portable y web.
-- Firma de código, y revisión del repositorio antes de hacerlo público.
+- Revisión del repositorio antes de hacerlo público ✔ 30/12/2026: sin claves, correos ni rutas personales en ningún commit.
+- La [web](https://fiu.centeran.com/), en español e inglés.
+- **La 1.0.0** es la 0.0.16 y muestra cuánto va bajando lo que viene de la nube. Defender marcó un armado suyo como `Wacatac.H!ml`, aunque ya tenía los datos completos. Desde entonces el instalador va sin comprimir, para que un antivirus vea los programas tal cual son. Ese armado se instaló en la PC de Rolo sin alarma ✔ 30/12/2026. Cada versión se juzga de nuevo: la solución de fondo es la firma.
+- Después: versión portable, firma de código y Microsoft Store.
 
 ## Límites hasta acá
 
@@ -264,11 +266,12 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 - Si se desconecta el disco de origen a mitad de un archivo grande, ese archivo empieza de nuevo al volver: Windows borra lo que llevaba. Si se desconecta el de destino, sigue desde donde quedó. Medido el 30/12/2026; por mejorar.
 - Al reemplazar en exFAT, un corte de luz en el instante exacto del cambio de nombre puede dejar el disco sin ninguno de los dos nombres. NTFS lleva un registro que lo evita; exFAT, no.
 - Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
+- Un teléfono conectado por USB (MTP) no se puede usar con Fiu: no es un disco, no tiene rutas ni permite asegurar lo escrito. Esa copia la hace Windows, como siempre. Su tarjeta de memoria en un lector sí funciona.
 - Un lector de pantalla solo se entera del estado por el título de la ventana. Los botones se usan con el teclado, pero no se anuncian.
 
-## Dónde este plan se aparta del encargo
+## Qué cambió respecto de la primera idea
 
-| Encargo | Plan | Por qué |
+| Primera idea | Plan | Por qué |
 |---|---|---|
 | La durabilidad ante cortes queda para después | Fase 2 | Es la obsesión del proyecto |
 | Mover va antes que la interfaz | La ventana va antes | Mover es lo más riesgoso y conviene que llegue con el motor ya usado |
@@ -276,7 +279,7 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 | Calcular BLAKE3 al leer queda para el final | Fase 2 | Con la comprobación encendida, su costo se paga siempre |
 | Nombre provisional `copia` | `fiu` | Ya tiene nombre |
 
-## Lo que apareció al revisar el encargo
+## Lo que apareció al revisar la primera idea
 
 Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/lab` vuelve a comprobar en cada corrida casi todos. Los marcados con ⚠ son hipótesis por probar.
 
@@ -284,8 +287,8 @@ Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/l
 2. **Había un hueco entre comprobar y publicar.** ✔ Se cierra abriendo el temporal una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para leerlo y para darle su nombre final. Nadie más pudo escribirlo, borrarlo ni renombrarlo, y si el nombre ya existe, Windows rechaza el cambio y ese archivo queda intacto. Funciona en NTFS y en exFAT.
 3. **Los archivos de solo lectura complican la limpieza.** ✔ `CopyFile2` conserva ese atributo. En NTFS, `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` los borra en un paso; exFAT lo rechaza y hay que quitarles el atributo antes.
 4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: la pone Fiu. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
-5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ✔ Resuelto en la 0.0.11: Fiu los reconoce, dice cuánto falta descargar, y la descarga se puede detener enseguida. Se comprobó con una nube de mentira que usa el mecanismo de Windows; falta con un OneDrive de verdad.
-6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits que propone el encargo (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
+5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces, que Fiu rechaza. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ✔ Resuelto en la 0.0.11: Fiu los reconoce, dice cuánto falta descargar, y la descarga se puede detener enseguida. Se comprobó con una nube de mentira que usa el mecanismo de Windows y, el 30/12/2026, con un OneDrive de verdad. Ahí se vio que la ventana parecía detenida mientras bajaba: desde la 1.0.0 «faltan X» y la línea avanzan con lo que llega, y una luz se mueve aunque OneDrive no diga cuánto va.
+6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
 8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
 9. **Windows puede seguir nombrando la letra de un disco que ya no está.** ✔ Y después dársela a otro. Por eso Fiu tiene que preguntar por el volumen, nunca por la letra.
@@ -297,9 +300,9 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 | Qué | Cómo está |
 |---|---|
 | Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
-| Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
+| Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Con un SSD por USB, en una PC de verdad, se copiaron 165 GB por vuelta ✔ 30/12/2026. Falta con otra computadora |
 | Que lo guardado sobreviva a un apagón | ✔ En una máquina virtual, tirando abajo Windows entero (ver «Apagones»). Falta en una PC de verdad, con un disco de verdad |
-| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Dejada una hora y media con la 0.0.11: 7473 rondas y más de 13 000 cortes sin perder ni dañar nada, hasta que una última copia quedó sin terminar, el 30/12/2026. No se pudo repetir: coincidió con otro programa mirando ese disco. Falta saber qué archivo fue: la prueba ahora lo dice. Con la 0.0.12, 2775 rondas en 40 minutos, y con la 0.0.13, 1527 rondas y 3425 cortes en 27 minutos, sin fallas. Las dos se cortaron antes de tiempo. La última, porque el escritorio de Windows guarda algo de cada disco que llega: tras unas 620 desconexiones ocupaba 3 GB, y ya se había cerrado solo tres veces ese día. No tenía cargado nada de Fiu. La prueba ahora desconecta 400 veces como máximo, y a veces junta varios archivos grandes. El 30/12/2026, la 0.0.13 hizo 6394 rondas en 97 minutos y falló en la siguiente, sin perder nada: un archivo grande dio «no se encuentra» y hubo que reintentarlo. **Era un error de Fiu**, corregido en la 0.0.16: al retomar, los temporales volvían a contar desde cero, y un archivo podía recibir el nombre que otro todavía iba a buscar. Es probable que lo de la 0.0.11 fuera lo mismo. Hay una prueba que lo provoca siempre. Falta la corrida larga con la 0.0.16 |
+| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Dejada una hora y media con la 0.0.11: 7473 rondas y más de 13 000 cortes sin perder ni dañar nada, hasta que una última copia quedó sin terminar, el 30/12/2026. No se pudo repetir: coincidió con otro programa mirando ese disco. Falta saber qué archivo fue: la prueba ahora lo dice. Con la 0.0.12, 2775 rondas en 40 minutos, y con la 0.0.13, 1527 rondas y 3425 cortes en 27 minutos, sin fallas. Las dos se cortaron antes de tiempo. La última, porque el escritorio de Windows guarda algo de cada disco que llega: tras unas 620 desconexiones ocupaba 3 GB, y ya se había cerrado solo tres veces ese día. No tenía cargado nada de Fiu. La prueba ahora desconecta 400 veces como máximo, y a veces junta varios archivos grandes. El 30/12/2026, la 0.0.13 hizo 6394 rondas en 97 minutos y falló en la siguiente, sin perder nada: un archivo grande dio «no se encuentra» y hubo que reintentarlo. **Era un error de Fiu**, corregido en la 0.0.16: al retomar, los temporales volvían a contar desde cero, y un archivo podía recibir el nombre que otro todavía iba a buscar. Es probable que lo de la 0.0.11 fuera lo mismo. Hay una prueba que lo provoca siempre. **La 0.0.16 hizo dos horas enteras, hasta el final: 9067 rondas y 7314 cortes antes de que la copia terminara, sin fallas** ✔ 30/12/2026. Los 13 000 de la 0.0.11 y los 3425 de la 0.0.13 son intentos: incluyen los que llegaron con la copia ya terminada. En esta fueron 15 648 |
 | Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
 
 ### Apagones
@@ -315,7 +318,7 @@ La copia que se cortó justo al terminar, en exFAT, mostró un error de Fiu: 7 a
 
 ## Pruebas y costos
 
-Mientras el repositorio sea privado, GitHub cobra los minutos: 0,010 USD por minuto en Windows y 0,006 en Linux, después de lo incluido en la cuenta. Por eso:
+Mientras el repositorio fue privado, GitHub cobraba los minutos. Público no los cobra, pero la costumbre queda:
 
 - las pruebas de Windows corren en los pull requests, no en cada cambio;
 - los archivos que dejan las corridas se borran a los 7 días;
@@ -336,4 +339,4 @@ Por Rolo, el 29/12/2026:
 
 | Pregunta | Hace falta para |
 |---|---|
-| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | Fase 4 |
+| ¿Con qué carpeta de otra computadora se prueba la red? | Fase 4 |

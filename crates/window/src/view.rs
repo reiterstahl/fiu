@@ -163,6 +163,8 @@ pub enum Paint {
 pub struct Bar {
     pub copied: f32,
     pub finished: f32,
+    /// Up to where it is on this computer, while all that happens is that the cloud brings it.
+    pub downloaded: Option<f32>,
     /// In color, or gray while nothing moves.
     pub alive: bool,
     /// What is finished goes in green: everything is there, and it is being checked or already was.
@@ -171,8 +173,14 @@ pub struct Bar {
 }
 
 impl Bar {
-    pub const NOTHING: Self =
-        Self { copied: 0.0, finished: 0.0, alive: true, checked: false, state: State::Nothing };
+    pub const NOTHING: Self = Self {
+        copied: 0.0,
+        finished: 0.0,
+        downloaded: None,
+        alive: true,
+        checked: false,
+        state: State::Nothing,
+    };
 
     /// Whether something is still on its way. At the end it stays still.
     pub fn is_going(&self) -> bool {
@@ -507,7 +515,7 @@ impl Builder<'_> {
         };
         let (copied, finished) = (far(|bar| bar.copied) as f32, far(|bar| bar.finished) as f32);
         let state = state.unwrap_or(State::Paused);
-        self.view.bar = Bar { copied, finished, alive: true, checked: false, state };
+        self.view.bar = Bar { copied, finished, state, ..Bar::NOTHING };
         let far = if state == State::Counting { String::new() } else { percent(copied) + " · " };
         self.view.title = format!("{far}{}", words::at_once(app.count()));
     }
@@ -747,6 +755,10 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     } else {
         below
     };
+    let is_downloading = all_are(Doing::Downloading);
+    let (came, coming) = (numbers.downloaded_bytes, numbers.downloaded_bytes + numbers.away_bytes);
+    // Until there is something copied, the only thing that goes forward is the download.
+    let readable = if is_downloading && there == 0 { part(came, coming.max(1)) } else { readable };
     let checked = is_last_check(&sight.now, sight.verifies);
     let (tone, check) = if checked { (Tone::Good, Tone::Good) } else { (Tone::Ink, Tone::Accent) };
     let tone = if right == speed { tone } else { Tone::Ink };
@@ -754,11 +766,15 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     b.numbers(
         words::files(numbers.published_files + numbers.confirmed_files, numbers.found_files),
         lane.troubles().all,
-        words::copied(
-            numbers.copied_bytes + numbers.confirmed_bytes + numbers.kept_bytes,
-            // What stays as it was is not going to be copied.
-            numbers.found_bytes.saturating_sub(numbers.left_bytes),
-        ),
+        if is_downloading {
+            words::downloaded(came, coming)
+        } else {
+            words::copied(
+                numbers.copied_bytes + numbers.confirmed_bytes + numbers.kept_bytes,
+                // What stays as it was is not going to be copied.
+                numbers.found_bytes.saturating_sub(numbers.left_bytes),
+            )
+        },
         whole.then_some(readable),
         sight.verifies.then_some(check),
     );
@@ -786,7 +802,9 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
         State::Counting
     };
     let alive = lane.is_moving() && !sight.stopping;
-    let bar = Bar { copied, finished, alive, checked, state };
+    let here = numbers.found_bytes.saturating_sub(numbers.away_bytes);
+    let downloaded = is_downloading.then(|| part(here, numbers.found_bytes.max(1)).max(copied));
+    let bar = Bar { copied, finished, downloaded, alive, checked, state };
     b.band(bar, sight.now.found_bytes);
     let status = match state {
         State::Paused => words::paused().to_owned(),
@@ -874,7 +892,7 @@ fn done(app: &App, lane: &Lane, b: &mut Builder) {
     }
     actions(app, lane, b, LINE, &items);
     let checked = checked && whole;
-    let bar = Bar { copied, finished, alive: whole, checked, state: State::Nothing };
+    let bar = Bar { copied, finished, alive: whole, checked, ..Bar::NOTHING };
     b.band(bar, last.found_bytes);
     b.view.title = format!("{right} · {} → {}", done.route.from, done.route.to);
 }
@@ -1526,6 +1544,49 @@ mod tests {
         assert!(is_last_check(&now, true) && !is_last_check(&now, false));
         now.all_found = false;
         assert!(!is_last_check(&now, true));
+    }
+
+    #[test]
+    fn a_download_says_how_far_it_is() {
+        let folder = Folder::new();
+        let from = folder.join("trip.mp4");
+        std::fs::write(&from, vec![7; 2000]).unwrap();
+        let to = folder.join("to");
+        std::fs::create_dir(&to).unwrap();
+        std::fs::write(to.join("trip.mp4"), "another").unwrap();
+        let mut app = App::new(None, true, Looks::default());
+        app.bring(vec![from.clone()], &to, false);
+        // It asks, and so it stays there.
+        until(&mut app, |app| matches!(app.lanes[0].panel(), Panel::Question(_)));
+        let lane = &mut app.lanes[0];
+        lane.sight.as_mut().unwrap().question = None;
+        let active = |doing| Active {
+            path: from.clone(),
+            relative: None,
+            size: 6_200_000_000,
+            copied: 0,
+            compared: 0,
+            doing,
+        };
+        let mut now = Snapshot {
+            found_files: 1,
+            found_bytes: 6_200_000_000,
+            all_found: true,
+            away_bytes: 4_650_000_000,
+            downloaded_bytes: 1_550_000_000,
+            active: vec![active(Doing::Downloading)],
+            ..Snapshot::default()
+        };
+        let mut seen = |now: &Snapshot| {
+            app.lanes[0].numbers = now.clone();
+            let view = look(&app);
+            let has = |words: &str| view.texts.iter().any(|text| text.words == words);
+            let part = view.bands[0].bar.downloaded;
+            (has(&words::downloaded(1_550_000_000, 6_200_000_000)), has(&percent(0.25)), part)
+        };
+        assert_eq!(seen(&now), (true, true, Some(0.25)));
+        now.active = vec![active(Doing::Copying)];
+        assert_eq!(seen(&now), (false, false, None));
     }
 
     #[test]

@@ -15,7 +15,9 @@ Sibling of **[Zas](https://github.com/reiterstahl/zas)**, the image viewer, and 
 
 </div>
 
-> **There is no public version yet.** Fiu already copies, with a window, and is being tried. This page tells what it has to do, and the [plan](docs/plan.md) (in Spanish) says in what order.
+**[Download for Windows](https://github.com/reiterstahl/fiu/releases/latest)** · 64-bit, no administrator needed
+
+> The installer is not code-signed, so SmartScreen may show a warning. It is built on GitHub, from this code.
 
 ## The goal
 
@@ -38,7 +40,7 @@ Speed comes second, and it is measured honestly: from the moment you give the or
 
 These are the promises the design is built around. Each one gets checked off when a test proves it.
 
-- [ ] **Never half a file.** A file gets its final name only when it is complete. Until then it has a temporary one.
+- [x] **Never half a file.** With checking on, as it comes, a file gets its final name only when it is complete and compared. Until then it has a temporary one.
 - [x] **Never overwrites on its own.** If something with that name already exists, it stays as it was and Fiu reports it, even if it appeared during the copy.
 - [x] **The original is not touched** while copying.
 - [x] **Checked with BLAKE3.** The copy is read back from the drive and compared with the original.
@@ -50,13 +52,13 @@ These are the promises the design is built around. Each one gets checked off whe
 
 ## Status
 
-**Fiu has a window now.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone and decide what to do with what already exists. A double click shows the files: the ones in progress, the ones that failed, to try them again, and the whole list, to search it and take out what you did not mean to copy, even if it is already halfway. Taking something out never deletes the original. A copy to a drive that is busy waits in line, in sight, and one to another drive starts at once. When everything goes well it closes by itself, and you can turn that off. You choose the colors, with a solid black theme for OLED screens.
+**It has a small window.** You drag files or folders, choose where they go and watch the speed drawn in the background. You can pause, postpone and decide what to do with what already exists. A double click shows the files: the ones in progress, the ones that failed, to try them again, and the whole list, to search it and take out what you did not mean to copy, even if it is already halfway. Taking something out never deletes the original. A copy to a drive that is busy waits in line, in sight, and one to another drive starts at once. When everything goes well it closes by itself, and you can turn that off. You choose the colors, with a solid black theme for OLED screens.
 
 It also moves. Inside one drive it is immediate. Between two drives it copies everything, checks it, and only then deletes the originals. If something did not arrive well, it deletes none.
 
 It can also do the copying of Explorer, and the moving between drives: you copy or cut and paste, or drag, as always, and Fiu does it. You choose when installing it, and can change it in its menu. Moving inside one drive, duplicating in the same folder and whatever needs an administrator stay with Windows.
 
-It still has to be tried with USB drives, on the network and every day.
+It has been tried on real computers, with internal drives and a USB SSD, and on virtual ones with thousands of random interruptions. A shared folder on another computer still has to be tried.
 
 It also works from the command line:
 
@@ -72,10 +74,10 @@ If the copy is cut short, `fiu resume` goes on with it, even if the drive comes 
 
 ## Technology
 
-| Technology | What it will do here |
+| Technology | What it does here |
 |---|---|
 | [Rust](https://www.rust-lang.org) | The whole program, compiled to native code with no runtime or UI framework |
-| Win32 `CopyFile2` | The first copy engine, with progress and cancellation |
+| Win32 `CopyFile2` | The copy engine, with progress and cancellation |
 | Win32 and GDI | The window, drawn by Fiu |
 | [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Checking that the copy matches the original |
 
@@ -91,7 +93,7 @@ If the copy is cut short, `fiu resume` goes on with it, even if the drive comes 
 | `installer` | The installer |
 | `arte` | Logo, animation and icon |
 | `tools` | Check scripts |
-| `docs` | In Spanish: the [plan](docs/plan.md) and the [original brief](docs/prompt-semilla.md) |
+| `docs` | In Spanish: the [plan](docs/plan.md) |
 
 The code and its comments are written in English.
 
@@ -122,11 +124,12 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Safe local copy, from the command line
 - [x] Verification that reads from the drive, not from memory
 - [x] Resume after an interruption
-- [ ] USB drives and network, and a comparison with other copiers
+- [x] USB drives, and a comparison with other copiers
+- [ ] A shared folder on another computer
 - [x] The window: drag, watch, pause
 - [x] Move
 - [x] Explorer integration
-- [ ] First public version
+- [x] First public version
 
 ## License
 

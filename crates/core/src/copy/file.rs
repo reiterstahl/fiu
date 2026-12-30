@@ -205,7 +205,12 @@ fn discard(request: &Request, temporary: Temporary) -> Option<Leftover> {
 /// Before anything is created at the destination, so that there is nothing to clean if it fails.
 fn download(request: &Request, path: &Path, size: u64) -> Result<(), Outcome> {
     let _follow = request.progress.follow(path, request.current, size, Doing::Downloading);
-    let is_here = cloud::bring(path, &|| !request.cancelled());
+    let arrived = |bytes| {
+        if let Some(away) = request.away {
+            away.arrived(bytes);
+        }
+    };
+    let is_here = cloud::bring(path, &|| !request.cancelled(), &arrived);
     if is_here.map_err(failed(Stage::Downloading, path))? {
         Ok(())
     } else {

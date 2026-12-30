@@ -352,7 +352,7 @@ impl Checkpoint for Pull<'_> {
     }
 }
 
-/// The case the original brief asks for: the letter goes to another disk in the meantime.
+/// The letter goes to another disk in the meantime.
 #[test]
 #[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
 fn the_right_disk_is_waited_for_whatever_its_letter() {

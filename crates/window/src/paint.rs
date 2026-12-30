@@ -103,6 +103,9 @@ const BOLT: &str = "M121 -8H148L131 9H147L111 39L118 19H101Z";
 pub struct Motion {
     copied: f32,
     finished: f32,
+    /// What came from the cloud, and how much that is seen.
+    downloaded: f32,
+    downloading: f32,
     /// From gray to the color.
     life: f32,
     /// From that color to the green of what was checked.
@@ -120,6 +123,8 @@ impl Motion {
         Self {
             copied: 0.0,
             finished: 0.0,
+            downloaded: 0.0,
+            downloading: 0.0,
             life: 1.0,
             checked: 0.0,
             shine: 0.0,
@@ -143,6 +148,10 @@ impl Motion {
         let (copied, finished) = (bar.copied, bar.finished);
         self.copied = ease(fresh(self.copied, copied), copied, 10.0);
         self.finished = ease(fresh(self.finished, finished), finished, 10.0).min(self.copied);
+        self.downloading = ease(self.downloading, f32::from(bar.downloaded.is_some()), 7.0);
+        if let Some(goal) = bar.downloaded {
+            self.downloaded = ease(fresh(self.downloaded, goal), goal, 10.0);
+        }
         self.life = ease(self.life, f32::from(bar.alive), 7.0);
         self.checked = ease(self.checked, f32::from(bar.checked), 7.0);
         self.glow = ease(self.glow, f32::from(bar.is_going()), 7.0);
@@ -158,6 +167,8 @@ impl Motion {
     pub fn is_moving(&self, bar: &Bar) -> bool {
         self.copied != bar.copied
             || self.finished != bar.finished
+            || self.downloading != f32::from(bar.downloaded.is_some())
+            || bar.downloaded.is_some_and(|goal| self.downloaded != goal)
             || self.life != f32::from(bar.alive)
             || self.checked != f32::from(bar.checked)
             || self.glow != f32::from(bar.is_going())
@@ -219,8 +230,10 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
         let line = |part: f32| Rect::new(0.0, y, WIDTH * part, 3.0).scaled(scale);
         let [copied, finished] = colors(scene, motion);
         canvas.rect(line(1.0), theme.rail, 1.0);
+        canvas.rect(line(motion.downloaded), theme.soft, 0.7 * motion.downloading);
         canvas.rect(line(motion.copied), copied, 0.4);
         canvas.rect(line(motion.finished), finished, 1.0);
+        cloud_light(canvas, scene, band, motion);
     }
     // 14 px high, as wide as its proportion asks.
     let size = 14.0 / 134.0 * scale;
@@ -326,6 +339,33 @@ fn colors(scene: &Scene, motion: &Motion) -> [Color; 2] {
     [scene.accent, finished].map(|color| GRAY.towards(color, motion.life))
 }
 
+/// How bright the light is at a point, when it goes from one side to the other of so many pixels.
+fn light(motion: &Motion, width: f32, scale: f32, at: f32) -> f32 {
+    let center = motion.shine * (width + 160.0 * scale) - 80.0 * scale;
+    let (from, peak, until) = (center - 90.0 * scale, center + 6.0 * scale, center + 30.0 * scale);
+    let rises = ((at - from) / (peak - from)).min((until - at) / (until - peak)).max(0.0);
+    if motion.calm { 0.0 } else { rises * motion.glow * motion.life }
+}
+
+/// While everything comes from the cloud there is no curve, and nothing would move until the next
+/// piece arrives. A light goes over the line, and a little of it over what is above.
+fn cloud_light(canvas: &mut Canvas, scene: &Scene, band: &Band, motion: &Motion) {
+    let &Scene { theme, accent, scale, .. } = scene;
+    let bottom = (band.top + LINE) * scale;
+    let (top, line) = (bottom - 40.0 * scale, bottom - 3.0 * scale);
+    for x in 0..canvas.width {
+        let glow = light(motion, canvas.width as f32, scale, x as f32 + 0.5) * motion.downloading;
+        if glow <= 0.0 {
+            continue;
+        }
+        for y in top.max(0.0) as usize..(bottom as usize).min(canvas.height) {
+            let high = (y as f32 - top) / (line - top);
+            let alpha = if high >= 1.0 { 1.0 } else { theme.strength * 0.5 * high * high };
+            canvas.blend(x, y, accent, alpha * glow);
+        }
+    }
+}
+
 /// The speed at every moment of the copy, as a silhouette behind the words.
 fn curve(canvas: &mut Canvas, scene: &Scene, band: &Band, motion: &Motion, pace: Option<&Pace>) {
     let &Scene { theme, scale, .. } = scene;
@@ -342,9 +382,6 @@ fn curve(canvas: &mut Canvas, scene: &Scene, band: &Band, motion: &Motion, pace:
         .iter()
         .map(|part| bottom - 40.0 * scale * part)
         .collect();
-    let center = motion.shine * (copied + 160.0 * scale) - 80.0 * scale;
-    let (from, peak, until) = (center - 90.0 * scale, center + 6.0 * scale, center + 30.0 * scale);
-    let shines = !motion.calm && motion.glow > 0.0;
     for x in 0..(copied.ceil() as usize).min(canvas.width) {
         let at = x as f32 + 0.5;
         // The part of this column that is already copied, and that is already finished.
@@ -353,12 +390,8 @@ fn curve(canvas: &mut Canvas, scene: &Scene, band: &Band, motion: &Motion, pace:
         let color = on_its_way.towards(done, is_finished);
         let mut alpha = theme.strength * 0.5 * is_copied;
         alpha += (1.0 - alpha) * theme.strength * 0.5 * is_finished;
-        if shines && at > from && at < until {
-            let glow =
-                if at < peak { (at - from) / (peak - from) } else { (until - at) / (until - peak) };
-            let glow = glow * motion.glow * motion.life;
-            alpha += (1.0 - alpha) * glow * theme.strength * 0.75 * is_copied;
-        }
+        let glow = light(motion, copied, scale, at);
+        alpha += (1.0 - alpha) * glow * theme.strength * 0.75 * is_copied;
         let top = heights[x];
         let (first, end) = (top.max(0.0) as usize, (bottom as usize).min(canvas.height));
         canvas.blend(x, first, color, alpha * (1.0 - top.fract()));
@@ -421,7 +454,7 @@ mod tests {
     #[test]
     fn the_light_does_not_stumble_and_everything_rests_at_the_end() {
         let bar =
-            Bar { copied: 1.0, finished: 0.5, alive: true, checked: true, state: State::Going };
+            Bar { copied: 1.0, finished: 0.5, checked: true, state: State::Going, ..Bar::NOTHING };
         let mut motion = Motion::new(false);
         let frame = Duration::from_millis(16);
         for _ in 0..200 {
@@ -451,6 +484,28 @@ mod tests {
         let shine = motion.shine;
         motion.advance(&bar, 0.0, frame);
         assert_eq!((motion.shine, motion.finished, motion.checked), (shine, 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_download_moves_even_if_nothing_arrives() {
+        let bar = Bar { downloaded: Some(0.0), state: State::Going, ..Bar::NOTHING };
+        let frame = Duration::from_millis(16);
+        for calm in [false, true] {
+            let mut motion = Motion::new(calm);
+            let mut brightest = Vec::new();
+            for _ in 0..400 {
+                motion.advance(&bar, 0.0, frame);
+                let lit = |x: &usize| light(&motion, 440.0, 1.0, *x as f32) * motion.downloading;
+                let best = (0..440).max_by(|a, b| lit(a).total_cmp(&lit(b))).unwrap();
+                brightest.push((lit(&best) > 0.5).then_some(best));
+            }
+            let reached = |from, to| brightest.iter().flatten().any(|x| (from..to).contains(x));
+            assert_eq!(reached(0, 60) && reached(200, 260) && reached(380, 440), !calm);
+            // What arrives is seen in any case.
+            let bar = Bar { downloaded: Some(0.5), ..bar };
+            (0..200).for_each(|_| motion.advance(&bar, 0.0, frame));
+            assert_eq!((motion.downloaded, motion.copied), (0.5, 0.0));
+        }
     }
 
     #[test]

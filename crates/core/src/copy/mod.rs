@@ -14,7 +14,7 @@ pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
 pub use ledger::Tally;
 pub use patience::is_silent;
-pub use progress::{Active, Doing, Latest, Progress, Snapshot};
+pub use progress::{Active, Away, Doing, Latest, Progress, Snapshot};
 pub use report::{
     Leftover, MAX_PROBLEMS, Outcome, Problem, Rejection, Report, Side, Stage, Stay, Summary,
     Trouble,
@@ -56,6 +56,8 @@ pub struct Request<'a> {
     /// The file that this is about, from the root of the copy. Only the engine fills it, for each of
     /// the ones that it copies.
     pub current: Option<&'a Path>,
+    /// How much of that file came from the cloud, if it was only there. Also filled by the engine.
+    pub away: Option<&'a Away<'a>>,
     /// How many files at once, when copying a folder.
     pub jobs: usize,
     pub control: &'a Control,
@@ -148,6 +150,7 @@ impl<'a> Request<'a> {
             among: None,
             unwanted: None,
             current: None,
+            away: None,
             jobs: 1,
             control,
             progress,
@@ -178,8 +181,8 @@ impl<'a> Request<'a> {
     }
 
     /// The same request, only about that file.
-    fn about<'b>(&'b self, relative: &'b Path) -> Request<'b> {
-        Request { current: Some(relative), ..*self }
+    fn about<'b>(&'b self, relative: &'b Path, away: Option<&'b Away<'b>>) -> Request<'b> {
+        Request { current: Some(relative), away, ..*self }
     }
 
     /// The journal, only if this copy had begun some other time.

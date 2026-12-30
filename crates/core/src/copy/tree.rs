@@ -13,7 +13,7 @@ use super::report::{
     MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Stay, Summary, Trouble,
 };
 use super::unwanted::Errand;
-use super::{Clash, Decision, Doing, Judge, Leftover, Naming, Outcome, Progress, Request, Verify};
+use super::{Away, Clash, Decision, Doing, Judge, Leftover, Naming, Outcome, Request, Verify};
 use crate::cloud;
 use crate::journal::Resolved;
 use crate::volume::{self, real_path};
@@ -71,12 +71,15 @@ pub fn copy(request: &Request) -> Summary {
             Err(outcome) => record.file(Report { outcome, leftover: None }),
         }
     } else {
+        let mut away = None;
         if let Ok(found) = fs::metadata(request.source) {
             request.progress.found(found.len());
             if cloud::is_away(&found) {
                 request.progress.away(found.len());
+                away = Some(Away::new(request.progress, found.len()));
             }
         }
+        let request = &Request { away: away.as_ref(), ..*request };
         request.progress.all_found();
         let report = match file::locate(request) {
             Ok((source, destination)) => {
@@ -281,15 +284,6 @@ pub(super) struct Turn<'a> {
     is_written: AtomicBool,
 }
 
-/// Something in the cloud that is not going to be waited for anymore, once this goes away.
-struct Away<'a>(&'a Progress, u64);
-
-impl Drop for Away<'_> {
-    fn drop(&mut self) {
-        self.0.not_away(self.1);
-    }
-}
-
 impl Turns {
     fn take(&self) -> Turn<'_> {
         let full = |&mut (written, all): &mut (usize, usize)| {
@@ -393,11 +387,11 @@ fn work(
     loop {
         let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
         let Ok(job) = job else { return };
-        let _away = job.is_away.then(|| Away(request.progress, job.size));
+        let away = job.is_away.then(|| Away::new(request.progress, job.size));
         // After cancelling, the queue still has to be emptied: the walker may be waiting for room.
         if !record.is_over() {
             let relative = job.relative();
-            let request = &request.about(&relative);
+            let request = &request.about(&relative, away.as_ref());
             if request.is_dropped() {
                 record.dropped(&relative, job.size);
                 finish(job.folder, record);
@@ -475,7 +469,12 @@ fn settle(request: &Request, judge: &dyn Judge, clashes: &Receiver<Job>, record:
 /// Returns whether to go on asking.
 fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> bool {
     let relative = job.relative();
-    let request = &request.about(&relative);
+    // It stopped being waited for when it was left for later.
+    let away = job.is_away.then(|| {
+        request.progress.away(job.size);
+        Away::new(request.progress, job.size)
+    });
+    let request = &request.about(&relative, away.as_ref());
     if request.is_dropped() {
         record.dropped(&relative, job.size);
         return true;

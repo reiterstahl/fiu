@@ -208,6 +208,11 @@ pub fn copied(part: u64, whole: u64) -> String {
     format!("{} {}", part_of(part, whole), say("copiados", "copied"))
 }
 
+/// While it comes from the cloud, before it can be copied.
+pub fn downloaded(part: u64, whole: u64) -> String {
+    format!("{} {}", part_of(part, whole), say("descargados", "downloaded"))
+}
+
 /// Both in the unit of the second one: `126 de 300 GB`.
 pub fn part_of(part: u64, whole: u64) -> String {
     let unit = unit(whole);

@@ -16,12 +16,14 @@ OutFile "..\dist\Instalar-Fiu-${VERSION}.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Fiu"
 InstallDirRegKey HKCU "Software\Fiu" "Folder"
-SetCompressor /SOLID lzma
+; As they are, so that an antivirus sees the programs without having to take them out.
+SetCompress off
 ManifestDPIAware true
 BrandingText "Fiu ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "Fiu"
+VIAddVersionKey "OriginalFilename" "Instalar-Fiu-${VERSION}.exe"
 VIAddVersionKey "FileDescription" "Instalador de Fiu"
 VIAddVersionKey "CompanyName" "Reiterstahl"
 VIAddVersionKey "LegalCopyright" "Copyright © 2026 Rolando QR. Licencia GNU GPL 3.0."
