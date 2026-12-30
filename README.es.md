@@ -93,7 +93,7 @@ Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra
 | `installer` | El instalador |
 | `arte` | Logo, animación e icono |
 | `tools` | Guiones de revisión |
-| `docs` | El [plan](docs/plan.md) y el [encargo original](docs/prompt-semilla.md) |
+| `docs` | El [plan](docs/plan.md) |
 
 El código y sus comentarios están en inglés.
 

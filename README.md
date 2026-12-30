@@ -93,7 +93,7 @@ If the copy is cut short, `fiu resume` goes on with it, even if the drive comes 
 | `installer` | The installer |
 | `arte` | Logo, animation and icon |
 | `tools` | Check scripts |
-| `docs` | In Spanish: the [plan](docs/plan.md) and the [original brief](docs/prompt-semilla.md) |
+| `docs` | In Spanish: the [plan](docs/plan.md) |
 
 The code and its comments are written in English.
 

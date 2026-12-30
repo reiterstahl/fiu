@@ -1,6 +1,6 @@
 # Plan de Fiu
 
-Parte del [encargo original](prompt-semilla.md), que sigue siendo la referencia para el detalle de la fase 1. Este documento ordena el trabajo, señala dónde conviene apartarse del encargo y junta lo que falta decidir.
+Este documento ordena el trabajo, cuenta cómo se probó cada parte y junta lo que falta decidir. Sale de una primera idea del proyecto, y más abajo dice qué cambió respecto de ella.
 
 **Regla para avanzar:** una fase se cierra cuando sus pruebas pasan en Windows real. Si algo pone en riesgo un archivo, se arregla antes de seguir.
 
@@ -19,7 +19,7 @@ Un proyecto donde equivocarse sea barato, antes de escribir el motor.
 
 ### 1. Copia local segura
 
-Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
+En cuatro entregas que se pueden revisar por separado.
 
 | Entrega | Qué queda funcionando |
 |---|---|
@@ -28,11 +28,11 @@ Es el hito 1 del encargo, en cuatro entregas que se pueden revisar por separado.
 | 1c. Los casos difíciles ✔ | Rutas solapadas, enlaces, disco lleno, archivo ocupado, destino que aparece a último momento, byte alterado |
 | 1d. La medición ✔ | Comparación con `std::fs::copy` y Robocopy, con todas las muestras en CSV |
 
-**Se cierra cuando** pasa la tabla de pruebas del encargo y hay resultados medidos en Windows. ✔ 29/12/2026. Las [mediciones](resultados/) son de un equipo compartido de GitHub: falta repetirlas en una PC de verdad.
+**Se cierra cuando** pasan sus pruebas y hay resultados medidos en Windows. ✔ 29/12/2026. Las [mediciones](resultados/) son de un equipo compartido de GitHub: falta repetirlas en una PC de verdad.
 
 ### 2. Comprobación de verdad
 
-El encargo deja afuera de la fase 1 dos cosas que para Fiu son centrales. Van enseguida, antes de sumar funciones.
+La fase 1 deja afuera cosas que para Fiu son centrales. Van enseguida, antes de sumar funciones.
 
 - Mandar los datos al disco antes de dar un archivo por terminado.
 - Volver a leer la copia sin pasar por la memoria de Windows.
@@ -117,7 +117,7 @@ Lo que falta:
 - Cuántos archivos a la vez conviene en cada tipo de disco.
 - Retomar dentro de un archivo grande ✔ (ver la fase 3).
 
-**Se cierra cuando** los tres escenarios del encargo tienen resultados publicables.
+**Se cierra cuando** los tres escenarios (un archivo grande entre discos, una colección en USB y miles de archivos por la red) tienen resultados publicables.
 
 Hecho el 29/12/2026, sin tocar equipos reales:
 
@@ -268,9 +268,9 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 - Las copias que esperan en la cola se anotan al cerrar la ventana o al apagar. Si se corta la luz, solo se recuerda la que estaba en marcha.
 - Un lector de pantalla solo se entera del estado por el título de la ventana. Los botones se usan con el teclado, pero no se anuncian.
 
-## Dónde este plan se aparta del encargo
+## Qué cambió respecto de la primera idea
 
-| Encargo | Plan | Por qué |
+| Primera idea | Plan | Por qué |
 |---|---|---|
 | La durabilidad ante cortes queda para después | Fase 2 | Es la obsesión del proyecto |
 | Mover va antes que la interfaz | La ventana va antes | Mover es lo más riesgoso y conviene que llegue con el motor ya usado |
@@ -278,7 +278,7 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 | Calcular BLAKE3 al leer queda para el final | Fase 2 | Con la comprobación encendida, su costo se paga siempre |
 | Nombre provisional `copia` | `fiu` | Ya tiene nombre |
 
-## Lo que apareció al revisar el encargo
+## Lo que apareció al revisar la primera idea
 
 Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/lab` vuelve a comprobar en cada corrida casi todos. Los marcados con ⚠ son hipótesis por probar.
 
@@ -286,8 +286,8 @@ Los marcados con ✔ se comprobaron en Windows Server el 29/12/2026, y `crates/l
 2. **Había un hueco entre comprobar y publicar.** ✔ Se cierra abriendo el temporal una sola vez, sin permitir escrituras ajenas, y usando ese mismo acceso para leerlo y para darle su nombre final. Nadie más pudo escribirlo, borrarlo ni renombrarlo, y si el nombre ya existe, Windows rechaza el cambio y ese archivo queda intacto. Funciona en NTFS y en exFAT.
 3. **Los archivos de solo lectura complican la limpieza.** ✔ `CopyFile2` conserva ese atributo. En NTFS, `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE` los borra en un paso; exFAT lo rechaza y hay que quitarles el atributo antes.
 4. **La fecha de creación y los permisos no se copian.** ✔ `CopyFile2` conserva la fecha de modificación, pero no la de creación: la pone Fiu. Los permisos, según la documentación, tampoco pasan al archivo nuevo.
-5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces que el encargo manda rechazar. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ✔ Resuelto en la 0.0.11: Fiu los reconoce, dice cuánto falta descargar, y la descarga se puede detener enseguida. Se comprobó con una nube de mentira que usa el mecanismo de Windows; falta con un OneDrive de verdad.
-6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits que propone el encargo (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
+5. **OneDrive.** Los archivos que están solo en la nube usan el mismo mecanismo que los enlaces, que Fiu rechaza. Escritorio y Documentos suelen vivir ahí. Hay que ver qué recibe Fiu y evitar tanto rechazarlos sin explicación como descargar cientos de GB sin avisar. ✔ Resuelto en la 0.0.11: Fiu los reconoce, dice cuánto falta descargar, y la descarga se puede detener enseguida. Se comprobó con una nube de mentira que usa el mecanismo de Windows; falta con un OneDrive de verdad.
+6. **En exFAT, la identidad de un archivo cambia al renombrarlo.** ✔ Ni siquiera existe la de 128 bits (`FILE_ID_INFO`), solo la antigua. Aguanta desconectar el disco, pero no el renombrado con el que Fiu publica cada archivo. Retomar en esos discos necesita otra forma de reconocerlos.
 7. **Un archivo que otro programa está escribiendo no se copia.** Es a propósito, pero tiene que explicarse bien: «está en uso», y cuál es.
 8. **El menú corto de Windows 11** pide que el programa tenga identidad de paquete, y eso lleva a la firma de código. ⚠
 9. **Windows puede seguir nombrando la letra de un disco que ya no está.** ✔ Y después dársela a otro. Por eso Fiu tiene que preguntar por el volumen, nunca por la letra.
