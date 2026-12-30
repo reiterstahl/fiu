@@ -16,7 +16,8 @@ OutFile "..\dist\Instalar-Fiu-${VERSION}.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Fiu"
 InstallDirRegKey HKCU "Software\Fiu" "Folder"
-SetCompressor /SOLID lzma
+; As they are, so that an antivirus sees the programs without having to take them out.
+SetCompress off
 ManifestDPIAware true
 BrandingText "Fiu ${VERSION}"
 

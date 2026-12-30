@@ -74,3 +74,12 @@ jobs:
           name: fiu
           path: dist/*.exe
           retention-days: 7
+      # Without the installer, to know which of them an antivirus complains about.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fiu-programs
+          path: |
+            target/release/fiu.exe
+            target/release/fiuw.exe
+            target/release/fiu_shell.dll
+          retention-days: 7
