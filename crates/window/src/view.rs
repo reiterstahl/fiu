@@ -755,6 +755,10 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     } else {
         below
     };
+    let is_downloading = all_are(Doing::Downloading);
+    let (came, coming) = (numbers.downloaded_bytes, numbers.downloaded_bytes + numbers.away_bytes);
+    // Until there is something copied, the only thing that goes forward is the download.
+    let readable = if is_downloading && there == 0 { part(came, coming.max(1)) } else { readable };
     let checked = is_last_check(&sight.now, sight.verifies);
     let (tone, check) = if checked { (Tone::Good, Tone::Good) } else { (Tone::Ink, Tone::Accent) };
     let tone = if right == speed { tone } else { Tone::Ink };
@@ -762,11 +766,15 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     b.numbers(
         words::files(numbers.published_files + numbers.confirmed_files, numbers.found_files),
         lane.troubles().all,
-        words::copied(
-            numbers.copied_bytes + numbers.confirmed_bytes + numbers.kept_bytes,
-            // What stays as it was is not going to be copied.
-            numbers.found_bytes.saturating_sub(numbers.left_bytes),
-        ),
+        if is_downloading {
+            words::downloaded(came, coming)
+        } else {
+            words::copied(
+                numbers.copied_bytes + numbers.confirmed_bytes + numbers.kept_bytes,
+                // What stays as it was is not going to be copied.
+                numbers.found_bytes.saturating_sub(numbers.left_bytes),
+            )
+        },
         whole.then_some(readable),
         sight.verifies.then_some(check),
     );
@@ -795,8 +803,7 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     };
     let alive = lane.is_moving() && !sight.stopping;
     let here = numbers.found_bytes.saturating_sub(numbers.away_bytes);
-    let downloaded =
-        all_are(Doing::Downloading).then(|| part(here, numbers.found_bytes.max(1)).max(copied));
+    let downloaded = is_downloading.then(|| part(here, numbers.found_bytes.max(1)).max(copied));
     let bar = Bar { copied, finished, downloaded, alive, checked, state };
     b.band(bar, sight.now.found_bytes);
     let status = match state {
@@ -1537,6 +1544,49 @@ mod tests {
         assert!(is_last_check(&now, true) && !is_last_check(&now, false));
         now.all_found = false;
         assert!(!is_last_check(&now, true));
+    }
+
+    #[test]
+    fn a_download_says_how_far_it_is() {
+        let folder = Folder::new();
+        let from = folder.join("trip.mp4");
+        std::fs::write(&from, vec![7; 2000]).unwrap();
+        let to = folder.join("to");
+        std::fs::create_dir(&to).unwrap();
+        std::fs::write(to.join("trip.mp4"), "another").unwrap();
+        let mut app = App::new(None, true, Looks::default());
+        app.bring(vec![from.clone()], &to, false);
+        // It asks, and so it stays there.
+        until(&mut app, |app| matches!(app.lanes[0].panel(), Panel::Question(_)));
+        let lane = &mut app.lanes[0];
+        lane.sight.as_mut().unwrap().question = None;
+        let active = |doing| Active {
+            path: from.clone(),
+            relative: None,
+            size: 6_200_000_000,
+            copied: 0,
+            compared: 0,
+            doing,
+        };
+        let mut now = Snapshot {
+            found_files: 1,
+            found_bytes: 6_200_000_000,
+            all_found: true,
+            away_bytes: 4_650_000_000,
+            downloaded_bytes: 1_550_000_000,
+            active: vec![active(Doing::Downloading)],
+            ..Snapshot::default()
+        };
+        let mut seen = |now: &Snapshot| {
+            app.lanes[0].numbers = now.clone();
+            let view = look(&app);
+            let has = |words: &str| view.texts.iter().any(|text| text.words == words);
+            let part = view.bands[0].bar.downloaded;
+            (has(&words::downloaded(1_550_000_000, 6_200_000_000)), has(&percent(0.25)), part)
+        };
+        assert_eq!(seen(&now), (true, true, Some(0.25)));
+        now.active = vec![active(Doing::Copying)];
+        assert_eq!(seen(&now), (false, false, None));
     }
 
     #[test]

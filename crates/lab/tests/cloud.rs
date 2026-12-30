@@ -116,11 +116,12 @@ fn child() {
     let goes_back = seen.windows(2).filter(|two| two[0] < two[1]).count();
     seen.dedup();
     println!(
-        "ran {how} published {} errors {} downloads {why} removed {} cancelled {}; {took} ms, {most} pending, {} steps, {goes_back} back",
+        "ran {how} published {} errors {} downloads {why} removed {} cancelled {}; {took} ms, {most} pending, {} came, {} steps, {goes_back} back",
         it.published,
         it.errors,
         it.removed,
         it.cancelled,
+        progress.look().downloaded_bytes,
         seen.len()
     );
 }
@@ -167,7 +168,7 @@ fn a_download_says_how_much_is_left() {
         println!("{said}");
         let whole: usize = sizes.iter().sum();
         assert!(said.starts_with("finished") && said.contains(&format!(" {whole} pending")));
-        assert!(said.ends_with(" 0 back"), "{said}");
+        assert!(said.contains(&format!(" {whole} came")) && said.ends_with(" 0 back"), "{said}");
         let steps = said.rsplit(", ").nth(1).unwrap().strip_suffix(" steps").unwrap();
         assert!(steps.parse::<usize>().unwrap() >= 10, "{said}");
         scene.assert_arrived(sizes);

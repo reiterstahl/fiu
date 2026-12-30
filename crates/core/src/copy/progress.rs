@@ -26,6 +26,8 @@ pub struct Progress {
     away_bytes: AtomicU64,
     /// How much of that already came, of the files that are not done yet.
     arrived_bytes: AtomicU64,
+    /// Everything that came from the cloud, also of the files that are done.
+    downloaded_bytes: AtomicU64,
     /// How many are waiting for a disk that does not answer.
     waiting: AtomicU64,
     behind: Mutex<Vec<Arc<AtomicBool>>>,
@@ -107,6 +109,8 @@ pub struct Snapshot {
     pub left_bytes: u64,
     /// Of files that still have to be downloaded from the cloud.
     pub away_bytes: u64,
+    /// What already came from there.
+    pub downloaded_bytes: u64,
     /// Of files that an earlier run left halfway: what did not have to be copied again. Neither
     /// `copied_bytes` nor `compared_bytes` count them.
     pub kept_bytes: u64,
@@ -153,7 +157,9 @@ impl<'a> Away<'a> {
     pub(super) fn arrived(&self, total: u64) {
         let total = total.min(self.size);
         let before = self.arrived.fetch_max(total, Relaxed);
-        self.progress.arrived_bytes.fetch_add(total.saturating_sub(before), Relaxed);
+        let new = total.saturating_sub(before);
+        self.progress.arrived_bytes.fetch_add(new, Relaxed);
+        self.progress.downloaded_bytes.fetch_add(new, Relaxed);
     }
 }
 
@@ -180,6 +186,7 @@ impl Progress {
             confirmed_bytes: self.confirmed_bytes.load(Relaxed),
             left_bytes: self.left_bytes.load(Relaxed),
             away_bytes: away.saturating_sub(arrived),
+            downloaded_bytes: self.downloaded_bytes.load(Relaxed),
             kept_bytes: self.kept_bytes.load(Relaxed),
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
