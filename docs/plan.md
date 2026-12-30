@@ -139,7 +139,7 @@ La comparación, el 29/12/2026, en un Windows 11 virtual de 4 núcleos, dentro d
 
 Es una máquina virtual y son tres vueltas: sirve para saber que Fiu no se queda atrás, no para anunciar cifras. TeraCopy abre una ventana, que cuesta más o menos un segundo. Se repite con `tools\measure.ps1`.
 
-Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y una carpeta de otra computadora.
+Falta, y necesita otro equipo: probar una carpeta de otra computadora.
 
 **Medido: la baja a mitad de camino en un SSD externo por USB4.** Rolo la vio el 29/12/2026 al copiar 158 GB. El 30/12/2026 se midió en su PC, con 11 archivos y 165 GB desde el disco interno, tres minutos de descanso entre copias y una máquina virtual de pruebas trabajando de fondo (unos 20 MB/s):
 
@@ -247,8 +247,10 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 
 ### 7. Salir a la calle
 
-- Versión portable y web.
-- Firma de código, y revisión del repositorio antes de hacerlo público.
+- Revisión del repositorio antes de hacerlo público ✔ 30/12/2026: sin claves, correos ni rutas personales en ningún commit.
+- La [web](https://fiu.centeran.com/), en español e inglés.
+- **La 1.0.0** es la 0.0.16 con otro número: no suma ni cambia nada de lo que hace.
+- Después: versión portable, firma de código y Microsoft Store.
 
 ## Límites hasta acá
 
@@ -297,7 +299,7 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 | Qué | Cómo está |
 |---|---|
 | Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
-| Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
+| Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Con un SSD por USB, en una PC de verdad, se copiaron 165 GB por vuelta ✔ 30/12/2026. Falta con otra computadora |
 | Que lo guardado sobreviva a un apagón | ✔ En una máquina virtual, tirando abajo Windows entero (ver «Apagones»). Falta en una PC de verdad, con un disco de verdad |
 | Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Dejada una hora y media con la 0.0.11: 7473 rondas y más de 13 000 cortes sin perder ni dañar nada, hasta que una última copia quedó sin terminar, el 30/12/2026. No se pudo repetir: coincidió con otro programa mirando ese disco. Falta saber qué archivo fue: la prueba ahora lo dice. Con la 0.0.12, 2775 rondas en 40 minutos, y con la 0.0.13, 1527 rondas y 3425 cortes en 27 minutos, sin fallas. Las dos se cortaron antes de tiempo. La última, porque el escritorio de Windows guarda algo de cada disco que llega: tras unas 620 desconexiones ocupaba 3 GB, y ya se había cerrado solo tres veces ese día. No tenía cargado nada de Fiu. La prueba ahora desconecta 400 veces como máximo, y a veces junta varios archivos grandes. El 30/12/2026, la 0.0.13 hizo 6394 rondas en 97 minutos y falló en la siguiente, sin perder nada: un archivo grande dio «no se encuentra» y hubo que reintentarlo. **Era un error de Fiu**, corregido en la 0.0.16: al retomar, los temporales volvían a contar desde cero, y un archivo podía recibir el nombre que otro todavía iba a buscar. Es probable que lo de la 0.0.11 fuera lo mismo. Hay una prueba que lo provoca siempre. Falta la corrida larga con la 0.0.16 |
 | Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
@@ -315,7 +317,7 @@ La copia que se cortó justo al terminar, en exFAT, mostró un error de Fiu: 7 a
 
 ## Pruebas y costos
 
-Mientras el repositorio sea privado, GitHub cobra los minutos: 0,010 USD por minuto en Windows y 0,006 en Linux, después de lo incluido en la cuenta. Por eso:
+Mientras el repositorio fue privado, GitHub cobraba los minutos. Público no los cobra, pero la costumbre queda:
 
 - las pruebas de Windows corren en los pull requests, no en cada cambio;
 - los archivos que dejan las corridas se borran a los 7 días;
@@ -336,4 +338,4 @@ Por Rolo, el 29/12/2026:
 
 | Pregunta | Hace falta para |
 |---|---|
-| ¿Qué sistema tiene Lorenzo y cómo comparte sus carpetas? | Fase 4 |
+| ¿Con qué carpeta de otra computadora se prueba la red? | Fase 4 |

@@ -15,7 +15,9 @@ Hermano de **[Zas](https://github.com/reiterstahl/zas)**, el visor de imágenes,
 
 </div>
 
-> **Todavía no hay una versión pública.** Fiu ya copia, con ventana, y se está probando. Esta página cuenta lo que tiene que hacer, y el [plan](docs/plan.md) dice en qué orden.
+**[Descargar para Windows](https://github.com/reiterstahl/fiu/releases/latest)** · 64 bits, sin permisos de administrador
+
+> El instalador no tiene firma digital, así que SmartScreen puede mostrar una advertencia. Se compila en GitHub, desde este código.
 
 ## La meta
 
@@ -38,7 +40,7 @@ La velocidad viene después, y se mide con honestidad: desde que das la orden ha
 
 Estas son las promesas que guían el diseño. Cada una se marca cuando una prueba la demuestra.
 
-- [ ] **Nunca medio archivo.** Un archivo recibe su nombre final solo cuando está completo. Mientras tanto lleva uno temporal.
+- [x] **Nunca medio archivo.** Con la comprobación encendida, como viene, un archivo recibe su nombre final solo cuando está completo y comparado. Mientras tanto lleva uno temporal.
 - [x] **Nunca sobrescribe por su cuenta.** Si ya existe algo con ese nombre, queda como estaba y Fiu te lo dice, aunque haya aparecido durante la copia.
 - [x] **El original no se toca** mientras se copia.
 - [x] **Comprobado con BLAKE3.** La copia se vuelve a leer del disco y se compara con el original.
@@ -50,13 +52,13 @@ Estas son las promesas que guían el diseño. Cada una se marca cuando una prueb
 
 ## Estado
 
-**Fiu ya tiene ventana.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer, poner otras copias en cola y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los últimos que llegaron y los que fallaron, para reintentarlos. Cuando todo sale bien se cierra sola, y eso también se puede apagar. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
+**Tiene una ventana chica.** Arrastrás archivos o carpetas, elegís dónde dejarlos y mirás la velocidad dibujada en el fondo. Podés pausar, posponer y decidir qué hacer con lo que ya existe. Con doble clic ves los archivos: los que están en curso, los que fallaron, para reintentarlos, y la lista completa, para buscar y quitar lo que no querías copiar, aunque vaya por la mitad. Quitar algo nunca borra el original. Una copia a un disco ocupado espera en una cola a la vista, y una a otro disco empieza de una vez. Cuando todo sale bien se cierra sola, y eso también se puede apagar. Los colores se eligen, con un tema de negro sólido para pantallas OLED.
 
 También mueve. En el mismo disco es inmediato. Entre dos discos copia todo, lo comprueba y recién al final borra los originales. Si algo no llegó bien, no borra ninguno.
 
 También puede copiar y mover entre discos por el Explorador: copiás o cortás y pegás, o arrastrás, como siempre, y lo hace Fiu. Se elige al instalarlo y se cambia en su menú. Mover dentro del mismo disco, duplicar en la misma carpeta y lo que pide permisos de administrador siguen siendo de Windows.
 
-Falta probarla con discos USB, en la red y todos los días.
+Se probó en computadoras de verdad, con discos internos y un SSD por USB, y en máquinas virtuales con miles de interrupciones al azar. Falta probarlo con una carpeta compartida en otra computadora.
 
 Además funciona desde la línea de comandos:
 
@@ -72,7 +74,7 @@ Si la copia se corta, `fiu resume` la continúa, aunque el disco vuelva con otra
 
 ## Tecnología
 
-| Tecnología | Qué va a hacer acá |
+| Tecnología | Qué hace acá |
 |---|---|
 | [Rust](https://www.rust-lang.org) | Todo el programa, compilado a código nativo, sin runtime ni framework de interfaz |
 | `CopyFile2` de Win32 | El primer motor de copia, con progreso y cancelación |
@@ -122,11 +124,12 @@ cargo test -p fiu-lab -- --ignored --test-threads=1
 - [x] Copia local segura, desde la línea de comandos
 - [x] Comprobación que lee del disco y no de la memoria
 - [x] Retomar después de una interrupción
-- [ ] Discos USB y red, y comparación con otros copiadores
+- [x] Discos USB, y comparación con otros copiadores
+- [ ] Una carpeta compartida en otra computadora
 - [x] La ventana: arrastrar, mirar, pausar
 - [x] Mover
 - [x] Integración con el Explorador
-- [ ] Primera versión pública
+- [x] Primera versión pública
 
 ## Licencia
 

@@ -1,5 +1,5 @@
-# Real Windows with NTFS and exFAT: Wine cannot stand in for them. Private minutes cost money, so it
-# only runs on pull requests that change something other than documents.
+# Real Windows with NTFS and exFAT: Wine cannot stand in for them. It runs on pull requests that
+# change something other than documents.
 name: Tests
 on:
   workflow_dispatch:

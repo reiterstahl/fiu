@@ -14,7 +14,7 @@ Tres escenarios guían el diseño futuro.
 | --- | --- |
 | Kingston FURY Renegade G5 y Samsung 990 Pro | ¿Cuánto cuesta nuestra capa de coordinación al copiar un único archivo grande entre discos? |
 | Colección de VideoCat en USB | ¿Podemos retomar una copia interrumpida sin repetir archivos confirmados ni confundir dos discos que usan la misma letra? |
-| Miles de archivos por SMB hacia Lorenzo | ¿Qué nivel de concurrencia oculta la latencia antes de que empiece a perjudicar al servidor? |
+| Miles de archivos por SMB hacia otra computadora | ¿Qué nivel de concurrencia oculta la latencia antes de que empiece a perjudicar al servidor? |
 
 ## Hito 1. Una copia local que ya pueda probar
 
