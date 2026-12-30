@@ -441,9 +441,17 @@ pub fn view(app: &App, measure: Measure) -> View {
         measure,
     };
     if !app.is_bare() {
+        let mut title = None;
         for lane in app.lanes.iter().filter(|lane| lane.can_open()) {
             b.begin(lane.id);
             copy(app, lane, &mut b);
+            if lane.is_busy() && title.is_none() {
+                title = Some(b.view.title.clone());
+            }
+        }
+        // One that is over does not speak for one that is not.
+        if let Some(title) = title {
+            b.view.title = title;
         }
         b.sum_up(app);
         (b.copy, b.top) = (0, 0.0);
@@ -1554,6 +1562,13 @@ mod tests {
         assert!(has(&three, &words::at_once(3)) && has(&three, &words::queued(6)));
         assert!(three.title.contains(&words::at_once(3)), "{}", three.title);
         assert_eq!(three.bar.state, State::Asking);
+        for over in 1..3 {
+            app.press((app.lanes[over].id, Button::Skip), Instant::now());
+        }
+        until(app, |app| app.lanes.iter().filter(|lane| lane.is_busy()).count() == 1);
+        let one = look(app);
+        assert_eq!((one.bands.len(), one.bar.state), (3, State::Asking));
+        assert!(!one.title.contains(words::done_unchecked()), "{}", one.title);
         // The question about closing is asked once, for all of them.
         app.press((0, Button::Close), Instant::now());
         let closing = look(app);
@@ -1563,7 +1578,7 @@ mod tests {
         until(app, |app| !app.is_busy());
         assert!(app.is_closing() && app.queue.is_empty());
         let app = App::new(Some(Store::at(folder.join("state"))), true, Looks::default());
-        assert_eq!(app.pending.len(), 9);
+        assert_eq!(app.pending.len(), 7);
     }
 
     #[test]
