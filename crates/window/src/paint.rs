@@ -2,9 +2,9 @@
 
 use crate::app::Button;
 use crate::canvas::{Canvas, Color, Rect, Shape};
-use crate::looks::{ACCENTS, readable};
+use crate::looks::{ACCENTS, ink_over, readable};
 use crate::pace::Pace;
-use crate::view::{Icon, Kind, LINE, Paint, Sign, Tone, View, WIDTH};
+use crate::view::{FADED, Icon, Kind, LINE, Paint, Sign, Tone, View, WIDTH};
 use std::time::Duration;
 
 pub struct Theme {
@@ -68,6 +68,20 @@ pub const OLED: Theme = Theme {
     alert_back: Color(0),
     strength: 0.34,
 };
+
+impl Theme {
+    pub fn tone(&self, tone: Tone, accent: Color) -> Color {
+        match tone {
+            Tone::Ink => self.ink,
+            Tone::Soft => self.soft,
+            Tone::Alert => self.alert,
+            Tone::Accent => accent,
+            Tone::Faded => self.background.towards(self.soft, FADED),
+            Tone::OnAccent(false) => ink_over(accent),
+            Tone::OnAccent(true) => ink_over(self.background.towards(accent, FADED)),
+        }
+    }
+}
 
 const GRAY: Color = Color(0x8A_909E);
 
@@ -158,7 +172,7 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
             Paint::Gray(alpha) => (GRAY, alpha),
         };
         canvas.rect(at, color, alpha);
-        let is_block = matches!(fill.paint, Paint::Panel | Paint::AlertBack);
+        let is_block = matches!(fill.paint, Paint::Panel | Paint::AlertBack) && fill.at.w == WIDTH;
         if is_block && color == theme.background {
             // One black over another: only its edge says where it begins.
             canvas.rect(Rect::new(at.x, at.y, at.w, scale.round()), theme.rail, 1.0);
@@ -178,6 +192,12 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
         let shape = Shape::svg(path).placed(size, 16.0 * scale, 9.0 * scale + 8.0 * size);
         canvas.shape(&shape, color, 1.0);
     }
+    for portrait in &view.portraits {
+        if let Some(picture) = portrait.picture.get() {
+            let alpha = if portrait.is_faded { FADED } else { 1.0 };
+            canvas.picture(picture, portrait.at.scaled(scale), alpha);
+        }
+    }
     buttons(canvas, scene);
     for sign in &view.signs {
         self::sign(canvas, scene, sign);
@@ -192,13 +212,7 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
 fn sign(canvas: &mut Canvas, scene: &Scene, sign: &Sign) {
     let &Scene { theme, accent, scale, touch, .. } = scene;
     let is_lit = sign.button.is_some() && sign.button == touch.over;
-    let color = match sign.tone {
-        _ if is_lit => readable(accent, theme.hover),
-        Tone::Ink => theme.ink,
-        Tone::Soft => theme.soft,
-        Tone::Alert => theme.alert,
-        Tone::Accent => accent,
-    };
+    let color = if is_lit { readable(accent, theme.hover) } else { theme.tone(sign.tone, accent) };
     // They are drawn in a square of 14.
     for (shape, alpha) in drawing(sign.icon, scale * sign.size / 14.0) {
         canvas.shape(&shape.placed(1.0, sign.x * scale, sign.y * scale), color, alpha);

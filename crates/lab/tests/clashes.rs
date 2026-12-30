@@ -5,14 +5,14 @@
 use fiu_core::checkpoint::{Checkpoint, Step, Unattended};
 use fiu_core::control::Control;
 use fiu_core::copy::{
-    Clash, Decision, Judge, Progress, Rejection, Request, Summary, Trouble, copy,
+    Clash, Decision, Judge, Naming, Progress, Rejection, Request, Summary, Trouble, copy,
 };
 use fiu_core::operation::{Ran, Store, Wanted};
 use fiu_lab::faults::{DoAt, FailAt};
 use fiu_lab::folder::{Folder, contents, sample, temporaries};
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -82,17 +82,55 @@ fn replacing_only_touches_what_was_asked() {
     assert!(contents(&folder.join("from")) == contents(&folder.join("to")));
 }
 
+/// Keeps both, and writes down where each one comes from and the name that it was promised.
+struct Promised(Naming, Mutex<Vec<(PathBuf, OsString)>>);
+
+impl Judge for Promised {
+    fn decide(&self, clash: &Clash) -> Option<Decision> {
+        let name = (clash.free_name)(self.0).unwrap();
+        self.1.lock().unwrap().push((clash.source.to_owned(), name));
+        Some(Decision::KeepBoth(self.0))
+    }
+}
+
 #[test]
-fn keeping_both_finds_a_free_name() {
+fn keeping_both_finds_a_free_name_and_says_it_before() {
+    let ways = [
+        (Naming::Parentheses, "a (2).jpg", "a (3).jpg", "c.tar (2).gz"),
+        (Naming::Hyphen, "a-001.jpg", "a-002.jpg", "c.tar-001.gz"),
+        (Naming::Underscore, "a_001.jpg", "a_002.jpg", "c.tar_001.gz"),
+    ];
+    for (naming, taken, free, inner) in ways {
+        let folder = scene();
+        fs::write(folder.join("to").join(taken), "older a").unwrap();
+        let judge = Promised(naming, Mutex::default());
+        let summary = run(&folder, &judge, &Unattended);
+        assert!(summary.is_complete(), "{summary:?}");
+        assert_eq!(text(&folder, "to/a.jpg"), "old a");
+        assert_eq!(text(&folder, &format!("to/{taken}")), "older a");
+        assert_eq!(text(&folder, &format!("to/{free}")), "new a.jpg");
+        assert_eq!(text(&folder, "to/inner/c.tar.gz"), "old c");
+        assert_eq!(text(&folder, &format!("to/inner/{inner}")), "new inner/c.tar.gz");
+        let mut promised = judge.1.into_inner().unwrap();
+        promised.sort();
+        assert_eq!(promised.iter().map(|it| &it.1).collect::<Vec<_>>(), [free, inner]);
+        assert!(promised[0].0.ends_with(r"from\a.jpg"), "{promised:?}");
+        assert!(promised.iter().all(|(source, _)| source.is_file()), "{promised:?}");
+    }
+}
+
+/// With a number it does not fit. It is a failure, and not a reason to look for names forever.
+#[test]
+fn a_name_without_room_for_a_number_is_a_failure() {
     let folder = scene();
-    fs::write(folder.join("to/a (2).jpg"), "older a").unwrap();
-    let summary = run(&folder, &Always::new(Decision::KeepBoth), &Unattended);
-    assert!(summary.is_complete(), "{summary:?}");
-    assert_eq!(text(&folder, "to/a.jpg"), "old a");
-    assert_eq!(text(&folder, "to/a (2).jpg"), "older a");
-    assert_eq!(text(&folder, "to/a (3).jpg"), "new a.jpg");
-    assert_eq!(text(&folder, "to/inner/c.tar.gz"), "old c");
-    assert_eq!(text(&folder, "to/inner/c.tar (2).gz"), "new inner/c.tar.gz");
+    let name = "x".repeat(254);
+    for side in ["from", "to"] {
+        fs::write(folder.join(side).join(&name), side).unwrap();
+    }
+    let judge = Always::new(Decision::KeepBoth(Naming::Hyphen));
+    let summary = run(&folder, &judge, &Unattended);
+    assert_eq!((summary.published, summary.errors), (5, 1), "{summary:?}");
+    assert_eq!(text(&folder, &format!("to/{name}")), "to");
 }
 
 #[test]
@@ -209,7 +247,7 @@ fn decisions_are_remembered_and_nothing_arrives_twice() {
             control.cancel();
         }
     });
-    let both = Always::new(Decision::KeepBoth);
+    let both = Always::new(Decision::KeepBoth(Naming::default()));
     let ran = begin().run(&control, &Progress::default(), Some(&both), &cut);
     assert!(matches!(ran, Ran::Halfway(..)), "{ran:?}");
     let first = both.asked();

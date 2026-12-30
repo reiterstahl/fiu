@@ -229,7 +229,8 @@ fn whatever_happens_nothing_is_lost() {
             *tally.entry(cut).or_insert(0) += 1;
         }
         if !round.store().unfinished().unwrap().is_empty() || !round.to.exists() {
-            let Ran::Finished(summary) = round.run(&Control::new()) else { panic!("{story}") };
+            let ran = round.run(&Control::new());
+            let Ran::Finished(summary) = ran else { panic!("{story}: {ran:?}") };
             assert!(is_good(&summary, moves), "{story}: {summary:?}");
         }
         round.assert_done();

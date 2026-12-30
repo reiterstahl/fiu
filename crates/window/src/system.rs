@@ -4,6 +4,7 @@
 use crate::looks::Looks;
 use crate::view::{Bar, State};
 use crate::words;
+use fiu_core::copy::Naming;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ const FOLDER: PCWSTR = w!("LastFolder");
 const SHADE: PCWSTR = w!("Theme");
 const ACCENT: PCWSTR = w!("Accent");
 const EDGE: PCWSTR = w!("Edge");
+const NAMING: PCWSTR = w!("Naming");
 
 fn number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let (mut value, mut length) = (0_u32, 4_u32);
@@ -90,6 +92,17 @@ pub fn leaves() -> bool {
 
 pub fn save_leaves(yes: bool) {
     save_yes(LEAVE, yes);
+}
+
+/// How a file is called when it stays next to another one with its name.
+pub fn naming() -> Naming {
+    let saved = number(KEY, NAMING).unwrap_or(0);
+    Naming::ALL.get(saved as usize).copied().unwrap_or_default()
+}
+
+pub fn save_naming(naming: Naming) {
+    let value = naming as u32;
+    save(NAMING, REG_DWORD, (&raw const value).cast(), 4);
 }
 
 /// Whether Fiu makes the copies of the Explorer, or `None` if it is not installed there.

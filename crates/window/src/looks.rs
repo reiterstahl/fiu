@@ -1,6 +1,7 @@
 //! The colors that the person can choose.
 
 use crate::canvas::Color;
+use crate::paint::LIGHT;
 use crate::words;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -94,10 +95,17 @@ pub fn readable(color: Color, over: Color) -> Color {
     (0..40).map(step).find(|&it| contrast(it, over) >= 3.0).unwrap_or(end)
 }
 
+/// For small words over that color.
+pub fn ink_over(color: Color) -> Color {
+    let inks = [LIGHT.ink, LIGHT.background];
+    if contrast(inks[0], color) >= contrast(inks[1], color) { inks[0] } else { inks[1] }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::paint::{DARK, LIGHT, OLED};
+    use crate::paint::{DARK, OLED};
+    use crate::view::FADED;
 
     #[test]
     fn every_color_is_seen_in_every_theme() {
@@ -108,6 +116,10 @@ mod tests {
                 assert!(contrast(theme.soft, back) >= 4.5, "{back:?}");
                 for accent in ACCENTS {
                     assert!(contrast(readable(accent, back), back) >= 3.0, "{accent:?} {back:?}");
+                    let tag = readable(accent, theme.background);
+                    for tag in [tag, theme.background.towards(tag, FADED)] {
+                        assert!(contrast(ink_over(tag), tag) >= 4.0, "{accent:?} {tag:?}");
+                    }
                 }
             }
             assert!(contrast(theme.alert, theme.alert_back) >= 4.5);
