@@ -12,7 +12,7 @@ use super::patience::{self, ask, let_go};
 use super::report::{
     MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Stay, Summary, Trouble,
 };
-use super::{Clash, Decision, Doing, Judge, Leftover, Outcome, Progress, Request, Verify};
+use super::{Clash, Decision, Doing, Judge, Leftover, Naming, Outcome, Progress, Request, Verify};
 use crate::cloud;
 use crate::journal::Resolved;
 use crate::volume::{self, real_path};
@@ -435,7 +435,15 @@ fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> 
             Err(outcome) => return done(Report { outcome, leftover: None }),
         };
         let path = record.shown(&destination);
-        let clash = Clash { path: &path, arriving: &arriving, there: &seen.metadata };
+        let from = record.shown(&source);
+        let free = |naming| free_name(request, &job.folder.destination_path, &job.name, naming);
+        let clash = Clash {
+            path: &path,
+            source: &from,
+            arriving: &arriving,
+            there: &seen.metadata,
+            free_name: &|naming| free(naming).ok(),
+        };
         match judge.decide(&clash) {
             None => return false,
             Some(Decision::Skip) => {
@@ -449,37 +457,40 @@ fn resolve(request: &Request, judge: &dyn Judge, job: &Job, record: &Record) -> 
                 Report { outcome: Outcome::Conflict { .. }, leftover: None } => {}
                 report => return done(report),
             },
-            Some(Decision::KeepBoth) => {
-                for number in 2.. {
-                    let name = numbered(&job.name, number);
-                    let free = job.folder.destination_path.join(&name);
-                    if !matches!(Seen::at(request, Side::Destination, &free), Ok(None)) {
-                        continue;
-                    }
-                    // Written down before, or a cut right after publishing would end in a third one.
-                    if let Some(journal) = request.journal {
-                        journal.kept(&relative, &name);
-                    }
-                    match copy_to(&free, None) {
-                        Report { outcome: Outcome::Conflict { .. }, leftover: None } => {}
-                        report => return done(report),
-                    }
+            Some(Decision::KeepBoth(naming)) => loop {
+                let name = match free(naming) {
+                    Ok(name) => name,
+                    Err(outcome) => return done(Report { outcome, leftover: None }),
+                };
+                // Written down before, or a cut right after publishing would end in a third one.
+                if let Some(journal) = request.journal {
+                    journal.kept(&relative, &name);
                 }
-            }
+                match copy_to(&job.folder.destination_path.join(&name), None) {
+                    // Somebody took it in the meantime.
+                    Report { outcome: Outcome::Conflict { .. }, leftover: None } => {}
+                    report => return done(report),
+                }
+            },
         }
     }
 }
 
-/// `photo.jpg` becomes `photo (2).jpg`.
-pub(super) fn numbered(name: &OsStr, number: u64) -> OsString {
-    let path = Path::new(name);
-    let mut new = path.file_stem().unwrap_or(name).to_owned();
-    new.push(format!(" ({number})"));
-    if let Some(extension) = path.extension() {
-        new.push(".");
-        new.push(extension);
+/// The first name that nobody has in that folder.
+pub(super) fn free_name(
+    request: &Request,
+    folder: &Path,
+    name: &OsStr,
+    naming: Naming,
+) -> Result<OsString, Outcome> {
+    let mut names = naming.names(name);
+    loop {
+        let name = names.next().unwrap_or_default();
+        // A drive that went away has no free names: it is not a reason to go on looking.
+        if Seen::at(request, Side::Destination, &folder.join(&name))?.is_none() {
+            return Ok(name);
+        }
     }
-    new
 }
 
 /// A name with what it is.

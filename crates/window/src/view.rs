@@ -7,9 +7,10 @@ use crate::app::{
 use crate::canvas::Rect;
 use crate::looks::{ACCENTS, Shade, accent_name};
 use crate::pace::Speed;
+use crate::picture::Later;
 use crate::runner::Phase;
 use crate::words;
-use fiu_core::copy::{Active, Doing};
+use fiu_core::copy::{Active, Doing, Naming};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const WIDTH: f32 = 560.0;
@@ -26,6 +27,8 @@ const PAD: f32 = 12.0;
 /// Failures shown at most. The whole list can be copied.
 const FAILURES: usize = 4;
 const LATEST: usize = 5;
+/// How much is left of what would be gone.
+pub const FADED: f32 = 0.4;
 const PENDING: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,8 @@ pub enum Font {
     /// 12 px, for the buttons and the lists.
     Small,
     SmallStrong,
+    /// 11 px, for what stands out among others.
+    Tag,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +50,10 @@ pub enum Tone {
     Soft,
     Alert,
     Accent,
+    /// About something that would be gone.
+    Faded,
+    /// Over the color of the person, which may be faded too.
+    OnAccent(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,12 +159,20 @@ pub enum State {
     Asking,
 }
 
+/// One of the two files with the same name.
+pub struct Portrait {
+    pub at: Rect,
+    pub picture: Later,
+    pub is_faded: bool,
+}
+
 pub struct View {
     pub height: f32,
     pub title: String,
     pub fills: Vec<Fill>,
     pub texts: Vec<Text>,
     pub signs: Vec<Sign>,
+    pub portraits: Vec<Portrait>,
     pub controls: Vec<Control>,
     pub bar: Bar,
 }
@@ -328,6 +345,7 @@ pub fn view(app: &App, measure: Measure) -> View {
             fills: Vec::new(),
             texts: Vec::new(),
             signs: Vec::new(),
+            portraits: Vec::new(),
             controls: Vec::new(),
             bar,
         },
@@ -709,14 +727,81 @@ fn pending_row(b: &mut Builder, y: f32, index: usize, pending: &Pending, now: u6
     b.progress(y + 47.0, far, far, false);
 }
 
-/// A file arrives where there is another one.
+/// A file arrives where there is another one: both of them side by side, and what sets them apart.
 fn question(app: &App, b: &mut Builder) {
+    const PICTURE: f32 = 56.0;
+    const GAP: f32 = 16.0;
     let Panel::Question(question) = app.panel() else { return };
-    let title = Rect::new(MARGIN, BASE + 14.0, RIGHT - MARGIN, 20.0);
+    let title = Rect::new(MARGIN, BASE + 12.0, RIGHT - MARGIN, 20.0);
     b.text(words::exists(&question.name), title, Font::Title, Tone::Ink, Align::Left);
-    let sides = words::sides(&question.arriving, &question.there);
-    b.line(sides, BASE + 35.0, RIGHT, Font::Normal, Tone::Soft);
-    let y = BASE + 64.0;
+    let (age, weight) = (question.age(), question.weight());
+    let both = [&question.arriving, &question.there];
+    let moments = both.map(|it| it.modified.and_then(words::trouble::moment));
+    let dated = both.iter().all(|it| it.modified.is_some());
+    let difference = words::difference(age, weight, dated);
+    b.line(difference, BASE + 33.0, RIGHT, Font::Normal, Tone::Ink);
+
+    let half = (RIGHT - MARGIN - GAP) / 2.0;
+    let room = half - PICTURE - 10.0;
+    // The hour only matters if they are from the same day, or if there is room for it.
+    let whole = moments.clone().map(|it| it.map(|(day, hour)| format!("{day} {hour}")));
+    let fits = |words: &Option<String>| {
+        let words = b.width(words.as_deref().unwrap_or(""), Font::Strong) + 1.0;
+        words + tag_width(b, words::newest()) <= room
+    };
+    let days = moments.map(|it| it.map(|(day, _)| day));
+    let dates = if days[0] == days[1] || whole.iter().all(fits) { whole } else { days };
+
+    let top = BASE + 62.0;
+    let sides = [
+        (words::arrives(), true, Button::Skip, question.arriving.clone()),
+        (words::is_there(), false, Button::Replace, question.there.clone()),
+    ];
+    for ((name, arrives, loses_with, found), date) in sides.into_iter().zip(dates) {
+        let is_faded = app.over == Some(loses_with);
+        let x = if arrives { MARGIN } else { MARGIN + half + GAP };
+        let at = Rect::new(x, top, PICTURE, PICTURE);
+        b.fill(at, Paint::Panel);
+        b.view.portraits.push(Portrait { at, picture: found.picture, is_faded });
+        let x = x + PICTURE + 10.0;
+        let tone = |tone| if is_faded { Tone::Faded } else { tone };
+        b.text(name, Rect::new(x, top, room, 18.0), Font::Normal, tone(Tone::Soft), Align::Left);
+        let is_newest = age.is_some_and(|(newer, _)| newer == arrives);
+        let is_largest = weight.is_some_and(|(bigger, _)| bigger == arrives);
+        let rows = [
+            (18.0, date.unwrap_or_default(), is_newest, words::newest()),
+            (37.0, words::fine_size(found.size), is_largest, words::largest()),
+        ];
+        for (y, words, stands_out, tag) in rows {
+            let y = top + y;
+            let (font, ink) =
+                if stands_out { (Font::Strong, Tone::Ink) } else { (Font::Normal, Tone::Soft) };
+            let tag_room = if stands_out { tag_width(b, tag) } else { 0.0 };
+            let width = (b.width(&words, font) + 1.0).min(room - tag_room);
+            b.text(words, Rect::new(x, y, width, 19.0), font, tone(ink), Align::Left);
+            if stands_out {
+                let at = Rect::new(x + width + 6.0, y + 2.0, tag_room - 6.0, 16.0);
+                b.fill(at, Paint::Accent(if is_faded { FADED } else { 1.0 }));
+                b.text(tag, at, Font::Tag, Tone::OnAccent(is_faded), Align::Center);
+            }
+        }
+    }
+
+    let (outcome, tone) = match app.over {
+        Some(Button::Replace) => (words::new_one_stays().to_owned(), Tone::Alert),
+        Some(Button::Skip) if app.is_moving_away() => {
+            (words::nobody_moves().to_owned(), Tone::Soft)
+        }
+        Some(Button::Skip) => (words::old_one_stays().to_owned(), Tone::Soft),
+        _ => {
+            let name = Naming::ALL.iter().position(|&naming| naming == app.naming);
+            let name = name.and_then(|at| question.names[at].as_deref());
+            (words::both_stay(name), Tone::Soft)
+        }
+    };
+    b.line(outcome, BASE + 129.0, RIGHT, Font::Small, tone);
+
+    let y = BASE + 160.0;
     b.fill(Rect::new(0.0, y, WIDTH, BAR), Paint::Panel);
     let name = words::same_for_all();
     let width = b.width(name, Font::Small) + 1.0;
@@ -735,6 +820,11 @@ fn question(app: &App, b: &mut Builder) {
         ],
     );
     b.view.height = y + BAR;
+}
+
+/// With the space before it.
+fn tag_width(b: &Builder, tag: &str) -> f32 {
+    6.0 + b.width(tag, Font::Tag) + 1.0 + 8.0
 }
 
 /// The colors. All of them at once, so that choosing is only looking.

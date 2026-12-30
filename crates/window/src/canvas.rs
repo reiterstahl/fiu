@@ -154,6 +154,15 @@ impl Shape {
     }
 }
 
+/// An image, from top to bottom. The first byte of each pixel says how solid it is, and the colors
+/// are already as weak as it asks, which is how Windows gives them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub pixels: Vec<u32>,
+    pub width: usize,
+    pub height: usize,
+}
+
 /// Pixels as Windows wants them, from top to bottom.
 pub struct Canvas<'a> {
     pub pixels: &'a mut [u32],
@@ -184,6 +193,41 @@ impl Canvas<'_> {
             color,
             alpha,
         );
+    }
+
+    /// As big as it fits in there, and in the middle. Each pixel is the average of those it covers.
+    pub fn picture(&mut self, picture: &Picture, r: Rect, alpha: f32) {
+        let (w, h) = (picture.width as f32, picture.height as f32);
+        let fit = (r.w / w).min(r.h / h);
+        let (wide, high) = ((w * fit).round().max(1.0), (h * fit).round().max(1.0));
+        let left = (r.x + (r.w - wide) / 2.0).round().max(0.0) as usize;
+        let top = (r.y + (r.h - high) / 2.0).round().max(0.0) as usize;
+        let covered = |at: usize, new: f32, old: usize| {
+            let from = (at as f32 / new * old as f32) as usize;
+            let until = ((at + 1) as f32 / new * old as f32).ceil() as usize;
+            from.min(old - 1)..until.clamp(from.min(old - 1) + 1, old)
+        };
+        for y in 0..(high as usize).min(self.height.saturating_sub(top)) {
+            let rows = covered(y, high, picture.height);
+            for x in 0..(wide as usize).min(self.width.saturating_sub(left)) {
+                let columns = covered(x, wide, picture.width);
+                let many = (rows.len() * columns.len()) as f32;
+                let mut sum = [0.0_f32; 4];
+                for row in rows.clone() {
+                    for &pixel in &picture.pixels[row * picture.width..][columns.clone()] {
+                        for (part, byte) in sum.iter_mut().zip(pixel.to_be_bytes()) {
+                            *part += f32::from(byte);
+                        }
+                    }
+                }
+                let [solid, new @ ..] = sum.map(|part| part / many * alpha);
+                let pixel = &mut self.pixels[(top + y) * self.width + left + x];
+                let old = Color(*pixel).channels();
+                let mix =
+                    |i: usize| (new[i] + old[i] * (1.0 - solid / 255.0)).round().min(255.0) as u32;
+                *pixel = mix(0) << 16 | mix(1) << 8 | mix(2);
+            }
+        }
     }
 
     /// Each row of pixels is cut in four, and along each cut the exact part of every pixel counts.
@@ -261,6 +305,23 @@ mod tests {
         assert!(
             pixels[..20].iter().all(|&p| p == 0xFF_FFFF) && pixels[20..].iter().all(|&p| p == 0)
         );
+    }
+
+    #[test]
+    fn a_picture_fits_in_the_middle_and_keeps_its_proportions() {
+        // Twice as wide as high: white, and half of nothing.
+        let mut pixels = vec![0xFFFF_FFFF; 16 * 8];
+        pixels[16 * 4..].fill(0);
+        let picture = Picture { pixels, width: 16, height: 8 };
+        let drawn = drawn(|c| c.picture(&picture, Rect::new(1.0, 1.0, 8.0, 8.0), 1.0));
+        let white = drawn.iter().enumerate().filter(|&(_, &p)| p == 0xFF_FFFF);
+        let places: Vec<_> = white.map(|(at, _)| (at % 10, at / 10)).collect();
+        assert_eq!((places.len(), places[0], places[15]), (16, (1, 3), (8, 4)));
+        assert_eq!(drawn.iter().filter(|&&p| p != 0).count(), 16);
+        // Bigger than it is, faded, and half outside.
+        let dot = Picture { pixels: vec![0xFFFF_FFFF], width: 1, height: 1 };
+        let drawn = self::drawn(|c| c.picture(&dot, Rect::new(6.0, 6.0, 8.0, 8.0), 0.5));
+        assert_eq!((drawn[66], drawn[99], drawn[55]), (0x80_8080, 0x80_8080, 0));
     }
 
     #[test]

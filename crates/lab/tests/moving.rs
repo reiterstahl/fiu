@@ -5,7 +5,7 @@
 use fiu_core::checkpoint::{Checkpoint, Step, Unattended};
 use fiu_core::control::Control;
 use fiu_core::copy::{
-    Clash, Decision, Judge, Progress, Rejection, Side, Stay, Summary, Trouble, Verify,
+    Clash, Decision, Judge, Naming, Progress, Rejection, Side, Stay, Summary, Trouble, Verify,
 };
 use fiu_core::operation::{Operation, Ran, Store, Wanted};
 use fiu_lab::disk::{FileSystem, VirtualDisk};
@@ -212,8 +212,12 @@ fn a_selection_leaves_the_rest_where_it_was() {
 
 #[test]
 fn two_folders_become_one_and_nobody_is_replaced_without_asking() {
-    for decision in [None, Some(Decision::Skip), Some(Decision::Replace), Some(Decision::KeepBoth)]
-    {
+    for decision in [
+        None,
+        Some(Decision::Skip),
+        Some(Decision::Replace),
+        Some(Decision::KeepBoth(Naming::Underscore)),
+    ] {
         let scene = Scene::new(None);
         fs::create_dir_all(scene.to.join("inner")).unwrap();
         fs::write(scene.to.join("inner/c.txt"), "mine").unwrap();
@@ -236,9 +240,9 @@ fn two_folders_become_one_and_nobody_is_replaced_without_asking() {
                 assert_eq!((stays, arrives), (None, original));
                 assert!(!scene.from.exists());
             }
-            Some(Decision::KeepBoth) => {
+            Some(Decision::KeepBoth(_)) => {
                 assert_eq!((stays, arrives), (None, mine));
-                assert!(read(&scene.to.join("inner/c (2).txt")) == original);
+                assert!(read(&scene.to.join("inner/c_001.txt")) == original);
                 assert!(!scene.from.exists());
             }
         }
@@ -406,7 +410,9 @@ fn an_original_with_something_odd_stays() {
         let scene = Scene::new(Some(&root));
         fs::create_dir_all(scene.to.join("inner")).unwrap();
         fs::write(scene.to.join("inner/c.txt"), "mine").unwrap();
-        let summary = finished(scene.run_with(Some(&always(Decision::KeepBoth)), &Unattended));
+        let summary = finished(
+            scene.run_with(Some(&always(Decision::KeepBoth(Naming::default()))), &Unattended),
+        );
         assert_eq!(summary.removed, FILES, "{summary:?}");
         assert!(!scene.from.exists());
         assert_eq!(fs::read_to_string(scene.to.join("inner/c.txt")).unwrap(), "mine");

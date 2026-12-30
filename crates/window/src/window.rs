@@ -5,9 +5,10 @@ use crate::canvas::Canvas;
 use crate::looks::{ACCENTS, Shade, readable};
 use crate::pace::Speed;
 use crate::paint::{DARK, LIGHT, Motion, OLED, Scene, Theme, Touch, paint};
-use crate::view::{Align, Font, Tone, View, WIDTH, view};
+use crate::view::{Align, Font, View, WIDTH, view};
 use crate::visit::{Goodbye, Step, Visit};
 use crate::{system, words};
+use fiu_core::copy::Naming;
 use fiu_core::operation::Store;
 use std::cell::RefCell;
 use std::ffi::{OsString, c_void};
@@ -73,6 +74,8 @@ const MENU_VERIFY: usize = 3;
 const MENU_EXPLORER: usize = 4;
 const MENU_LOOKS: usize = 5;
 const MENU_LEAVE: usize = 6;
+/// The first of the ways to name. It is the last number of the menu.
+const MENU_NAMING: usize = 7;
 /// How long after moving the mouse over the window somebody is still using it.
 const ATTENTION: Duration = Duration::from_secs(4);
 
@@ -130,7 +133,7 @@ fn with<T>(work: impl FnOnce(&mut Window) -> T) -> Option<T> {
 struct Fonts {
     /// Only to measure.
     dc: HDC,
-    list: [HFONT; 5],
+    list: [HFONT; 6],
 }
 
 impl Fonts {
@@ -166,8 +169,9 @@ impl Fonts {
             _ = DeleteObject(probe.into());
             let is_there = face[..length - 1] == *modern.as_wide();
             let name = if is_there { modern } else { w!("Segoe UI") };
-            let list = [(13.0, 400), (13.0, 600), (14.0, 600), (12.0, 400), (12.0, 600)]
-                .map(|(size, weight)| make(name, size, weight));
+            let list =
+                [(13.0, 400), (13.0, 600), (14.0, 600), (12.0, 400), (12.0, 600), (11.0, 600)]
+                    .map(|(size, weight)| make(name, size, weight));
             Self { dc, list }
         }
     }
@@ -267,6 +271,7 @@ impl Window {
 
     fn look_again(&mut self) {
         let (fonts, scale) = (&self.fonts, self.scale);
+        self.app.over = self.touch.over.or(self.touch.focus);
         self.view = view(&self.app, &|text, font| fonts.measure(text, font, scale));
         let is_there = |button: &Button| self.view.controls.iter().any(|c| c.button == *button);
         self.touch.focus = self.touch.focus.filter(is_there);
@@ -309,12 +314,7 @@ impl Window {
             if text.words.is_empty() {
                 continue;
             }
-            let color = match text.tone {
-                Tone::Ink => theme.ink,
-                Tone::Soft => theme.soft,
-                Tone::Alert => theme.alert,
-                Tone::Accent => accent,
-            };
+            let color = theme.tone(text.tone, accent);
             let at = text.at.scaled(self.scale);
             let mut place = RECT {
                 left: at.x.round() as i32,
@@ -592,8 +592,10 @@ fn stay(handle: HWND) {
 
 fn menu(handle: HWND) {
     stay(handle);
-    let state = |window: &mut Window| (window.app.verify, window.app.leaves, window.scale);
-    let Some((verify, leaves, scale)) = with(state) else { return };
+    let state = |window: &mut Window| {
+        (window.app.verify, window.app.leaves, window.app.naming, window.scale)
+    };
+    let Some((verify, leaves, naming, scale)) = with(state) else { return };
     let explorer = system::copies_for_explorer();
     let mut corner = POINT { x: (440.0 * scale) as i32, y: (32.0 * scale) as i32 };
     // SAFETY: the menu is ours, lives through the calls and is destroyed here.
@@ -612,6 +614,16 @@ fn menu(handle: HWND) {
         if let Some(yes) = explorer {
             let mark = if yes { MF_CHECKED } else { MF_UNCHECKED };
             add(MF_STRING | mark, MENU_EXPLORER, words::explorer_menu());
+        }
+        // Whoever owns the menu deletes it too.
+        if let Ok(names) = CreatePopupMenu() {
+            for (at, way) in Naming::ALL.into_iter().enumerate() {
+                let example = way.names(words::example().as_ref()).next().unwrap_or_default();
+                let mark = if way == naming { MF_CHECKED } else { MF_UNCHECKED };
+                let example = HSTRING::from(example.as_os_str());
+                _ = AppendMenuW(names, MF_STRING | mark, MENU_NAMING + at, &example);
+            }
+            add(MF_POPUP, names.0 as usize, words::keep_both_menu());
         }
         add(MF_STRING, MENU_LOOKS, words::looks());
         add(MF_SEPARATOR, 0, "");
@@ -636,6 +648,13 @@ fn menu(handle: HWND) {
         }
         MENU_LOOKS => {
             with(|window| window.app.is_dressing ^= true);
+            update(handle, Vec::new());
+        }
+        way if let Some(&naming) =
+            way.checked_sub(MENU_NAMING).and_then(|at| Naming::ALL.get(at)) =>
+        {
+            system::save_naming(naming);
+            with(|window| window.app.naming = naming);
             update(handle, Vec::new());
         }
         MENU_EXPLORER => system::save_copies_for_explorer(explorer == Some(false)),
@@ -695,7 +714,11 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             let follow = with(|window| {
-                window.touch.over = window.button_at(x, y);
+                let over = window.button_at(x, y);
+                if mem::replace(&mut window.touch.over, over) != over {
+                    // It says what would happen before anybody presses.
+                    window.look_again();
+                }
                 if window.mouse.1 != (x, y) {
                     window.mouse = (Instant::now(), (x, y));
                 }
@@ -714,7 +737,10 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
             repaint(handle)
         }
         WM_MOUSELEAVE => {
-            with(|window| (window.followed, window.touch.over) = (false, None));
+            with(|window| {
+                (window.followed, window.touch.over) = (false, None);
+                window.look_again();
+            });
             repaint(handle)
         }
         WM_LBUTTONDOWN => {
@@ -1078,6 +1104,7 @@ pub fn run() -> windows::core::Result<()> {
         let scale = GetDpiForWindow(handle) as f32 / 96.0;
         let mut app = App::new(Store::of_this_person(), system::verifies(), system::looks());
         app.leaves = system::leaves();
+        app.naming = system::naming();
         let fonts = Fonts::new(scale);
         let first = view(&app, &|text, font| fonts.measure(text, font, scale));
         WINDOW.with(|window| {

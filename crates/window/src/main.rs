@@ -12,6 +12,8 @@ mod pace;
 #[cfg(windows)]
 mod paint;
 #[cfg(windows)]
+mod picture;
+#[cfg(windows)]
 mod runner;
 #[cfg(windows)]
 mod system;
@@ -26,7 +28,9 @@ mod words;
 
 fn main() {
     #[cfg(windows)]
-    if let Err(error) = window::run() {
+    if !picture::serve()
+        && let Err(error) = window::run()
+    {
         window::complain(&error);
     }
 }

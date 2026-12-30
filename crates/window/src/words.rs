@@ -109,6 +109,17 @@ phrases! {
     skip: "Omitir", "Skip";
     replace: "Reemplazar", "Replace";
     keep_both: "Conservar los dos", "Keep both";
+    arrives: "Llega", "Arriving";
+    is_there: "Ya está", "Already there";
+    newest: "Más reciente", "Newer";
+    largest: "Más grande", "Larger";
+    new_one_stays: "Queda el que llega. El que ya está se pierde.", "The new one stays. The one already there is lost.";
+    old_one_stays: "Queda el que ya está. El que llega no se copia.", "The one already there stays. The new one is not copied.";
+    nobody_moves: "Queda el que ya está. El que llega sigue en su lugar.", "The one already there stays. The new one stays where it was.";
+    keep_both_menu: "Al conservar los dos", "When keeping both";
+    example: "archivo.jpg", "file.jpg";
+    today: "hoy", "today";
+    yesterday: "ayer", "yesterday";
     same_for_all: "Igual con los que siguen", "The same for the rest";
     retry: "Reintentar", "Try again";
     retry_all: "Reintentar todos", "Try all again";
@@ -163,6 +174,14 @@ fn in_unit(bytes: u64, (size, _): (f64, &str)) -> String {
 pub fn size(bytes: u64) -> String {
     let unit = unit(bytes);
     format!("{} {}", in_unit(bytes, unit), unit.1)
+}
+
+/// The same, to compare two of them: small numbers have a decimal.
+pub fn fine_size(bytes: u64) -> String {
+    let (size, name) = unit(bytes);
+    let number = bytes as f64 / size;
+    let places = usize::from(size >= 1e6 && number < 100.0 || size >= 1e3 && number < 10.0);
+    format!("{} {name}", decimal(number, places))
 }
 
 pub fn checking(bytes_per_second: f64) -> String {
@@ -242,11 +261,77 @@ pub fn exists(name: &str) -> String {
     say(format!("«{name}» ya existe"), format!("“{name}” already exists"))
 }
 
-pub fn sides(arriving: &str, there: &str) -> String {
-    say(
-        format!("Llega: {arriving}. Ya está: {there}."),
-        format!("Arriving: {arriving}. Already there: {there}."),
-    )
+/// How long, in the biggest unit that says something.
+fn time(seconds: u64) -> String {
+    const DAY: u64 = 86_400;
+    let units = [
+        (365 * DAY, 1, ("año", "años"), ("year", "years")),
+        (30 * DAY, 2, ("mes", "meses"), ("month", "months")),
+        (DAY, 1, ("día", "días"), ("day", "days")),
+        (3600, 1, ("hora", "horas"), ("hour", "hours")),
+        (60, 1, ("minuto", "minutos"), ("minute", "minutes")),
+        (1, 0, ("segundo", "segundos"), ("second", "seconds")),
+    ];
+    let fits = units.iter().find(|(unit, least, ..)| seconds / unit >= *least);
+    let &(unit, _, spanish, english) = fits.unwrap_or(&units[5]);
+    let number = seconds / unit;
+    let (one, many) = say(spanish, english);
+    format!("{number} {}", if number == 1 { one } else { many })
+}
+
+/// The one that arrives against the one that is there: whether it is newer, or older, and for how
+/// many seconds, and whether it is bigger, or smaller, and for how many bytes. `dated` is whether
+/// both dates are known.
+pub fn difference(age: Option<(bool, u64)>, weight: Option<(bool, u64)>, dated: bool) -> String {
+    let same = age.map(|it| it.0) == weight.map(|it| it.0);
+    let age = age.map(|(newer, seconds)| match (time(seconds), newer) {
+        (time, true) => say(format!("es {time} más reciente"), format!("is {time} newer")),
+        (time, false) => say(format!("es {time} más antiguo"), format!("is {time} older")),
+    });
+    let weight = weight.map(|(bigger, bytes)| match (fine_size(bytes), bigger) {
+        (size, true) => say(format!("pesa {size} más"), format!("is {size} bigger")),
+        (size, false) => say(format!("pesa {size} menos"), format!("is {size} smaller")),
+    });
+    match (age, weight) {
+        (Some(age), Some(weight)) => {
+            let and = if same { say("y", "and") } else { say(", pero", ", but") };
+            let gap = if same { " " } else { "" };
+            say(
+                format!("El que llega {age}{gap}{and} {weight}."),
+                format!("The new one {age}{gap}{and} {weight}."),
+            )
+        }
+        (Some(age), None) => say(
+            format!("Pesan lo mismo, pero el que llega {age}."),
+            format!("They are the same size, but the new one {age}."),
+        ),
+        (None, Some(weight)) if dated => say(
+            format!("Tienen la misma fecha, pero el que llega {weight}."),
+            format!("They have the same date, but the new one {weight}."),
+        ),
+        (None, Some(weight)) => {
+            say(format!("El que llega {weight}."), format!("The new one {weight}."))
+        }
+        (None, None) if dated => say(
+            "Tienen la misma fecha y el mismo tamaño. Parecen el mismo archivo.".into(),
+            "They have the same date and size. They look like the same file.".into(),
+        ),
+        (None, None) => say("Pesan lo mismo.".into(), "They are the same size.".into()),
+    }
+}
+
+/// What happens if both stay. `None` if its name is not known yet.
+pub fn both_stay(name: Option<&str>) -> String {
+    match name {
+        Some(name) => say(
+            format!("Conservar los dos: el que llega se guarda como «{name}»."),
+            format!("Keep both: the new one is saved as “{name}”."),
+        ),
+        None => say(
+            "Conservar los dos: el que llega se guarda con otro nombre.".into(),
+            "Keep both: the new one is saved with another name.".into(),
+        ),
+    }
 }
 
 /// Files that the person chose not to copy.
@@ -346,6 +431,7 @@ pub mod trouble {
 
     use super::say;
     use fiu_core::copy::{Rejection, Stage, Stay, Trouble};
+    use std::time::{Duration, SystemTime};
 
     pub fn rejection(reason: Rejection) -> &'static str {
         match reason {
@@ -469,8 +555,8 @@ pub mod trouble {
         })
     }
 
-    /// A date and a time, as this person writes them.
-    pub fn moment(time: std::time::SystemTime) -> Option<String> {
+    /// When something happened, as this person writes it: the date, or that it was today, and the time.
+    pub fn moment(time: SystemTime) -> Option<(String, String)> {
         use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
         use windows::Win32::Globalization::{
             DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS,
@@ -479,16 +565,24 @@ pub mod trouble {
         use windows::core::PCWSTR;
         /// From 1601 to 1970.
         const BEFORE: u64 = 11_644_473_600;
-        let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
-        let ticks = (since.as_secs() + BEFORE) * 10_000_000;
-        let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        let here = |time: SystemTime| {
+            let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+            let ticks = (since.as_secs() + BEFORE) * 10_000_000;
+            let (low, high) = (ticks as u32, (ticks >> 32) as u32);
+            let file = FILETIME { dwLowDateTime: low, dwHighDateTime: high };
+            let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+            // SAFETY: every pointer is to a value that lives through the call.
+            unsafe {
+                FileTimeToSystemTime(&file, &mut utc).ok()?;
+                SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+            }
+            Some(local)
+        };
+        let local = here(time)?;
         let (mut date, mut hour) = ([0_u16; 80], [0_u16; 80]);
         // SAFETY: every pointer is to a value that lives through the call, and the slices know
         // their length.
         let lengths = unsafe {
-            FileTimeToSystemTime(&file, &mut utc).ok()?;
-            SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
             let none = PCWSTR::null();
             [
                 GetDateFormatEx(none, DATE_SHORTDATE, Some(&local), none, Some(&mut date), none),
@@ -498,7 +592,18 @@ pub mod trouble {
         let text = |wide: &[u16], length: i32| {
             String::from_utf16_lossy(&wide[..(length.max(1) - 1) as usize])
         };
-        Some(format!("{} {}", text(&date, lengths[0]), text(&hour, lengths[1])))
+        let is_that_day = |back: u64| {
+            let day = SystemTime::now().checked_sub(Duration::from_secs(back * 86_400));
+            day.and_then(here).is_some_and(|day| {
+                (day.wYear, day.wMonth, day.wDay) == (local.wYear, local.wMonth, local.wDay)
+            })
+        };
+        let date = match (is_that_day(0), is_that_day(1)) {
+            (true, _) => super::today().to_owned(),
+            (_, true) => super::yesterday().to_owned(),
+            _ => text(&date, lengths[0]),
+        };
+        Some((date, text(&hour, lengths[1])))
     }
 
     /// Without the number that the standard library adds at the end.
@@ -527,6 +632,10 @@ mod tests {
         assert_eq!(size(38_200_000_000), "38,2 GB");
         assert_eq!(size(300_000_000_000), "300 GB");
         assert_eq!(size(512), "512 B");
+        assert_eq!(
+            [900, 1200, 640_000, 4_800_000, 158_000_000].map(fine_size),
+            ["900 B", "1,2 KB", "640 KB", "4,8 MB", "158 MB"]
+        );
         assert_eq!(part_of(126_000_000_000, 300_000_000_000), "126 de 300 GB");
         assert_eq!(part_of(0, 0), "0 de 0 B");
         assert_eq!(speed(1.8e9), "1,8 GB/s");
@@ -536,6 +645,34 @@ mod tests {
             ("Queda 1 s".into(), "Quedan 89 s".into(), "Quedan 2 min".into())
         );
         assert_eq!(left(7200.0), "Quedan 2 h");
+        for (seconds, words) in [
+            (3, "3 segundos"),
+            (119, "1 minuto"),
+            (3600 * 47, "1 día"),
+            (86_400 * 46, "46 días"),
+            (86_400 * 60, "2 meses"),
+            (86_400 * 800, "2 años"),
+        ] {
+            assert_eq!(time(seconds), words);
+        }
+        let say = |age, weight| difference(age, weight, true);
+        assert_eq!(
+            say(Some((true, 86_400 * 46)), Some((true, 1_700_000))),
+            "El que llega es 46 días más reciente y pesa 1,7 MB más."
+        );
+        assert_eq!(
+            say(Some((true, 10_800)), Some((false, 212_000))),
+            "El que llega es 3 horas más reciente, pero pesa 212 KB menos."
+        );
+        assert_eq!(
+            say(Some((false, 60)), None),
+            "Pesan lo mismo, pero el que llega es 1 minuto más antiguo."
+        );
+        assert_eq!(
+            say(None, Some((true, 5))),
+            "Tienen la misma fecha, pero el que llega pesa 5 B más."
+        );
+        assert_eq!(difference(None, None, false), "Pesan lo mismo.");
         speak_spanish(false);
         assert_eq!(count(1_234_567), "1,234,567");
         assert_eq!(size(38_200_000_000), "38.2 GB");

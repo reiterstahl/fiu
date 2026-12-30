@@ -151,6 +151,9 @@ Falta, y necesita equipos de verdad: medir en la PC de Rolo, y probar un USB y u
 
 - Arrastrar, ver qué se está copiando, pausar, cancelar y retomar. Varias copias en cola.
 - Si un archivo ya existe: conservar los dos con otro nombre, reemplazar u omitir. Mientras la persona decide, lo demás se sigue copiando.
+- La pregunta muestra los dos archivos lado a lado ✔ desde la 0.0.12 ([maqueta](https://claude.ai/artifact/F7GL5CwRwtwLEkvG3fbanS)): miniatura, fecha y tamaño, con el más reciente y el más grande resaltados, la diferencia en palabras y qué queda con cada botón antes de tocarlo.
+- El nombre al conservar los dos se elige en el menú «…» ✔: `archivo (2).jpg`, `archivo-001.jpg` o `archivo_001.jpg`.
+- Las miniaturas las hace otro proceso de Fiu ✔. Abrir una foto o un video ejecuta código de otros programas, que puede fallar o no volver, y eso no debe llevarse la copia. Ese proceso se cierra antes de tocar los archivos. Lo que está solo en la nube muestra su ícono, para no descargarlo. Al mover dentro de un mismo disco, el que llega también muestra solo su ícono.
 - Al reemplazar, el archivo anterior se va solo cuando el nuevo ya está comprobado.
 - La [maqueta aprobada](https://claude.ai/artifact/Tu8Ro9YimiLEofgKgXPxPG): una ventana pequeña y discreta, con la velocidad real dibujada en el fondo, sin quitarle tiempo a la copia.
 - Ventana Win32 directa, en español e inglés, clara y oscura, como Zas y Pidi.
@@ -282,7 +285,7 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 | Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Falta con un USB y otra computadora |
 | Que lo guardado sobreviva a un apagón | ✔ En una máquina virtual, tirando abajo Windows entero (ver «Apagones»). Falta en una PC de verdad, con un disco de verdad |
-| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Falta dejarla horas seguidas |
+| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Dejada una hora y media con la 0.0.11: 7473 rondas y más de 13 000 cortes sin perder ni dañar nada, hasta que una última copia quedó sin terminar, el 30/12/2026. No se pudo repetir: coincidió con otro programa mirando ese disco. Falta saber qué archivo fue: la prueba ahora lo dice |
 | Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
 
 ### Apagones

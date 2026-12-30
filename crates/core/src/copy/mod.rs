@@ -22,7 +22,7 @@ use crate::checkpoint::Checkpoint;
 use crate::checkpoint::Unattended;
 use crate::control::Control;
 use crate::journal::Journal;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
@@ -62,8 +62,48 @@ pub struct Request<'a> {
 pub struct Clash<'a> {
     /// As the person knows it.
     pub path: &'a Path,
+    /// Where the other one comes from, also as the person knows it.
+    pub source: &'a Path,
     pub arriving: &'a Metadata,
     pub there: &'a Metadata,
+    /// How the new one would be called if both stay. `None` if it could not be found out.
+    pub free_name: &'a dyn Fn(Naming) -> Option<OsString>,
+}
+
+/// How the new one is called when both stay. The one that was there keeps its name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Naming {
+    /// `photo (2).jpg`, as Windows does.
+    #[default]
+    Parentheses,
+    /// `photo-001.jpg`
+    Hyphen,
+    /// `photo_001.jpg`
+    Underscore,
+}
+
+impl Naming {
+    pub const ALL: [Self; 3] = [Self::Parentheses, Self::Hyphen, Self::Underscore];
+
+    /// The names to try, one after the other.
+    pub fn names(self, name: &OsStr) -> impl Iterator<Item = OsString> {
+        let path = Path::new(name);
+        let stem = path.file_stem().unwrap_or(name).to_owned();
+        let extension = path.extension().map(OsStr::to_owned);
+        (1_u64..).map(move |number| {
+            let mut new = stem.clone();
+            new.push(match self {
+                Self::Parentheses => format!(" ({})", number + 1),
+                Self::Hyphen => format!("-{number:03}"),
+                Self::Underscore => format!("_{number:03}"),
+            });
+            if let Some(extension) = &extension {
+                new.push(".");
+                new.push(extension);
+            }
+            new
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +113,7 @@ pub enum Decision {
     /// What is there goes away, but only once the new one is complete and checked.
     Replace,
     /// The new one gets another name.
-    KeepBoth,
+    KeepBoth(Naming),
 }
 
 /// Decides about one clash at a time, in a thread of its own: everything else goes on meanwhile.

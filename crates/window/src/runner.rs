@@ -2,22 +2,24 @@
 //! likes, and the copy never waits for the window, except to know what to do with a file that
 //! already exists.
 
-use crate::words;
+use crate::{picture, words};
 use fiu_core::awake::Awake;
 use fiu_core::checkpoint::Unattended;
 use fiu_core::control::Control;
 use fiu_core::copy::{
-    Clash, Decision, Judge, Problem, Progress, Request, Side, Snapshot, Summary, Verify, copy,
+    Clash, Decision, Judge, Naming, Problem, Progress, Request, Side, Snapshot, Summary, Verify,
+    copy,
 };
 use fiu_core::journal::Order;
 use fiu_core::operation::{Operation, Ran, Store, Unfinished, Wanted, is_running};
 use fiu_core::volume::{self, Place};
 use std::ffi::OsString;
+use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How many files at once between two drives that do not mind.
 const MANY: usize = 8;
@@ -156,11 +158,40 @@ fn name(path: &Path, label: &str) -> String {
 }
 
 /// A file that arrives where there is another one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Question {
     pub name: String,
-    pub arriving: String,
-    pub there: String,
+    pub arriving: Found,
+    pub there: Found,
+    /// How the new one would be called in each of the ways of naming.
+    pub names: [Option<String>; Naming::ALL.len()],
+}
+
+impl Question {
+    /// Whether the one that arrives is newer or older, and how many seconds. Some drives only write
+    /// down even seconds, so less than that is nothing.
+    pub fn age(&self) -> Option<(bool, u64)> {
+        let (arriving, there) = (self.arriving.modified?, self.there.modified?);
+        let (newer, apart) = match arriving.duration_since(there) {
+            Ok(apart) => (true, apart),
+            Err(error) => (false, error.duration()),
+        };
+        (apart > Duration::from_secs(2)).then_some((newer, apart.as_secs()))
+    }
+
+    /// Whether it is bigger or smaller, and how many bytes.
+    pub fn weight(&self) -> Option<(bool, u64)> {
+        let (arriving, there) = (self.arriving.size, self.there.size);
+        (arriving != there).then_some((arriving > there, arriving.abs_diff(there)))
+    }
+}
+
+/// What helps to decide about one of the two.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    pub picture: picture::Later,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -466,17 +497,25 @@ impl Judge for Shared {
         if let Some(decision) = inside.always {
             return Some(decision);
         }
-        let side = |found: &std::fs::Metadata| {
-            let when = found.modified().ok().and_then(words::trouble::moment);
-            let size = words::size(found.len());
-            when.map_or(size.clone(), |when| format!("{size}, {when}"))
+        // Asking the drives takes a while, and the window looks in here all the time.
+        drop(inside);
+        let side = |path: &Path, metadata: &Metadata| {
+            let (picture, maker) = picture::of(path, metadata);
+            let modified = metadata.modified().ok();
+            (Found { size: metadata.len(), modified, picture }, maker)
         };
+        let (arriving, one) = side(clash.source, clash.arriving);
+        let (there, other) = side(clash.path, clash.there);
+        let text = |name: OsString| name.to_string_lossy().into_owned();
+        let question = Question {
+            name: text(clash.path.file_name().unwrap_or_default().to_owned()),
+            arriving,
+            there,
+            names: Naming::ALL.map(|naming| (clash.free_name)(naming).map(text)),
+        };
+        inside = self.inside();
         inside.answer = None;
-        inside.question = Some(Question {
-            name: clash.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            arriving: side(clash.arriving),
-            there: side(clash.there),
-        });
+        inside.question = Some(question);
         // `stop` does not hold the lock while it notifies, so it could go by unnoticed.
         let answer = loop {
             if self.control.is_cancelled() {
@@ -492,6 +531,9 @@ impl Judge for Shared {
                 .0;
         };
         inside.question = None;
+        drop(inside);
+        // Before anything happens to the files: nobody may still have them open.
+        drop((one, other));
         answer
     }
 }

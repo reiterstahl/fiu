@@ -11,7 +11,7 @@
 //! So, wherever it is cut, there is always at least one whole file.
 
 use super::file::{Seen, failed, is_taken, patiently, rejected};
-use super::tree::{Record, is_link, is_system, nearest, numbered, overlaps};
+use super::tree::{Record, free_name, is_link, is_system, nearest, overlaps};
 use super::{
     Clash, Decision, Doing, Outcome, Rejection, Request, Side, Stage, Stay, Summary, Trouble,
 };
@@ -193,7 +193,16 @@ impl Shift<'_> {
                 return false;
             }
             let path = record.shown(to);
-            let clash = Clash { path: &path, arriving: &found, there: &seen.metadata };
+            let source = record.shown(from);
+            let folder = to.parent().unwrap_or(to);
+            let name = to.file_name().unwrap_or_default();
+            let clash = Clash {
+                path: &path,
+                source: &source,
+                arriving: &found,
+                there: &seen.metadata,
+                free_name: &|naming| free_name(request, folder, name, naming).ok(),
+            };
             let decision = match request.judge {
                 Some(judge) => judge.decide(&clash),
                 None => {
@@ -223,16 +232,16 @@ impl Shift<'_> {
                     };
                     self.settled(result, from, to, size)
                 }
-                Some(Decision::KeepBoth) => {
-                    let name = to.file_name().unwrap_or_default();
-                    let mut number = 2;
-                    loop {
-                        let free = to.with_file_name(numbered(name, number));
+                Some(Decision::KeepBoth(naming)) => {
+                    // Names are tried without asking first: only one can win.
+                    for name in naming.names(name) {
+                        let free = to.with_file_name(name);
                         match win32::rename_new(&file, &free) {
-                            Err(e) if is_taken(&e) => number += 1,
-                            result => break self.settled(result, from, &free, size),
+                            Err(e) if is_taken(&e) => {}
+                            result => return self.settled(result, from, &free, size),
                         }
                     }
+                    false
                 }
             };
         }

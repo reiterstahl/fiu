@@ -5,7 +5,7 @@ use crate::looks::{Looks, Shade};
 use crate::pace::{Pace, Reached};
 use crate::runner::{Again, End, Failure, Job, Phase, Question, Route, Running, Sight, Wish};
 use crate::words;
-use fiu_core::copy::{Decision, Snapshot, Summary};
+use fiu_core::copy::{Decision, Naming, Snapshot, Summary};
 use fiu_core::operation::{Store, Unfinished};
 use fiu_core::volume::Place;
 use std::collections::VecDeque;
@@ -203,6 +203,10 @@ pub struct App {
     closing_after: bool,
     asking_to_forget: Option<u64>,
     pub same_for_all: bool,
+    /// How the new one is called when both stay.
+    pub naming: Naming,
+    /// The button with the mouse over it, or chosen with the keyboard.
+    pub over: Option<Button>,
     /// Since when it waits to close.
     closing: Option<Instant>,
 }
@@ -237,6 +241,8 @@ impl App {
             closing_after: false,
             asking_to_forget: None,
             same_for_all: false,
+            naming: Naming::default(),
+            over: None,
             closing: None,
         };
         app.look_for_drives();
@@ -537,7 +543,7 @@ impl App {
                 running.answer(Decision::Replace, self.same_for_all);
             }
             (Button::KeepBoth, Some(running)) => {
-                running.answer(Decision::KeepBoth, self.same_for_all);
+                running.answer(Decision::KeepBoth(self.naming), self.same_for_all);
             }
             (Button::SameForAll, _) => self.same_for_all ^= true,
             (Button::OpenFolder, _) => {
