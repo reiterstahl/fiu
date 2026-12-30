@@ -22,6 +22,8 @@ pub struct Theme {
     pub pressed: Color,
     pub alert: Color,
     pub alert_back: Color,
+    /// What was read back and is the same.
+    pub good: Color,
     /// How strong the curve is.
     strength: f32,
 }
@@ -37,6 +39,7 @@ pub const LIGHT: Theme = Theme {
     pressed: Color(0xC9_CED8),
     alert: Color(0xA3_2A10),
     alert_back: Color(0xFF_F0EC),
+    good: Color(0x12_7A38),
     strength: 0.2,
 };
 
@@ -51,6 +54,7 @@ pub const DARK: Theme = Theme {
     pressed: Color(0x50_5665),
     alert: Color(0xFF_9A84),
     alert_back: Color(0x2B_211F),
+    good: Color(0x3F_D07A),
     strength: 0.32,
 };
 
@@ -66,6 +70,7 @@ pub const OLED: Theme = Theme {
     pressed: Color(0x3A_3E4A),
     alert: Color(0xFF_9A84),
     alert_back: Color(0),
+    good: Color(0x3F_D07A),
     strength: 0.34,
 };
 
@@ -76,6 +81,7 @@ impl Theme {
             Tone::Soft => self.soft,
             Tone::Alert => self.alert,
             Tone::Accent => accent,
+            Tone::Good => self.good,
             Tone::Faded => self.background.towards(self.soft, FADED),
             Tone::OnAccent(false) => ink_over(accent),
             Tone::OnAccent(true) => ink_over(self.background.towards(accent, FADED)),
@@ -97,14 +103,28 @@ pub struct Motion {
     finished: f32,
     /// From gray to the color.
     life: f32,
+    /// From that color to the green of what was checked.
+    checked: f32,
+    /// Where the light that goes over the curve is, how fast it goes and how much it is seen.
     shine: f32,
+    speed: f32,
+    glow: f32,
     /// The person asked Windows for less movement.
     pub calm: bool,
 }
 
 impl Motion {
     pub fn new(calm: bool) -> Self {
-        Self { copied: 0.0, finished: 0.0, life: 1.0, shine: 0.0, calm }
+        Self {
+            copied: 0.0,
+            finished: 0.0,
+            life: 1.0,
+            checked: 0.0,
+            shine: 0.0,
+            speed: 0.0,
+            glow: 0.0,
+            calm,
+        }
     }
 
     pub fn advance(&mut self, view: &View, speed: f64, time: Duration) {
@@ -122,9 +142,13 @@ impl Motion {
         self.copied = ease(fresh(self.copied, copied), copied, 10.0);
         self.finished = ease(fresh(self.finished, finished), finished, 10.0).min(self.copied);
         self.life = ease(self.life, f32::from(view.bar.alive), 7.0);
-        if view.bar.alive {
-            let fast = ((speed.max(1.0).log10() as f32 - 7.0) / 2.4).clamp(0.0, 1.0);
-            self.shine = (self.shine + time * (0.22 + 1.1 * fast)) % 1.5;
+        self.checked = ease(self.checked, f32::from(view.bar.checked), 7.0);
+        self.glow = ease(self.glow, f32::from(view.bar.is_going()), 7.0);
+        // A drive that stops for a moment, as they do at the end, does not make it stumble.
+        let fast = ((speed.max(1.0).log10() as f32 - 7.0) / 2.4).clamp(0.0, 1.0);
+        self.speed = ease(self.speed, fast, 1.5);
+        if self.glow > 0.0 {
+            self.shine = (self.shine + time * (0.45 + 0.85 * self.speed)) % 1.5;
         }
     }
 
@@ -133,6 +157,8 @@ impl Motion {
         self.copied != view.bar.copied
             || self.finished != view.bar.finished
             || self.life != f32::from(view.bar.alive)
+            || self.checked != f32::from(view.bar.checked)
+            || self.glow != f32::from(view.bar.is_going())
     }
 }
 
@@ -169,6 +195,7 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
             Paint::AlertBack => (theme.alert_back, 1.0),
             Paint::Rail => (theme.rail, 1.0),
             Paint::Accent(alpha) => (accent, alpha),
+            Paint::Good(alpha) => (theme.good, alpha),
             Paint::Gray(alpha) => (GRAY, alpha),
         };
         canvas.rect(at, color, alpha);
@@ -181,10 +208,10 @@ pub fn paint(canvas: &mut Canvas, scene: &Scene) {
     if view.bar.copied > 0.0 || motion.copied > 0.0 || view.bar.state != crate::view::State::Nothing
     {
         let line = |part: f32| Rect::new(0.0, LINE - 3.0, WIDTH * part, 3.0).scaled(scale);
-        let color = GRAY.towards(accent, motion.life);
+        let [copied, finished] = colors(scene);
         canvas.rect(line(1.0), theme.rail, 1.0);
-        canvas.rect(line(motion.copied), color, 0.4);
-        canvas.rect(line(motion.finished), color, 1.0);
+        canvas.rect(line(motion.copied), copied, 0.4);
+        canvas.rect(line(motion.finished), finished, 1.0);
     }
     // 14 px high, as wide as its proportion asks.
     let size = 14.0 / 134.0 * scale;
@@ -277,33 +304,42 @@ fn frame(canvas: &mut Canvas, r: Rect, color: Color, width: f32) {
     }
 }
 
+/// Of what is copied, and of what is finished.
+fn colors(scene: &Scene) -> [Color; 2] {
+    let motion = scene.motion;
+    let finished = scene.accent.towards(scene.theme.good, motion.checked);
+    [scene.accent, finished].map(|color| GRAY.towards(color, motion.life))
+}
+
 /// The speed at every moment of the copy, as a silhouette behind the words.
 fn curve(canvas: &mut Canvas, scene: &Scene) {
-    let &Scene { theme, accent, motion, scale, .. } = scene;
+    let &Scene { theme, motion, scale, .. } = scene;
     let Some((pace, total)) = scene.curve.filter(|(pace, _)| pace.has_curve()) else { return };
     let width = canvas.width as f32;
     let (copied, finished) = (motion.copied * width, motion.finished * width);
     if copied < 1.0 {
         return;
     }
-    let color = GRAY.towards(accent, motion.life);
+    let [on_its_way, done] = colors(scene);
     let bottom = LINE * scale;
     let heights: Vec<f32> =
         pace.curve(total, canvas.width).iter().map(|part| bottom - 40.0 * scale * part).collect();
     let center = motion.shine * (copied + 160.0 * scale) - 80.0 * scale;
     let (from, peak, until) = (center - 90.0 * scale, center + 6.0 * scale, center + 30.0 * scale);
-    let shines = !motion.calm && scene.view.bar.alive;
+    let shines = !motion.calm && motion.glow > 0.0;
     for x in 0..(copied.ceil() as usize).min(canvas.width) {
         let at = x as f32 + 0.5;
         // The part of this column that is already copied, and that is already finished.
         let (is_copied, is_finished) =
             ((copied - x as f32).clamp(0.0, 1.0), (finished - x as f32).clamp(0.0, 1.0));
+        let color = on_its_way.towards(done, is_finished);
         let mut alpha = theme.strength * 0.5 * is_copied;
         alpha += (1.0 - alpha) * theme.strength * 0.5 * is_finished;
         if shines && at > from && at < until {
             let glow =
                 if at < peak { (at - from) / (peak - from) } else { (until - at) / (until - peak) };
-            alpha += (1.0 - alpha) * glow * theme.strength * 0.75 * motion.life * is_copied;
+            let glow = glow * motion.glow * motion.life;
+            alpha += (1.0 - alpha) * glow * theme.strength * 0.75 * is_copied;
         }
         let top = heights[x];
         let (first, end) = (top.max(0.0) as usize, (bottom as usize).min(canvas.height));
@@ -362,6 +398,55 @@ fn drawing(icon: Icon, scale: f32) -> Vec<(Shape, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::{Bar, State};
+
+    fn showing(bar: Bar) -> View {
+        View {
+            height: 100.0,
+            title: String::new(),
+            fills: Vec::new(),
+            texts: Vec::new(),
+            signs: Vec::new(),
+            portraits: Vec::new(),
+            controls: Vec::new(),
+            bar,
+        }
+    }
+
+    #[test]
+    fn the_light_does_not_stumble_and_everything_rests_at_the_end() {
+        let bar =
+            Bar { copied: 1.0, finished: 0.5, alive: true, checked: true, state: State::Going };
+        let (mut view, mut motion) = (showing(bar), Motion::new(false));
+        let frame = Duration::from_millis(16);
+        for _ in 0..200 {
+            motion.advance(&view, 1.5e9, frame);
+        }
+        // The drive stops for a moment.
+        let step = |motion: &mut Motion, speed| {
+            let before = motion.shine;
+            motion.advance(&view, speed, frame);
+            (motion.shine - before).rem_euclid(1.5)
+        };
+        let usual = step(&mut motion, 1.5e9);
+        let mut last = usual;
+        for _ in 0..60 {
+            let now = step(&mut motion, 0.0);
+            assert!(now > last * 0.95 && now > usual * 0.3, "{now} {last} {usual}");
+            last = now;
+        }
+        // It is over: it gets to the end without hurry, and then nothing else moves.
+        view.bar = Bar { finished: 1.0, state: State::Nothing, ..bar };
+        let mut frames = 0;
+        while motion.is_moving(&view) {
+            motion.advance(&view, 0.0, frame);
+            frames += 1;
+        }
+        assert!((30..120).contains(&frames), "{frames}");
+        let shine = motion.shine;
+        motion.advance(&view, 0.0, frame);
+        assert_eq!((motion.shine, motion.finished, motion.checked), (shine, 1.0, 1.0));
+    }
 
     #[test]
     fn the_edge_goes_all_around_and_follows_the_corners() {

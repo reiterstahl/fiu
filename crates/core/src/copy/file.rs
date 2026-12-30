@@ -16,6 +16,7 @@
 
 use super::patience::{self, Event, ask, ask_for, at_a_glance, let_go};
 use super::progress::Follow;
+use super::tree::Turn;
 use super::{Doing, Leftover, Outcome, Rejection, Report, Request, Side, Stage, Verify};
 use crate::checkpoint::Step;
 use crate::cloud;
@@ -69,7 +70,7 @@ pub fn copy_file(request: &Request) -> Report {
 
 /// The same, once its real paths are known.
 pub(super) fn copy_located(request: &Request, source: &Path, destination: &Path) -> Report {
-    let mut report = copy_one(request, source, destination, Path::new(""), true, None);
+    let mut report = copy_one(request, source, destination, Path::new(""), true, None, None);
     let compared = matches!(
         report.outcome,
         Outcome::Published { compared: true, .. } | Outcome::Confirmed { .. }
@@ -148,6 +149,7 @@ pub(super) fn copy_one(
     relative: &Path,
     may_exist: bool,
     over: Option<&Seen>,
+    turn: Option<&Turn>,
 ) -> Report {
     request.progress.started(source_path);
     if may_exist
@@ -163,7 +165,7 @@ pub(super) fn copy_one(
     if over.is_none() {
         count_again(request, relative);
     }
-    let mut plan = match plan(request, source_path, destination, relative, may_exist, over) {
+    let mut plan = match plan(request, source_path, destination, relative, may_exist, over, turn) {
         Ok(plan) => plan,
         Err(outcome) => return Report { outcome, leftover: None },
     };
@@ -411,6 +413,7 @@ fn plan<'a>(
     relative: &'a Path,
     may_exist: bool,
     over: Option<&'a Seen>,
+    turn: Option<&'a Turn<'a>>,
 ) -> Result<Plan<'a>, Outcome> {
     if may_exist
         && over.is_none()
@@ -424,6 +427,7 @@ fn plan<'a>(
         destination,
         relative,
         over,
+        turn,
     })
 }
 
@@ -434,6 +438,8 @@ struct Plan<'a> {
     relative: &'a Path,
     /// What somebody agreed to replace.
     over: Option<&'a Seen>,
+    /// If it is one of the big ones of a folder.
+    turn: Option<&'a Turn<'a>>,
 }
 
 /// A file as it was when somebody looked at it.
@@ -677,6 +683,9 @@ fn compare(
     let size = plan.source.file_size();
     lend(request, temporary, size, |temporary| temporary.opened()?.sync_all())
         .map_err(failed(Stage::Flushing, plan.destination))?;
+    if let Some(turn) = plan.turn {
+        turn.written();
+    }
     go_on(request)?;
     lock(follow).now(Doing::Checking);
     let ready = |_| go_on(request).is_ok();
