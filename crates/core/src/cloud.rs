@@ -5,6 +5,7 @@ use std::fs::{File, Metadata};
 use std::io;
 use std::os::windows::fs::{FileExt, MetadataExt};
 use std::os::windows::io::AsRawHandle;
+use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::thread;
 use std::time::Duration;
@@ -25,13 +26,14 @@ pub fn is_away(metadata: &Metadata) -> bool {
 
 /// Reads a whole file so that Windows downloads it. `false` if it was stopped before the end.
 ///
-/// A single read may take as long as the whole download. So another thread does it, and this one can
+/// Opening it, or a single read, may take as long as the whole download. So another thread does it, and this one can
 /// interrupt it.
-pub(crate) fn bring(file: &File, may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
-    let file = file.try_clone()?;
+pub(crate) fn bring(path: &Path, may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
+    let path = path.to_owned();
     // While it is paused nobody receives, and the next block is not asked for.
     let (sender, receiver) = sync_channel(0);
     let reader = thread::Builder::new().spawn(move || {
+        let file = File::open(path)?;
         let mut block = vec![0; BLOCK];
         let mut place = 0;
         loop {
@@ -50,12 +52,19 @@ pub(crate) fn bring(file: &File, may_go_on: &dyn Fn() -> bool) -> io::Result<boo
         }
     }
     drop(receiver);
-    while is_stopped && !reader.is_finished() {
-        // SAFETY: the handle belongs to a thread that has not been joined. If it is not waiting for
-        // Windows at this moment, nothing happens, and so it is asked again.
-        unsafe { CancelSynchronousIo(reader.as_raw_handle()) };
-        thread::sleep(Duration::from_millis(5));
+    if !is_stopped {
+        let result = reader.join().unwrap_or_else(|_| Err(io::Error::other("the reader died")));
+        return result.map(|()| true);
     }
-    let result = reader.join().unwrap_or_else(|_| Err(io::Error::other("the reader died")));
-    if is_stopped { Ok(false) } else { result.map(|()| true) }
+    // Asking Windows to give up may take as long as what it was doing, so nobody waits for that. At
+    // worst that thread ends on its own when the download does.
+    thread::spawn(move || {
+        while !reader.is_finished() {
+            // SAFETY: the handle belongs to a thread that has not been joined. If it is not waiting
+            // for Windows at this moment, nothing happens, and so it is asked again.
+            unsafe { CancelSynchronousIo(reader.as_raw_handle()) };
+            thread::sleep(GLANCE);
+        }
+    });
+    Ok(false)
 }

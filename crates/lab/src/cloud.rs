@@ -6,8 +6,8 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{STATUS_SUCCESS, STATUS_UNSUCCESSFUL};
@@ -22,6 +22,9 @@ const PIECE: usize = 1 << 20;
 
 /// 01/01/2020, as Windows counts time.
 const DATE: i64 = 132_223_104_000_000_000;
+
+/// Windows gets lost if two folders come or go at once.
+static TURN: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct Provider {
@@ -122,6 +125,7 @@ impl Cloud {
         ];
         // SAFETY: zero is a valid value, and it is filled by the call.
         let mut key: CF_CONNECTION_KEY = unsafe { std::mem::zeroed() };
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: everything outlives the calls, and the provider lives until `drop` disconnects it.
         unsafe {
             let flags = CF_REGISTER_FLAG_DISABLE_ON_DEMAND_POPULATION_ON_ROOT;
@@ -210,6 +214,7 @@ impl Cloud {
 
 impl Drop for Cloud {
     fn drop(&mut self) {
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: the key is the one that connecting gave, and the path is null-terminated.
         unsafe {
             CfDisconnectSyncRoot(self.key);

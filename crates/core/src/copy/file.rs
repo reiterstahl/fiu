@@ -88,7 +88,7 @@ pub(super) fn copy_located(request: &Request, source: &Path, destination: &Path)
 pub(super) fn locate(request: &Request) -> Result<(PathBuf, PathBuf), Outcome> {
     let source_path = final_name(request.source)?;
     let destination = final_name(request.destination)?;
-    let source = Source::open(&source_path)?;
+    let source = Source::open(request, &source_path)?;
 
     let at_destination = failed(Stage::CheckingDestination, &destination);
     if let Some(error) = existing(&destination)? {
@@ -155,17 +155,12 @@ pub(super) fn copy_one(
     if over.is_none() {
         count_again(request, relative);
     }
-    let plan = match plan(source_path, destination, relative, may_exist, over) {
+    let plan = match plan(request, source_path, destination, relative, may_exist, over) {
         Ok(plan) => plan,
         Err(outcome) => return Report { outcome, leftover: None },
     };
     let size = plan.source.file_size();
     let follow = Mutex::new(request.progress.follow(source_path, size, Doing::Copying));
-    if cloud::is_away(&plan.source.metadata)
-        && let Err(outcome) = download(request, &plan, &follow)
-    {
-        return Report { outcome, leftover: None };
-    }
     let mut temporary = Temporary::of(&plan, request);
     let result = transfer(request, &plan, &mut temporary, &follow);
     let mut follow = lock(&follow);
@@ -184,14 +179,14 @@ pub(super) fn copy_one(
 }
 
 /// Before anything is created at the destination, so that there is nothing to clean if it fails.
-fn download(request: &Request, plan: &Plan, follow: &Mutex<Follow>) -> Result<(), Outcome> {
-    lock(follow).now(Doing::Downloading);
-    let is_here = cloud::bring(&plan.source.file, &|| !request.cancelled());
-    if !is_here.map_err(failed(Stage::Downloading, plan.source_path))? {
-        return Err(Outcome::Cancelled);
+fn download(request: &Request, path: &Path, size: u64) -> Result<(), Outcome> {
+    let _follow = request.progress.follow(path, size, Doing::Downloading);
+    let is_here = cloud::bring(path, &|| !request.cancelled());
+    if is_here.map_err(failed(Stage::Downloading, path))? {
+        Ok(())
+    } else {
+        Err(Outcome::Cancelled)
     }
-    lock(follow).now(Doing::Copying);
-    Ok(())
 }
 
 /// What an earlier run left there is not there anymore.
@@ -232,7 +227,7 @@ fn confirm(
     }
     // It was published just before the end, or it is not ours, or something changed since then. The
     // content decides, and in any case nothing is touched.
-    let result = Source::open(source_path).and_then(|source| {
+    let result = Source::open(request, source_path).and_then(|source| {
         let same = has_same_content(request, &source, source_path, destination)?;
         Ok(if same {
             journal.file(relative, &source.metadata, &there, true);
@@ -356,6 +351,7 @@ pub(crate) fn clean(journal: &Journal, destination: &Path) -> Vec<Leftover> {
 }
 
 fn plan<'a>(
+    request: &Request,
     source_path: &'a Path,
     destination: &'a Path,
     relative: &'a Path,
@@ -368,7 +364,13 @@ fn plan<'a>(
     {
         return Err(outcome);
     }
-    Ok(Plan { source: Source::open(source_path)?, source_path, destination, relative, over })
+    Ok(Plan {
+        source: Source::open(request, source_path)?,
+        source_path,
+        destination,
+        relative,
+        over,
+    })
 }
 
 struct Plan<'a> {
@@ -421,7 +423,11 @@ impl Seen {
 
 /// What is arriving, and whether it is the very same file that is already there.
 pub(super) fn look(path: &Path, there: &Seen) -> Result<(Metadata, bool), Outcome> {
-    let source = Source::open(path)?;
+    // Without asking to read it: it may be in the cloud, and nobody has decided yet.
+    let source = Seen::at(path)?.ok_or_else(|| rejected(path, Rejection::SourceMissing))?;
+    if source.is_link() {
+        return Err(rejected(path, Rejection::SourceIsLink));
+    }
     Ok((source.metadata, source.identity == there.identity))
 }
 
@@ -437,8 +443,15 @@ impl Source {
         self.metadata.len()
     }
 
-    fn open(path: &Path) -> Result<Self, Outcome> {
+    fn open(request: &Request, path: &Path) -> Result<Self, Outcome> {
         let at_source = failed(Stage::OpeningSource, path);
+        // Opening it to read is already asking for it.
+        if request.progress.has_away()
+            && let Ok(found) = fs::symlink_metadata(path)
+            && cloud::is_away(&found)
+        {
+            download(request, path, found.len())?;
+        }
         let file = File::options()
             .access_mode(GENERIC_READ)
             // Others may read it. Nobody can write, rename or delete it until we finish.

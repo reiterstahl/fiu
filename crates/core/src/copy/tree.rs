@@ -11,7 +11,8 @@ use super::file::{self, BIG, Seen, copy_located, copy_one, failed, final_name};
 use super::report::{
     MAX_PROBLEMS, Problem, Rejection, Report, Side, Stage, Stay, Summary, Trouble,
 };
-use super::{Clash, Decision, Doing, Judge, Leftover, Outcome, Request, Verify};
+use super::{Clash, Decision, Doing, Judge, Leftover, Outcome, Progress, Request, Verify};
+use crate::cloud;
 use crate::journal::Resolved;
 use crate::volume::{self, is_present, real_path};
 use crate::win32::{self, Identity};

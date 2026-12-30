@@ -189,6 +189,11 @@ impl Progress {
         self.away_bytes.fetch_add(bytes, Relaxed);
     }
 
+    /// Whether it is worth looking if a file is in the cloud.
+    pub(super) fn has_away(&self) -> bool {
+        self.away_bytes.load(Relaxed) > 0
+    }
+
     pub(super) fn not_away(&self, bytes: u64) {
         self.away_bytes.fetch_sub(bytes, Relaxed);
     }

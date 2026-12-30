@@ -211,6 +211,11 @@ pub fn left(seconds: f64) -> String {
     }
 }
 
+/// How much of it is still only in the cloud.
+pub fn left_to_download(bytes: u64) -> String {
+    say(format!("Faltan {}", size(bytes)), format!("{} left", size(bytes)))
+}
+
 /// How a selection is called: by its name, or by how many there are.
 pub fn items(count: usize, from: &str) -> String {
     match (is_spanish(), from.is_empty()) {
