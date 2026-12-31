@@ -654,3 +654,41 @@ fn the_same_folder_through_the_network_is_not_deleted() {
     assert!(!scene.from.exists());
     assert!(contents(&there.join("to")) == scene.all);
 }
+
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn a_matching_size_and_date_do_not_authorize_deletion() {
+    let disk = VirtualDisk::create(FileSystem::Ntfs, 400).expect(WHY);
+    let root = disk.root().unwrap();
+    for extra in [false, true] {
+        let mut scene = Scene::new(Some(&root));
+        scene.only = Some(vec!["b.txt".into()]);
+        let from = scene.from.join("b.txt");
+        let to = scene.to.join("b.txt");
+        let notes = "b.txt:notes";
+        if extra {
+            fs::write(scene.from.join(notes), "first").unwrap();
+        }
+        let change = DoAt(Step::Leaving, |_: &Path| {
+            let written = fs::metadata(&to).unwrap().modified().unwrap();
+            if extra {
+                fs::write(scene.to.join(notes), "other").unwrap();
+            } else {
+                let mut data = fs::read(&to).unwrap();
+                data[0] ^= 1;
+                fs::write(&to, data).unwrap();
+            }
+            File::options().write(true).open(&to).unwrap().set_modified(written).unwrap();
+        });
+        let summary = halfway(scene.run_with(None, &change));
+        assert_eq!(summary.removed, 0, "{summary:?}");
+        assert!(matches!(summary.problems[0].trouble, Trouble::Stays(Stay::Changed)));
+        assert_eq!(fs::read(&from).unwrap(), sample(7000));
+        if extra {
+            assert_eq!(fs::read(scene.from.join(notes)).unwrap(), b"first");
+            let again = finished(scene.run());
+            assert_eq!((again.conflicts, again.removed), (1, 0), "{again:?}");
+            assert!(from.exists());
+        }
+    }
+}

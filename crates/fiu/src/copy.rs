@@ -66,7 +66,7 @@ pub fn run(command: &Command) -> ExitCode {
             if operation.is_resumed() {
                 println!("Picking up a copy that was left halfway.");
             }
-            finish(&store, operation)
+            finish(&store, operation, command.strict)
         }
         Err(e) if is_running(&e) => {
             eprintln!("That copy is already running.");
@@ -93,16 +93,16 @@ pub fn run(command: &Command) -> ExitCode {
             if summary.rejected.is_none() {
                 eprintln!("This copy could not be written down to be picked up later: {error}");
             }
-            tell(&summary, start.elapsed())
+            tell(&summary, start.elapsed(), command.strict)
         }
     };
     ENDED.store(true, Ordering::Relaxed);
     ExitCode::from(code)
 }
 
-pub fn resume(id: Option<u64>) -> ExitCode {
+pub fn resume(id: Option<u64>, strict: bool) -> ExitCode {
     listen();
-    let code = pick_up(id).unwrap_or_else(|error| {
+    let code = pick_up(id, strict).unwrap_or_else(|error| {
         eprintln!("{error}");
         1
     });
@@ -114,7 +114,7 @@ fn store() -> io::Result<Store> {
     Store::of_this_person().ok_or_else(|| io::Error::other("there are no unfinished copies"))
 }
 
-fn pick_up(id: Option<u64>) -> io::Result<u8> {
+fn pick_up(id: Option<u64>, strict: bool) -> io::Result<u8> {
     let store = store()?;
     let unfinished = store.unfinished()?;
     let id = match (id, &unfinished[..]) {
@@ -136,7 +136,7 @@ fn pick_up(id: Option<u64>) -> io::Result<u8> {
     match store.resume(id) {
         Ok(operation) => {
             println!("{}", route(operation.order()));
-            Ok(finish(&store, operation))
+            Ok(finish(&store, operation, strict))
         }
         Err(e) if is_running(&e) => Err(io::Error::other("That copy is already running.")),
         Err(e) => Err(e),
@@ -170,7 +170,7 @@ fn route(order: &Order) -> String {
 }
 
 /// Runs it to the end. If a drive goes away and somebody is looking, it waits for that same drive.
-fn finish(store: &Store, operation: Operation) -> u8 {
+fn finish(store: &Store, operation: Operation, strict: bool) -> u8 {
     let (id, order) = (operation.id(), operation.order().clone());
     let mut operation = Some(operation);
     let mut code = 1;
@@ -180,14 +180,14 @@ fn finish(store: &Store, operation: Operation) -> u8 {
         let ran = watched(&progress, || now.run(&CONTROL, &progress, None, &Unattended));
         let side = match ran {
             Ran::Finished(summary) => {
-                let code = tell(&summary, start.elapsed());
+                let code = tell(&summary, start.elapsed(), strict);
                 if order.moves && !summary.renamed && summary.removed == 0 && code != 0 {
                     eprintln!("Not everything arrived, so no original was deleted.");
                 }
                 return code;
             }
             Ran::Halfway(summary, trouble) => {
-                code = tell(&summary, start.elapsed());
+                code = tell(&summary, start.elapsed(), strict);
                 if let Some(error) = trouble {
                     eprintln!("Not everything could be written down for later: {error}");
                 }
@@ -226,7 +226,7 @@ fn finish(store: &Store, operation: Operation) -> u8 {
 }
 
 /// Explains the result and returns the exit code.
-fn tell(summary: &Summary, time: Duration) -> u8 {
+fn tell(summary: &Summary, time: Duration, strict: bool) -> u8 {
     if let Some((path, reason)) = &summary.rejected {
         eprintln!("Not copied: {}: {reason}.", path.display());
         return USAGE;
@@ -280,13 +280,13 @@ fn tell(summary: &Summary, time: Duration) -> u8 {
         );
     }
     if summary.confirmed > 0 {
-        println!("{} were already there from before, and they are fine.", summary.confirmed);
+        println!("{} already matched the main content.", summary.confirmed);
     }
     if summary.cancelled {
         eprintln!("Cancelled. What was already copied stays.");
         return CANCELLED;
     }
-    u8::from(!summary.is_complete())
+    u8::from(!summary.is_complete() || strict && summary.stripped > 0)
 }
 
 /// Runs something while showing a line that rewrites itself five times a second, only if somebody is
@@ -335,5 +335,18 @@ fn size(bytes: u64) -> String {
     match UNITS.iter().find(|(unit, _)| bytes >= *unit) {
         Some((unit, name)) => format!("{:.1} {name}", bytes as f64 / *unit as f64),
         None => format!("{bytes} bytes"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_reports_lost_streams_without_changing_the_default() {
+        let summary = Summary { published: 1, compared: 1, stripped: 1, ..Summary::default() };
+        assert_eq!(tell(&summary, Duration::ZERO, false), 0);
+        assert_eq!(tell(&summary, Duration::ZERO, true), 1);
+        assert_eq!(tell(&Summary::default(), Duration::ZERO, true), 0);
     }
 }

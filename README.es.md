@@ -106,7 +106,7 @@ Una copia a un disco ocupado espera en una cola a la vista. Una a otro disco emp
 ### Mover
 
 - **En el mismo disco** es inmediato: solo cambian los nombres.
-- **Entre dos discos** Fiu copia todo, lo comprueba y recién al final borra los originales. Si algo no llegó bien, no borra ninguno. Al mover siempre se comprueba, aunque la comprobación esté apagada.
+- **Entre dos discos** Fiu siempre comprueba la copia antes de borrar. Si falla la copia o queda un conflicto sin resolver, no empieza a borrar. Los enlaces y los archivos que omitiste se quedan. Al borrar, Fiu vuelve a comparar cada par. Si un archivo cambió o el destino no admite sus datos adicionales, conserva ese original. Para entonces puede haber borrado otros.
 
 ### El Explorador
 
@@ -139,6 +139,12 @@ El instalador no tiene firma digital, así que SmartScreen puede mostrar una adv
 
 ```powershell
 Get-FileHash .\Instalar-Fiu-1.0.0.exe
+```
+
+Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), poniendo el número de tu versión:
+
+```powershell
+gh attestation verify .\Instalar-Fiu-x.y.z.exe --repo reiterstahl/fiu
 ```
 
 `Instalar-Fiu-1.0.0.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
@@ -217,6 +223,9 @@ fiu resume
 |---|---|
 | `--jobs 1-32` | Cuántos archivos a la vez al copiar una carpeta. De fábrica, 1 |
 | `--verify none` | Se salta la comprobación. Al mover no se acepta |
+| `--strict` | Devuelve 1 si Fiu avisa que faltan flujos adicionales, aunque se haya copiado el contenido principal. Volvé a indicarlo al retomar, por ejemplo con `fiu resume 1234 --strict` |
+
+La opción solo cambia el código de salida. El aviso excluye la marca del navegador (`Zone.Identifier`). Los permisos se siguen heredando de la carpeta de destino.
 
 Nunca sobrescribe: los archivos que ya existen quedan como están, y te los informa. El código de salida es 0 si todo se copió, 1 si algo no, 2 si los argumentos o las rutas no sirven, y 130 si se canceló.
 
@@ -224,12 +233,12 @@ Nunca sobrescribe: los archivos que ya existen quedan como están, y te los info
 
 1. **Primero, un nombre temporal.** Cada archivo se escribe como `.fiu-….tmp` junto a su destino. Lo que tiene su nombre final está entero.
 2. **Llega al disco antes de comprobarse.** Fiu le pide a Windows que mande todo al disco, y después lo vuelve a leer con `FILE_FLAG_NO_BUFFERING`. Sin eso, Windows podría contestar desde su propia memoria, y la comprobación no diría nada del disco.
-3. **El original se lee una sola vez.** Los archivos de hasta 1 MB se comparan byte por byte con lo que se leyó. Con los más grandes, Fiu calcula el BLAKE3 del original mientras Windows lo copia, y lo compara con el de la copia.
+3. **En una copia nueva, el original se lee una sola vez.** Los archivos de hasta 1 MB se comparan byte por byte con lo que se leyó. Con los más grandes, Fiu calcula el BLAKE3 del original mientras Windows lo copia, y lo compara con el de la copia.
 4. **El nombre se pone sin soltar el archivo.** Fiu comprueba el temporal y lo renombra con el mismo acceso abierto, sin dejar que nadie escriba en él en el medio. Si a último momento apareció un archivo con ese nombre, Windows rechaza el cambio y ese archivo queda como estaba.
 5. **Un registro que ayuda, pero al que no se le cree a ciegas.** Anota lo que ya está confirmado, con una suma de control en cada renglón, y se manda al disco cada cinco segundos. Tras un corte repentino, el último minuto se compara de nuevo. Si el registro se pierde, solo hay que leer más.
 6. **A los discos los conoce por su identidad**, no por su letra.
 7. **Los discos los leen ayudantes que se pueden dejar atrás.** Si el origen no dice nada en 30 segundos, Fiu deja ese archivo y sigue con el próximo. Si es el destino, espera dos minutos y deja la copia para después.
-8. **Antes de borrar un original, vuelve a mirar.** Al mover entre discos, abre el original y su copia antes de borrar cada uno. Las carpetas las quita solo si quedaron vacías.
+8. **Antes de borrar un original, vuelve a mirar.** Al mover entre discos, vuelve a leer ambos archivos y sus flujos compatibles antes de borrar cada original. Esta segunda comparación puede llevar tiempo en movimientos grandes. Las carpetas las quita solo si quedaron vacías.
 9. **Los enlaces se informan, no se siguen.** Así una copia nunca termina en un lugar que no pediste.
 
 ### Qué lo hace rápido
@@ -246,7 +255,7 @@ Esto es lo que pasó Fiu, hasta la versión 1.0.0:
 |---|---|---|
 | Windows real | Unas 200 pruebas automáticas en las máquinas con Windows de GitHub, con discos virtuales NTFS, exFAT y FAT32 y una carpeta de red de la misma máquina | Pasan todas |
 | Dos horas de interrupciones | Copias detenidas, pospuestas, cerradas a la fuerza o sin disco en momentos al azar, y después retomadas | 7314 interrupciones sobre 229 528 archivos y 532 GB: ninguno perdido ni dañado |
-| Apagones | Windows tirado abajo a propósito 21 veces en una máquina virtual, en NTFS y en exFAT | No se perdió ningún archivo. Nos llevaron a un caso de exFAT donde se podían perder nombres, ya corregido y con su propia prueba |
+| Apagones | Windows tirado abajo a propósito 21 veces en una máquina virtual, en NTFS y en exFAT | No se perdió ningún archivo. Nos llevaron a un caso de exFAT donde se podían perder nombres, ya corregido y con su propia prueba. Esto prueba lo que Windows tenía en memoria, no lo que el disco tenía en la suya |
 | Cada paso | El programa se cierra a la fuerza en cada paso del motor, uno por uno | Nunca deja medio archivo con su nombre final, y siempre se puede retomar |
 | Discos que fallan | Un disco simulado con zonas dañadas, o que deja de contestar | Solo falta lo que no se puede leer |
 | Copias alteradas | Se cambia un byte entre la escritura y la comprobación | Siempre lo nota, y el archivo nunca recibe su nombre |
@@ -278,12 +287,12 @@ Segundos desde que se da la orden hasta que el programa termina. Menos es mejor.
 - Robocopy es más rápido con archivos chicos, y no los comprueba.
 - Comprobar tiene su costo. En una PC de verdad, con 165 GB hacia un SSD externo, Fiu 0.0.13 tardó 241 segundos comprobando, y Robocopy 130 sin comprobar. Fue una sola vuelta de cada uno.
 - TeraCopy abre una ventana, y eso lleva más o menos un segundo.
-- Fiu lo hacemos nosotros, y la prueba también. Podés repetir la comparación con Robocopy usando [`tools/measure.ps1`](tools/measure.ps1). Las [muestras](docs/resultados) que guardamos son de Fiu y Robocopy; las de FastCopy y TeraCopy no se conservaron.
+- Fiu lo hacemos nosotros, y la prueba también. Podés repetir la comparación con Robocopy usando [`tools/measure.ps1`](tools/measure.ps1). Las [muestras guardadas](docs/resultados) corresponden a pruebas anteriores con archivos grandes de 256 MiB. No alcanzan para reproducir esta tabla. No conservamos las de FastCopy y TeraCopy.
 
 ## Límites conocidos
 
 - **Las carpetas compartidas de otra computadora** todavía no se probaron. Una carpeta de red de la misma computadora, sí.
-- **La memoria interna del disco.** Fiu le pide al disco que guarde todo antes de releerlo, pero no puede confirmar que lo haya hecho.
+- **La memoria interna del disco.** Fiu le pide al disco que guarde todo antes de releerlo, pero no puede confirmar que lo haya hecho. Todavía no probamos cortar la corriente de verdad. Al mover importa más, porque después el original ya no está.
 - **Sin comprobar,** un corte de luz justo después de copiar puede perder lo que Windows todavía no había escrito.
 - **En exFAT,** un corte de luz en el instante exacto de reemplazar un archivo puede dejar el disco sin ninguno de los dos nombres. NTFS lo evita.
 - **Los permisos no viajan:** cada copia toma los de la carpeta a la que llega.
@@ -370,6 +379,8 @@ El [flujo de pruebas](.github/workflows/tests.yml) las corre en GitHub, y tambi�
 - [x] [Página web](https://fiu.centeran.com/es/)
 - [x] Primera versión pública
 - [ ] Una carpeta compartida en otra computadora
+- [ ] Un corte de luz de verdad, con un disco de verdad
+- [ ] Firma de código
 - [ ] Una comparación con otros copiadores en computadoras de verdad, que cualquiera pueda repetir
 
 ## Licencia

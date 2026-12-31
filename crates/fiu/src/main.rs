@@ -7,9 +7,9 @@ mod copy;
 const HELP: &str = "\
 Fiu, a file copier that cares about your files arriving whole.
 
-Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
-       fiu move <source> <destination> [--jobs 1-32]
-       fiu resume [<id>]
+Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none] [--strict]
+       fiu move <source> <destination> [--jobs 1-32] [--strict]
+       fiu resume [<id>] [--strict]
        fiu forget <id>
 
   <source>       The file or folder to copy.
@@ -19,6 +19,9 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none]
   --verify       blake3 sends each copy to the drive, reads it back from there and compares it
                  with the source (default). none only compares sizes: it finishes sooner, and
                  Windows writes the files to the drive when it can.
+
+  --strict       Return 1 if any file lost additional data reported by Fiu. Applies to this
+                 invocation only. Use it again when resuming.
 
   move           The same, and then the originals are deleted. Inside one drive only the names
                  change. Between two, everything is verified, and nothing is deleted until
@@ -54,10 +57,20 @@ fn main() -> ExitCode {
             Ok(command) => run(&Command { moves: verb == "move", ..command }),
             Err(problem) => usage(&problem),
         },
-        Some("resume") if args.len() <= 2 => match args.get(1).map(|id| id_of(id)) {
-            Some(None) => usage("that is not the id of a copy"),
-            id => resume(id.flatten()),
-        },
+        Some("resume") => {
+            let (args, strict) = match &args[1..] {
+                [rest @ .., flag] if flag == "--strict" => (rest, true),
+                rest => (rest, false),
+            };
+            match args {
+                [] => resume(None, strict),
+                [id] => match id_of(id) {
+                    Some(id) => resume(Some(id), strict),
+                    None => usage("that is not the id of a copy"),
+                },
+                _ => usage("expected resume [<id>] [--strict]"),
+            }
+        }
         Some("forget") => match args.get(1).and_then(|id| id_of(id)) {
             Some(id) if args.len() == 2 => forget(id),
             _ => usage("forget needs the id of a copy"),
@@ -83,6 +96,7 @@ struct Command {
     compare: bool,
     jobs: usize,
     moves: bool,
+    strict: bool,
 }
 
 /// After `--`, everything is a path, even if it looks like an option.
@@ -90,10 +104,12 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let mut paths = Vec::new();
     let mut compare = true;
     let mut jobs = 1;
+    let mut strict = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--") => paths.extend(args.by_ref()),
+            Some("--strict") => strict = true,
             Some("--verify") => {
                 compare = match args.next().and_then(|value| value.to_str()) {
                     Some("blake3") => true,
@@ -123,6 +139,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         compare,
         jobs,
         moves: false,
+        strict,
     })
 }
 
@@ -131,20 +148,20 @@ use copy::{forget, resume, run};
 
 #[cfg(not(windows))]
 fn run(command: &Command) -> ExitCode {
-    let Command { source, destination, compare, jobs, moves } = command;
+    let Command { source, destination, compare, jobs, moves, strict } = command;
     eprintln!(
-        "Fiu only copies on Windows for now ({source:?}, {destination:?}, {compare}, {jobs}, {moves})"
+        "Fiu needs Windows ({source:?}, {destination:?}, {compare}, {jobs}, {moves}, {strict})"
     );
     ExitCode::FAILURE
 }
 
 #[cfg(not(windows))]
-fn resume(_: Option<u64>) -> ExitCode {
+fn resume(_: Option<u64>, _: bool) -> ExitCode {
     eprintln!("Fiu only copies on Windows for now");
     ExitCode::FAILURE
 }
 
 #[cfg(not(windows))]
 fn forget(_: u64) -> ExitCode {
-    resume(None)
+    resume(None, false)
 }

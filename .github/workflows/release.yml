@@ -1,0 +1,54 @@
+# A version begins with its tag: `git tag v1.2.3`, and then `git push origin v1.2.3`. What gets
+# published is the installer of the very run that tested it. It stays as a draft until a person
+# writes what is new and publishes it.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The tag is the version of the programs
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME and Cargo.toml says $version"
+            exit 1
+          fi
+  tests:
+    needs: version
+    uses: ./.github/workflows/tests.yml
+  # Apart, so that nothing that compiles or runs the code can publish or sign.
+  draft:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fiu
+          path: dist
+      - run: cd dist && sha256sum -- *.exe | tee SHA256SUMS.txt
+      # Anybody can check it: gh attestation verify <installer> --repo <this repository>
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.exe
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Fiu ${GITHUB_REF_NAME#v}" \
+            --notes "[Compiled on GitHub · Compilado en GitHub]($RUN) · \`SHA256SUMS.txt\`"

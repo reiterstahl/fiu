@@ -34,6 +34,7 @@ pub enum Outcome {
     /// An earlier run of this same copy had left it done, and it is still fine.
     Confirmed {
         bytes: u64,
+        stripped: bool,
     },
     /// Something already had that name. It was not touched.
     Conflict {

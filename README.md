@@ -106,7 +106,7 @@ A copy to a drive that is busy waits in line, in sight. One to another drive sta
 ### Moving
 
 - **Inside one drive** it is immediate: only the names change.
-- **Between two drives** Fiu copies everything, checks it, and only then deletes the originals. If something did not arrive well, it deletes none. A move is always checked, even with checking turned off.
+- **Between two drives** Fiu always verifies the copy first. A copy failure or unresolved conflict stops deletion. Links and files you skipped stay behind. During cleanup Fiu checks each pair again. If a file has changed or the destination cannot keep its additional data, that original stays. Other originals may already have been removed.
 
 ### Explorer
 
@@ -139,6 +139,12 @@ The installer is not code-signed, so Windows SmartScreen may show a warning. It 
 
 ```powershell
 Get-FileHash .\Instalar-Fiu-1.0.0.exe
+```
+
+Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), putting the number of your version:
+
+```powershell
+gh attestation verify .\Instalar-Fiu-x.y.z.exe --repo reiterstahl/fiu
 ```
 
 `Instalar-Fiu-1.0.0.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
@@ -217,6 +223,9 @@ fiu resume
 |---|---|
 | `--jobs 1-32` | How many files at once when copying a folder. The default is 1 |
 | `--verify none` | Skips the checking. Moving does not accept it |
+| `--strict` | Return 1 for reported loss of additional streams, even if the main data arrived. Use it again on resume, e.g. `fiu resume 1234 --strict` |
+
+This option changes the exit status only. Fiu excludes the browser mark (`Zone.Identifier`) from this warning. Permissions are still inherited from the destination folder.
 
 It never overwrites: files that already exist stay as they are and are reported. The exit code is 0 if everything was copied, 1 if something was not, 2 if the arguments or paths are wrong, and 130 if it was cancelled.
 
@@ -224,12 +233,12 @@ It never overwrites: files that already exist stay as they are and are reported.
 
 1. **A temporary name first.** Each file is written as `.fiu-….tmp` next to its destination. Anything with a final name is whole.
 2. **It reaches the drive before being checked.** Fiu asks Windows to send everything to the drive, and then reads it back with `FILE_FLAG_NO_BUFFERING`. Without that, Windows could answer from its own memory and the check would say nothing about the drive.
-3. **The original is read only once.** Files up to 1 MB are compared byte by byte with what was read. For larger ones, Fiu works out the BLAKE3 hash of the original while Windows copies it, and compares it with that of the copy.
+3. **During a fresh copy, the original is read once.** Files up to 1 MB are compared byte by byte with what was read. For larger ones, Fiu works out the BLAKE3 hash of the original while Windows copies it, and compares it with that of the copy.
 4. **The name is given without letting go.** Fiu checks the temporary file and renames it through the same open handle, without letting anyone else write to it in between. If a file with that name showed up at the last moment, Windows refuses the change and that file stays as it was.
 5. **A journal that helps, but is never trusted blindly.** It records what has been confirmed, with a checksum on each entry, and is sent to the drive every five seconds. After a sudden shutdown, the last minute is compared again. Losing the journal only means reading more.
 6. **Drives are known by their identity**, not by their letter.
 7. **Disks are read by helpers that can be left behind.** If the source says nothing for 30 seconds, Fiu leaves that file and goes on with the next. If it is the destination, it waits two minutes and leaves the copy for later.
-8. **Before deleting an original, it looks again.** When moving between drives, it opens the original and its copy before deleting each one. It removes folders only if they are empty.
+8. **Before deleting an original, it looks again.** When moving between drives, Fiu rereads both files, including supported named streams, before deleting each original. This extra pass can take time on large moves. It removes folders only if they are empty.
 9. **Links are reported, not followed.** That way a copy never ends up somewhere you did not ask for.
 
 ### What makes it fast
@@ -246,7 +255,7 @@ This is what Fiu has gone through, up to version 1.0.0:
 |---|---|---|
 | Real Windows | Some 200 automatic tests on GitHub's Windows machines, with virtual NTFS, exFAT and FAT32 disks and a network folder of the same machine | All pass |
 | Two hours of interruptions | Copies stopped, postponed, killed or left without a drive at random moments, and then resumed | 7,314 interruptions over 229,528 files and 532 GB: none lost or damaged |
-| Sudden shutdowns | Windows brought down on purpose 21 times in a virtual machine, on NTFS and exFAT | No file was lost. They led us to a case on exFAT where names could be lost, now fixed and with its own test |
+| Sudden shutdowns | Windows brought down on purpose 21 times in a virtual machine, on NTFS and exFAT | No file was lost. They led us to a case on exFAT where names could be lost, now fixed and with its own test. This tests what Windows had in memory, not what the drive had in its own |
 | Every step | The program is killed at each step of the engine, one by one | It never leaves half a file with a final name, and it can always resume |
 | Faulty disks | A simulated disk with damaged areas, or that stops answering | Only what cannot be read is missing |
 | Altered copies | A byte is changed between writing and checking | Always noticed, and the file never gets its name |
@@ -278,12 +287,12 @@ Seconds from giving the order until the program ends. Lower is better.
 - Robocopy is faster with small files, and it does not check them.
 - Checking has a cost. On a real PC, with 165 GB to an external SSD, Fiu 0.0.13 took 241 seconds checking, and Robocopy 130 without checking. It was a single round of each.
 - TeraCopy opens a window, which takes about a second.
-- We make Fiu and we ran the test. You can repeat the comparison with Robocopy using [`tools/measure.ps1`](tools/measure.ps1). The [samples](docs/resultados) we saved are from Fiu and Robocopy; those of FastCopy and TeraCopy were not kept.
+- We make Fiu and we ran the test. You can repeat the comparison with Robocopy using [`tools/measure.ps1`](tools/measure.ps1). The [saved samples](docs/resultados) cover earlier runs with 256 MiB files. They do not reproduce this table. We did not keep the FastCopy and TeraCopy samples.
 
 ## Known limits
 
 - **Shared folders on another computer** have not been tried yet. A network folder of the same computer has.
-- **The memory inside the drive.** Fiu asks the drive to store everything before reading it back, but it cannot confirm that it did.
+- **The memory inside the drive.** Fiu asks the drive to store everything before reading it back, but it cannot confirm that it did. We have not tried a real power cut yet. It matters more when moving, because afterwards the original is gone.
 - **Without checking,** a power cut right after copying can lose what Windows had not written yet.
 - **On exFAT,** a power cut at the exact moment of replacing a file can leave the drive without either of the two names. NTFS prevents it.
 - **Permissions do not travel:** each copy takes those of the folder it arrives in.
@@ -370,6 +379,8 @@ The [tests workflow](.github/workflows/tests.yml) runs them on GitHub, and also 
 - [x] [Website](https://fiu.centeran.com/)
 - [x] First public version
 - [ ] A shared folder on another computer
+- [ ] A real power cut, with a real drive
+- [ ] Code signing
 - [ ] A comparison with other copiers on real computers, that anyone can repeat
 
 ## License

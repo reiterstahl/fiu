@@ -1649,7 +1649,7 @@ mod tests {
     #[test]
     fn a_file_is_taken_out_while_it_asks_about_another() {
         let mut scene = Scene::new();
-        fs::write(scene.folder.join("loose 2.txt"), "loose 2").unwrap();
+        fs::write(scene.folder.join("loose 2.txt"), "loose 2.txt".repeat(1000)).unwrap();
         fs::write(scene.folder.join("backup/loose.txt"), "mine").unwrap();
         fs::write(scene.folder.join("backup/loose 2.txt"), "mine").unwrap();
         scene.drop_on_backup(&["loose.txt", "loose 2.txt", "photos"]);
@@ -1657,21 +1657,28 @@ mod tests {
         let list = scene.app.lanes[0].list.as_mut().unwrap();
         list.show();
         scene.until(|app| !app.lanes[0].list.as_ref().unwrap().is_reading());
-        // The one that waits behind that question, and the folder that is already there.
+        // Either worker can reach the question first. Leave the other file out.
+        let Panel::Question(question) = scene.app.lanes[0].panel() else { panic!() };
+        let (asked, waiting) = match question.name.as_str() {
+            "loose.txt" => ("loose.txt", "loose 2.txt"),
+            "loose 2.txt" => ("loose 2.txt", "loose.txt"),
+            name => panic!("unexpected question about {name}"),
+        };
         let list = scene.app.lanes[0].list.as_mut().unwrap();
         let place = |list: &List, name: &str| {
             list.rows.iter().position(|row| row.path() == Some(Path::new(name))).unwrap()
         };
-        let other = place(list, "loose 2.txt");
+        let other = place(list, waiting);
         list.take_out(other);
-        assert_eq!(list.unwanted.list(), [Path::new("loose 2.txt")]);
+        assert_eq!(list.unwanted.list(), [Path::new(waiting)]);
         scene.press(Button::Replace);
         scene.until(|app| !app.is_busy());
         assert_ended(&scene.app, Ending::Whole);
         assert_eq!(scene.app.lanes[0].done.as_ref().unwrap().taken_out, 1);
-        assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
-        assert_eq!(scene.reads("loose 2.txt"), "mine");
-        assert_eq!(fs::read_to_string(scene.folder.join("loose 2.txt")).unwrap(), "loose 2");
+        assert_eq!(scene.reads(asked), asked.repeat(1000));
+        assert_eq!(scene.reads(waiting), "mine");
+        let original = fs::read_to_string(scene.folder.join(waiting)).unwrap();
+        assert_eq!(original, waiting.repeat(1000));
         assert!(Scene::store(&scene.folder).unfinished().unwrap().is_empty());
     }
 

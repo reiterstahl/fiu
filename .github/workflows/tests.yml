@@ -1,8 +1,9 @@
 # Real Windows with NTFS and exFAT: Wine cannot stand in for them. It runs on pull requests that
-# change something other than documents.
+# change something other than documents, and before each version.
 name: Tests
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths-ignore: ["**.md", "docs/**", "arte/**"]
 permissions:
@@ -17,7 +18,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
@@ -27,7 +28,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 16
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Virtual disks and network folders
@@ -69,13 +70,13 @@ jobs:
             if ($info.ProductVersion -ne $version) { throw "$($file.Name) says $($info.ProductVersion)" }
             if ($info.LegalCopyright[10] -ne [char]0xA9) { throw "$($file.Name): $($info.LegalCopyright)" }
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fiu
           path: dist/*.exe
           retention-days: 7
       # Without the installer, to know which of them an antivirus complains about.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fiu-programs
           path: |
