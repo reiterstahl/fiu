@@ -3,7 +3,7 @@
 
 use crate::app::{
     App, Asking, Button, Ending, Lane, Panel, Pending, Retry, Spot, is_last_check, is_watched,
-    parts, settled, work,
+    part_done, parts, settled, work,
 };
 use crate::canvas::Rect;
 use crate::list::{List, Note, ROWS, Row};
@@ -700,11 +700,12 @@ fn actions(app: &App, lane: &Lane, b: &mut Builder, y: f32, items: &[Item]) {
 fn going(app: &App, lane: &Lane, b: &mut Builder) {
     let Some(sight) = &lane.sight else { return };
     let numbers = &lane.numbers;
-    let (copied, finished) = parts(&sight.now, sight.verifies);
-    let (done, all) = work(numbers, sight.verifies);
+    let moves = lane.is_moving_away();
+    let (copied, finished) = parts(&sight.now, sight.verifies, moves);
+    let (done, all) = work(numbers, sight.verifies, moves);
     let whole = numbers.all_found && numbers.found_bytes > 0;
-    let there = (settled(numbers) + done).min(numbers.found_bytes);
-    let readable = part(there, numbers.found_bytes.max(1));
+    let there = settled(numbers) + done;
+    let readable = part_done(numbers, sight.verifies, moves);
     let route = (sight.route.from.as_str(), sight.route.to.as_str());
     let waiting = sight.phase == Phase::Waiting;
 
@@ -727,8 +728,7 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     };
     let (below, right, right_below) =
         if numbers.leaving && !sight.stopping && !waiting && !sight.paused {
-            let gone = words::part_files(numbers.removed_files, numbers.found_files);
-            (words::all_arrived().into(), words::removing().into(), gone)
+            (words::goes_if_same().into(), words::checking_again().into(), left)
         } else if sight.stopping {
             let how = if sight.postponing { words::postponing() } else { words::finishing() };
             (words::what_arrived_stays().into(), how.into(), String::new())
@@ -864,7 +864,7 @@ fn done(app: &App, lane: &Lane, b: &mut Builder) {
     let route = (done.route.from.as_str(), done.route.to.as_str());
     b.header(&below, (right, tone), right_below, Some(route));
     let troubles = lane.troubles();
-    let (mut copied, mut finished) = parts(last, done.verifies);
+    let (mut copied, mut finished) = parts(last, done.verifies, false);
     if whole {
         (copied, finished) = (1.0, 1.0);
     }
@@ -1340,7 +1340,7 @@ fn file(
     let status = if is_out {
         if shown.moves { words::not_moved() } else { words::not_copied() }.to_owned()
     } else if let Some(file) = active {
-        let done = if file.doing == Doing::Checking { file.compared } else { file.copied };
+        let done = if is_checking(file) { file.compared } else { file.copied };
         let doing = if shown.alive { words::doing(file.doing) } else { words::active_halfway() };
         format!("{doing}, {}", percent(part(done, file.size)))
     } else if is_folder {
@@ -1377,7 +1377,7 @@ fn active(b: &mut Builder, y: f32, file: &Active, alive: bool) {
         _ if !alive && file.copied < file.size => words::active_halfway(),
         doing => words::doing(doing),
     };
-    let done = if file.doing == Doing::Checking { file.compared } else { file.copied };
+    let done = if is_checking(file) { file.compared } else { file.copied };
     let mut right = RIGHT;
     if file.size > 0 {
         let at = Rect::new(RIGHT - 40.0, y, 40.0, 18.0);
@@ -1391,7 +1391,11 @@ fn active(b: &mut Builder, y: f32, file: &Active, alive: bool) {
     let name = file.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     b.line(name, y, right - width - 14.0, Font::Normal, Tone::Ink);
     let (copied, compared) = (part(file.copied, file.size), part(file.compared, file.size));
-    b.progress(y + 23.0, copied, compared, alive, file.doing == Doing::Checking);
+    b.progress(y + 23.0, copied, compared, alive, is_checking(file));
+}
+
+fn is_checking(file: &Active) -> bool {
+    matches!(file.doing, Doing::Checking | Doing::CheckingAgain)
 }
 
 /// Returns where the next thing goes.
@@ -1713,7 +1717,7 @@ mod tests {
         (app.lanes[0].numbers.leaving, app.lanes[0].numbers.found_files) = (true, 1_234_567);
         app.lanes[0].numbers.removed_files = 1_234_566;
         let leaving = look(&app);
-        assert!(leaving.texts.iter().any(|text| text.words == words::removing()));
+        assert!(leaving.texts.iter().any(|text| text.words == words::checking_again()));
         app.lanes[0].numbers = was;
         let press = |app: &mut App, button| {
             press_first(app, button);

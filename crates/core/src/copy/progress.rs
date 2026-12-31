@@ -40,6 +40,7 @@ pub struct Progress {
     conflicts: AtomicU64,
     errors: AtomicU64,
     leaving: AtomicBool,
+    checked_again: AtomicU64,
     removed_files: AtomicU64,
     files: Mutex<Files>,
     problems: Mutex<Vec<Arc<Problem>>>,
@@ -79,6 +80,8 @@ pub enum Doing {
     Recovering,
     Copying,
     Checking,
+    /// Everything arrived, and it is compared once more before its original goes away.
+    CheckingAgain,
 }
 
 /// A file that has just arrived.
@@ -120,6 +123,8 @@ pub struct Snapshot {
     pub silent: bool,
     /// Everything arrived, and now it takes the originals away.
     pub leaving: bool,
+    /// Of originals that were compared with their copy once more, whether they went away or not.
+    pub checked_again_bytes: u64,
     pub removed_files: u64,
     /// The last file that was started, by its real path. Only its name is fit to be shown.
     pub current: PathBuf,
@@ -192,6 +197,7 @@ impl Progress {
             errors: self.errors.load(Relaxed),
             silent: self.waiting.load(Relaxed) > 0,
             leaving: self.leaving.load(Relaxed),
+            checked_again_bytes: self.checked_again.load(Relaxed),
             removed_files: self.removed_files.load(Relaxed),
             current: files.current.clone(),
             active: files.active.iter().map(|(_, file)| file.clone()).collect(),
@@ -302,6 +308,19 @@ impl Progress {
         self.leaving.store(true, Relaxed);
     }
 
+    /// Follows an original while it is compared with its copy once more.
+    pub(super) fn checks_again(
+        &self,
+        path: &Path,
+        relative: Option<&Path>,
+        size: u64,
+    ) -> Again<'_> {
+        // What arrived was already counted, and this one adds nothing to it.
+        let follow = self.follow(path, relative, size, Doing::CheckingAgain);
+        follow.change(|file| file.copied = size);
+        Again { follow, read: AtomicU64::new(0) }
+    }
+
     pub(super) fn removed(&self) {
         self.removed_files.fetch_add(1, Relaxed);
     }
@@ -357,6 +376,29 @@ enum End {
     Forgotten,
     Published,
     Halfway,
+}
+
+/// An original that is compared with its copy once more. Both are read, one after the other.
+pub(super) struct Again<'a> {
+    follow: Follow<'a>,
+    read: AtomicU64,
+}
+
+impl Again<'_> {
+    pub fn read(&self, bytes: u64) {
+        let before = self.read.fetch_add(bytes, Relaxed);
+        let compared = (before + bytes) / 2;
+        self.follow.progress.checked_again.fetch_add(compared - before / 2, Relaxed);
+        self.follow.change(|file| file.compared = compared);
+    }
+}
+
+impl Drop for Again<'_> {
+    fn drop(&mut self) {
+        // Whatever happened with it, it is over.
+        let rest = self.follow.size.saturating_sub(*self.read.get_mut() / 2);
+        self.follow.progress.checked_again.fetch_add(rest, Relaxed);
+    }
 }
 
 pub(super) struct Follow<'a> {

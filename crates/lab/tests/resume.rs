@@ -290,6 +290,44 @@ fn a_settled_entry_does_not_vouch_for_other_streams() {
     }
 }
 
+/// Everything that is downloaded has a note that says so. It is no reason to read all of it again,
+/// nor to need it for ourselves.
+fn a_note_does_not_make_it_be_read_again(scene: &Scene, stripped: u64) {
+    let file = "0.bin";
+    fs::write(scene.from.join("0.bin:notes"), "first").unwrap();
+    fs::write(scene.from.join("0.bin:Zone.Identifier"), "[ZoneTransfer]").unwrap();
+    let busy = File::options().append(true).open(scene.from.join("inner/1.bin")).unwrap();
+    let ran = run(scene.begin(1));
+    let Ran::Halfway(before, None) = ran else { panic!("{ran:?}") };
+    assert_eq!((before.errors, before.stripped), (1, stripped), "{before:?}");
+    drop(busy);
+
+    // Whoever tried to read the main content of the copy could not. And the original is in use.
+    let mut options = File::options();
+    let held = options.access_mode(0x8000_0000).share_mode(0).open(scene.to.join(file)).unwrap();
+    let in_use = File::options().append(true).open(scene.from.join(file)).unwrap();
+    let summary = finished(run(scene.pick_up()));
+    drop((held, in_use));
+    assert_eq!((summary.conflicts, summary.errors), (0, 0), "{summary:?}");
+    assert_eq!((summary.published, summary.stripped), (1, stripped), "{summary:?}");
+}
+
+#[test]
+fn a_note_on_what_was_confirmed_is_checked_alone() {
+    let scene = Scene::new();
+    a_note_does_not_make_it_be_read_again(&scene, 0);
+    assert_eq!(fs::read(scene.to.join("0.bin:notes")).unwrap(), b"first");
+}
+
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn a_note_that_does_not_fit_there_is_told_again() {
+    let disk = VirtualDisk::create(FileSystem::ExFat, 64).unwrap();
+    let mut scene = Scene::new();
+    scene.to = disk.root().unwrap().join("to");
+    a_note_does_not_make_it_be_read_again(&scene, 1);
+}
+
 #[test]
 fn what_changed_in_the_meantime_is_respected() {
     let scene = Scene::new();
