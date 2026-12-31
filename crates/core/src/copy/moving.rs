@@ -492,9 +492,10 @@ impl Leave<'_> {
             record.failed(from, Stage::Removing, error);
             return false;
         }
-        // Nobody can delete the copy while we hold it. And if through some other path both were the
-        // same file, Windows would not let us open it a second time to delete it.
-        let there = match open(to, FILE_SHARE_READ | FILE_SHARE_WRITE) {
+        // Nobody can write in the copy nor delete it while we hold it, and if somebody was already
+        // writing in it, the original stays. And if through some other path both were the same
+        // file, Windows would not let us open it a second time to delete it.
+        let there = match open(to, FILE_SHARE_READ) {
             Ok(there) => there,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 record.stays(from, Stay::Changed);
