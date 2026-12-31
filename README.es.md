@@ -17,7 +17,7 @@ Un copiador de archivos sencillo para Windows, con una sola obsesión: que tus a
 
 Hermano de **[Zas](https://github.com/reiterstahl/zas)**, el visor de imágenes, de **[Pidi](https://github.com/reiterstahl/pidi)**, el lector de PDF, y de **[Mausi](https://github.com/reiterstahl/mausi)**, que mantiene el cursor a la misma altura entre monitores.
 
-**[⬇ Descargar Fiu 1.0.0 para Windows (.exe, 4,3 MB)](https://github.com/reiterstahl/fiu/releases/download/v1.0.0/Instalar-Fiu-1.0.0.exe)**
+**[⬇ Descargar Fiu 1.1.0 para Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.0/Instalar-Fiu-1.1.0.exe)**
 
 **[fiu.centeran.com](https://fiu.centeran.com/es/)** · [Todas las versiones](https://github.com/reiterstahl/fiu/releases)
 
@@ -130,24 +130,24 @@ Claro, oscuro, negro sólido para pantallas OLED, o igual que Windows. Hay ocho 
 
 Necesita Windows 10 o posterior, de 64 bits.
 
-1. Descargá [`Instalar-Fiu-1.0.0.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.0.0/Instalar-Fiu-1.0.0.exe) y abrilo. Se instala solo para tu usuario y no pide permisos de administrador.
-2. En la última página, elegí si querés que Fiu haga las copias del Explorador.
+1. Descargá [`Instalar-Fiu-1.1.0.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.0/Instalar-Fiu-1.1.0.exe) y abrilo. Se instala solo para tu usuario y no pide permisos de administrador.
+2. En la última página, elegí si querés que Fiu haga las copias del Explorador. La casilla viene desmarcada en una instalación nueva. Al actualizar, conserva tu elección.
 
 Para actualizar, instalá la versión nueva sobre la anterior. No hace falta reiniciar.
 
 El instalador no tiene firma digital, así que SmartScreen puede mostrar una advertencia. Se compila en GitHub, desde este código, y podés compararlo con el archivo `SHA256SUMS.txt` de cada [versión](https://github.com/reiterstahl/fiu/releases):
 
 ```powershell
-Get-FileHash .\Instalar-Fiu-1.0.0.exe
+Get-FileHash .\Instalar-Fiu-1.1.0.exe
 ```
 
-Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), poniendo el número de tu versión:
+Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), como en este ejemplo para la 1.1.0.
 
 ```powershell
-gh attestation verify .\Instalar-Fiu-x.y.z.exe --repo reiterstahl/fiu
+gh attestation verify .\Instalar-Fiu-1.1.0.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.0
 ```
 
-`Instalar-Fiu-1.0.0.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
+`Instalar-Fiu-1.1.0.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
 
 Fiu sigue el idioma de tu Windows: español, o inglés para cualquier otro.
 

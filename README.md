@@ -17,7 +17,7 @@ A simple file copier for Windows with one obsession: that your files arrive *who
 
 Sibling of **[Zas](https://github.com/reiterstahl/zas)**, the image viewer, **[Pidi](https://github.com/reiterstahl/pidi)**, the PDF reader, and **[Mausi](https://github.com/reiterstahl/mausi)**, which keeps the cursor at the same height between monitors.
 
-**[⬇ Download Fiu 1.0.0 for Windows (.exe, 4.3 MB)](https://github.com/reiterstahl/fiu/releases/download/v1.0.0/Instalar-Fiu-1.0.0.exe)**
+**[⬇ Download Fiu 1.1.0 for Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.0/Instalar-Fiu-1.1.0.exe)**
 
 **[fiu.centeran.com](https://fiu.centeran.com/)** · [All versions](https://github.com/reiterstahl/fiu/releases)
 
@@ -130,24 +130,24 @@ Light, dark, solid black for OLED screens, or the same as Windows. There are eig
 
 Requires 64-bit Windows 10 or later.
 
-1. Download [`Instalar-Fiu-1.0.0.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.0.0/Instalar-Fiu-1.0.0.exe) and run it. It installs for your user only and does not ask for administrator rights.
-2. On the last page, choose whether Fiu should do Explorer's copies.
+1. Download [`Instalar-Fiu-1.1.0.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.0/Instalar-Fiu-1.1.0.exe) and run it. It installs for your user only and does not ask for administrator rights.
+2. On the last page, choose whether Fiu should handle copies in Explorer. The box is unchecked on a new installation. Updates keep your previous choice.
 
 To update, install the new version over the old one. There is no need to restart.
 
 The installer is not code-signed, so Windows SmartScreen may show a warning. It is built on GitHub, from this code, and you can compare it with the `SHA256SUMS.txt` file of each [release](https://github.com/reiterstahl/fiu/releases):
 
 ```powershell
-Get-FileHash .\Instalar-Fiu-1.0.0.exe
+Get-FileHash .\Instalar-Fiu-1.1.0.exe
 ```
 
-Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), putting the number of your version:
+Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), as shown here for 1.1.0.
 
 ```powershell
-gh attestation verify .\Instalar-Fiu-x.y.z.exe --repo reiterstahl/fiu
+gh attestation verify .\Instalar-Fiu-1.1.0.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.0
 ```
 
-`Instalar-Fiu-1.0.0.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
+`Instalar-Fiu-1.1.0.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
 
 Fiu follows your Windows language: Spanish, or English for any other.
 
