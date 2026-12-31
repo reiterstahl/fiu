@@ -252,6 +252,24 @@ El riesgo propio del Explorador era que borrara los originales por su cuenta, cr
 - **La 1.0.0** es la 0.0.16 y muestra cuánto va bajando lo que viene de la nube. Defender marcó un armado suyo como `Wacatac.H!ml`, aunque ya tenía los datos completos. Desde entonces el instalador va sin comprimir, para que un antivirus vea los programas tal cual son. Ese armado se instaló en la PC de Rolo sin alarma ✔ 30/12/2026. Cada versión se juzga de nuevo: la solución de fondo es la firma.
 - Después: versión portable, firma de código y Microsoft Store.
 
+#### Publicar una versión
+
+1. Subir el número en `Cargo.toml` y `Cargo.lock`, por pull request.
+2. Con eso ya en `main`: `git tag v1.2.3` y `git push origin v1.2.3`. La etiqueta va antes que la versión de GitHub: si se crea desde la página, ya existe y el flujo falla.
+3. El [flujo](../.github/workflows/release.yml) corre todas las pruebas, firma el origen del instalador que salió de ellas y deja un borrador con su `SHA256SUMS.txt`.
+4. Escribir qué hay de nuevo y publicar el borrador.
+
+El registro de origen dice de qué código y de qué corrida salió el instalador. No reemplaza la firma de código: SmartScreen y Defender no lo miran.
+
+#### Por mejorar
+
+Sale de una revisión del código del 30/12/2026.
+
+- **Un corte de luz de verdad.** Las 21 caídas fueron pantallas azules en una máquina virtual: se pierde lo que Windows tenía en memoria, pero no lo que el disco tenía en la suya. Falta cortar la corriente de un disco externo con alimentación propia, y la de una PC, en NTFS y en exFAT: mientras copia, justo al terminar y mientras borra los originales. Se cierra cuando, después de cada corte, cada archivo está entero en alguno de los dos lados.
+- **La firma de código.** La de Microsoft (Artifact Signing) acepta a personas solo de Estados Unidos y Canadá. [SignPath Foundation](https://signpath.org) no cobra a proyectos de código abierto, pero hay que postularse y en la firma figuran ellos como editor. Falta decidir.
+- **Partir los archivos más grandes.** `app.rs` y `view.rs` rondan las 1800 líneas, y `file.rs` las 1600. Conviene separarlos de a uno, en cambios que solo muevan código. Antes tiene que entrar lo que esté abierto, para no chocar.
+- **Los nombres.** `hear`, `Said` o `Left` se leen bien en su lugar, pero cuesta buscarlos y saber qué son desde afuera. Al partir cada archivo es buen momento para revisarlos.
+
 ## Límites hasta acá
 
 - Con `--verify none`, un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.
