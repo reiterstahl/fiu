@@ -531,7 +531,10 @@ impl Leave<'_> {
                 return Ok(Err(Stay::Changed));
             }
             // A journal entry can rule out deletion, but dates and lengths cannot authorize it.
-            if !check::same(self.request, &original, &there, now.len())? {
+            let size = now.len();
+            let folder = (!relative.as_os_str().is_empty()).then_some(relative);
+            let again = self.request.progress.checks_again(from, folder, size);
+            if !check::same(self.request, &original, &there, size, &|bytes| again.read(bytes))? {
                 return Ok(Err(Stay::Changed));
             }
             let streams = win32::streams(&original)?;

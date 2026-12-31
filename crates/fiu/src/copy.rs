@@ -280,7 +280,7 @@ fn tell(summary: &Summary, time: Duration, strict: bool) -> u8 {
         );
     }
     if summary.confirmed > 0 {
-        println!("{} already matched the main content.", summary.confirmed);
+        println!("{} were already there from before, and they match.", summary.confirmed);
     }
     if summary.cancelled {
         eprintln!("Cancelled. What was already copied stays.");
@@ -325,7 +325,8 @@ fn line(now: &Snapshot) -> String {
         return format!("{done} {total}. The drive is not answering");
     }
     if now.leaving {
-        return format!("Everything arrived. Originals deleted: {}", now.removed_files);
+        let again = size(now.checked_again_bytes);
+        return format!("Checking again: {again}. Originals deleted: {}", now.removed_files);
     }
     format!("{done} {total}. Written: {}", size(now.copied_bytes))
 }

@@ -265,17 +265,32 @@ fn confirm(
     if there.is_dir() || there.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return None;
     }
-    let result = Source::open(request, source_path, false).and_then(|source| {
-        // The journal only describes the main stream. Check the others even after a clean stop.
-        let file = Arc::clone(&source.file);
-        let streams = ask(request, Side::Source, move || win32::streams(&file))
-            .map_err(failed(Stage::Comparing, source_path))?;
+    // Looking does not ask to read, so it does not matter if somebody is using the file.
+    if let Ok(source) = Glimpse::of(request, Side::Source, source_path)
+        && journal.is_done(relative, &source.metadata, &there)
+    {
         let bytes = there.len();
-        if streams.is_empty() && journal.is_done(relative, &source.metadata, &there) {
-            return Ok(Outcome::Confirmed { bytes, stripped: false });
+        if source.streams.is_empty() {
+            return Some(Outcome::Confirmed { bytes, stripped: false });
         }
-        let path = destination.to_owned();
+        // The journal only answers for the main content. The rest is small, and it is read again.
+        let vouched = Glimpse::of(request, Side::Destination, destination)
+            .map_err(failed(Stage::Comparing, destination))
+            .and_then(|copy| {
+                let streams = &source.streams;
+                has_streams(request, source_path, destination, &copy.file, streams)
+            });
+        return Some(match vouched {
+            Ok(Some(stripped)) => Outcome::Confirmed { bytes, stripped },
+            Ok(None) => Outcome::Conflict { path: destination.to_owned() },
+            Err(outcome) => outcome,
+        });
+    }
+    // It was published just before the end, or it is not ours, or something changed since then. The
+    // content decides, and in any case nothing is touched.
+    let result = Source::open(request, source_path, false).and_then(|source| {
         let comparing = failed(Stage::Comparing, destination);
+        let path = destination.to_owned();
         let opened = ask(request, Side::Destination, move || {
             let copy = File::options()
                 .access_mode(GENERIC_READ)
@@ -294,25 +309,64 @@ fn confirm(
         {
             return Ok(conflict());
         }
-        let same = check::same(request, &source.file, &copy, found.len()).map_err(&comparing)?;
+        let same = check::same(request, &source.file, &copy, found.len(), &|_| ());
+        let same = same.map_err(&comparing)?;
         go_on(request)?;
         if !same {
             return Ok(conflict());
         }
-        let keeps = streams.is_empty() || win32::keeps_streams(&copy);
-        if keeps {
-            let same = check::streams(request, source_path, destination, &streams);
-            let same = same.map_err(&comparing)?;
-            go_on(request)?;
-            if !same {
-                return Ok(conflict());
-            }
-        }
-        let stripped = !keeps && win32::are_more(&streams);
+        let file = Arc::clone(&source.file);
+        let streams = ask(request, Side::Source, move || win32::streams(&file))
+            .map_err(failed(Stage::Comparing, source_path))?;
+        let Some(stripped) = has_streams(request, source_path, destination, &copy, &streams)?
+        else {
+            return Ok(conflict());
+        };
         journal.file(relative, &source.metadata, &found, true);
         Ok(Outcome::Confirmed { bytes: found.len(), stripped })
     });
     Some(result.unwrap_or_else(|outcome| outcome))
+}
+
+/// Whether the copy has the same streams besides the main one. `None` if it does not. If its drive
+/// cannot keep them, whether something was lost with that.
+fn has_streams(
+    request: &Request,
+    source_path: &Path,
+    destination: &Path,
+    copy: &File,
+    streams: &[(OsString, u64)],
+) -> Result<Option<bool>, Outcome> {
+    if streams.is_empty() {
+        return Ok(Some(false));
+    }
+    if !win32::keeps_streams(copy) {
+        return Ok(Some(win32::are_more(streams)));
+    }
+    let same = check::streams(request, source_path, destination, streams)
+        .map_err(failed(Stage::Comparing, destination))?;
+    go_on(request)?;
+    Ok(same.then_some(false))
+}
+
+/// What can be known of a file without asking to read it.
+struct Glimpse {
+    file: File,
+    metadata: Metadata,
+    streams: Vec<(OsString, u64)>,
+}
+
+impl Glimpse {
+    fn of(request: &Request, side: Side, path: &Path) -> io::Result<Self> {
+        let path = path.to_owned();
+        ask(request, side, move || {
+            let file = File::options()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            Ok(Self { metadata: file.metadata()?, streams: win32::streams(&file)?, file })
+        })
+    }
 }
 
 /// Deletes the temporaries that earlier runs of this copy could not. Nobody else uses that prefix,
@@ -1516,8 +1570,14 @@ pub(super) fn digest(
     side: Side,
     file: &Arc<File>,
     size: u64,
+    read: &dyn Fn(u64),
 ) -> io::Result<Option<Hash>> {
-    hash(0, size, &|_| !request.cancelled(), &mut blocks(request, side, file, size))
+    let mut blocks = blocks(request, side, file, size);
+    hash(0, size, &|_| !request.cancelled(), &mut |pages, place| {
+        let (pages, bytes) = blocks(pages, place)?;
+        read(bytes as u64);
+        Ok((pages, bytes))
+    })
 }
 
 /// Reads the block that starts at each place, without waiting forever for the disk. The room comes

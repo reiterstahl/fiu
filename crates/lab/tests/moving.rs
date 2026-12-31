@@ -657,6 +657,31 @@ fn the_same_folder_through_the_network_is_not_deleted() {
 
 #[test]
 #[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn the_second_check_says_how_far_it_is() {
+    let disk = VirtualDisk::create(FileSystem::Ntfs, 400).expect(WHY);
+    let scene = Scene::new(Some(&disk.root().unwrap()));
+    let progress = Progress::default();
+    // How much was done before each original, and with how many gone.
+    let seen = Mutex::new(Vec::new());
+    let look = DoAt(Step::Leaving, |_: &Path| {
+        let now = progress.look();
+        assert!(now.leaving && now.active.is_empty(), "{now:?}");
+        assert_eq!(now.compared_bytes, now.found_bytes, "it adds nothing to the copy");
+        seen.lock().unwrap().push((now.checked_again_bytes, now.removed_files));
+    });
+    let summary = finished(scene.begin().run(&Control::new(), &progress, None, &look));
+    assert_eq!(summary.removed, FILES);
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen[0], (0, 0));
+    assert!(seen.is_sorted() && seen.len() == FILES as usize, "{seen:?}");
+    let last = progress.look();
+    assert_eq!(last.checked_again_bytes, last.found_bytes);
+    assert!(last.active.is_empty());
+    scene.assert_moved();
+}
+
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
 fn a_matching_size_and_date_do_not_authorize_deletion() {
     let disk = VirtualDisk::create(FileSystem::Ntfs, 400).expect(WHY);
     let root = disk.root().unwrap();

@@ -14,14 +14,18 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 /// The two handles are held throughout. Cancellation must never compare equal to cancellation.
+/// `read` hears of every block, of one side and then of the other.
 pub(super) fn same(
     request: &Request,
     from: &Arc<File>,
     to: &Arc<File>,
     size: u64,
+    read: &dyn Fn(u64),
 ) -> io::Result<bool> {
-    let Some(expected) = digest(request, Side::Source, from, size)? else { return Ok(false) };
-    Ok(digest(request, Side::Destination, to, size)? == Some(expected))
+    let Some(expected) = digest(request, Side::Source, from, size, read)? else {
+        return Ok(false);
+    };
+    Ok(digest(request, Side::Destination, to, size, read)? == Some(expected))
 }
 
 pub(super) fn both(from: &Path, to: &Path, stream: &OsStr) -> [OsString; 2] {
@@ -57,7 +61,7 @@ pub(super) fn streams(
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             result => result?,
         };
-        if length != *size || there != *size || !same(request, &from, &to, *size)? {
+        if length != *size || there != *size || !same(request, &from, &to, *size, &|_| ())? {
             return Ok(false);
         }
     }

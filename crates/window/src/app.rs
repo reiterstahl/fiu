@@ -413,7 +413,7 @@ impl Lane {
         if sight.paused || sight.phase != Phase::Copying {
             self.pace.rest();
         } else {
-            let (work, _) = work(&sight.now, sight.verifies);
+            let (work, _) = work(&sight.now, sight.verifies, job.moves());
             let now = Reached {
                 copied: sight.now.copied_bytes,
                 compared: sight.now.compared_bytes,
@@ -1149,15 +1149,29 @@ pub fn settled(now: &Snapshot) -> u64 {
 }
 
 /// The work that is done, and all there is to do. Copying a file is half of the work if it is also
-/// going to be checked, so that the percentage and the time left count both.
-pub fn work(now: &Snapshot, verifies: bool) -> (u64, u64) {
+/// going to be checked, so that the percentage and the time left count both. Moving it takes as much
+/// again: before its original goes away, both are read once more.
+pub fn work(now: &Snapshot, verifies: bool, moves: bool) -> (u64, u64) {
     let done =
         if verifies { (now.copied_bytes + now.compared_bytes) / 2 } else { now.copied_bytes };
-    (done, now.found_bytes.saturating_sub(settled(now)))
+    let all = now.found_bytes.saturating_sub(settled(now));
+    if moves { (done + now.checked_again_bytes, all + going_away(now)) } else { (done, all) }
+}
+
+/// What will be compared once more, because its original goes away.
+fn going_away(now: &Snapshot) -> u64 {
+    now.found_bytes.saturating_sub(now.left_bytes)
+}
+
+/// How much of everything is done, from 0 to 1, counting what was already there.
+pub fn part_done(now: &Snapshot, verifies: bool, moves: bool) -> f32 {
+    let (done, all) = work(now, verifies, moves);
+    let there = settled(now);
+    ((there + done) as f64 / (there + all).max(1) as f64).min(1.0) as f32
 }
 
 /// How much is copied and how much is finished, from 0 to 1.
-pub fn parts(now: &Snapshot, verifies: bool) -> (f32, f32) {
+pub fn parts(now: &Snapshot, verifies: bool, moves: bool) -> (f32, f32) {
     if now.found_bytes == 0 {
         // Empty files and empty folders weigh nothing.
         let done = if now.all_found { 1.0 } else { 0.0 };
@@ -1167,7 +1181,13 @@ pub fn parts(now: &Snapshot, verifies: bool) -> (f32, f32) {
         |bytes: u64| ((bytes + settled(now)) as f64 / now.found_bytes as f64).min(1.0) as f32;
     let finished = if verifies { now.compared_bytes } else { now.published_bytes };
     // A file that arrives counts whole, even if part of it was already there.
-    (part(now.copied_bytes), part(finished.min(now.copied_bytes)))
+    let (copied, mut finished) = (part(now.copied_bytes), part(finished.min(now.copied_bytes)));
+    if moves && going_away(now) > 0 {
+        // It is not finished until the original goes away.
+        let again = (now.checked_again_bytes as f64 / going_away(now) as f64).min(1.0) as f32;
+        finished = (finished + again) / 2.0;
+    }
+    (copied, finished)
 }
 
 /// Whether everything is there, and all that is missing is to read back the last of it.
@@ -1318,7 +1338,7 @@ mod tests {
         assert_ended(&scene.app, Ending::Whole);
         assert_eq!(scene.reads("photos/trip/3.jpg"), "photos/trip/3.jpg".repeat(1000));
         assert_eq!(scene.reads("loose.txt"), "loose.txt".repeat(1000));
-        assert_eq!(parts(&scene.app.lanes[0].done.as_ref().unwrap().last, true), (1.0, 1.0));
+        assert_eq!(parts(&scene.app.lanes[0].done.as_ref().unwrap().last, true, false), (1.0, 1.0));
         let [Effect::Open(folder)] = &scene.press(Button::OpenFolder)[..] else { panic!() };
         assert!(folder.ends_with("backup") && folder.is_dir(), "{folder:?}");
         assert_eq!(scene.press(Button::Close), [Effect::Exit]);
@@ -1644,6 +1664,30 @@ mod tests {
         let done = scene.app.lanes[0].done.as_ref().unwrap();
         assert!(held.exists() && matches!(done.ending, Ending::Whole), "{:?}", done.ending);
         assert!(done.taken_out <= 1);
+    }
+
+    #[test]
+    fn a_move_is_not_done_until_the_second_check_is() {
+        let now = |copied, compared, again| Snapshot {
+            found_bytes: 100,
+            all_found: true,
+            confirmed_bytes: 20,
+            left_bytes: 10,
+            copied_bytes: copied,
+            compared_bytes: compared,
+            checked_again_bytes: again,
+            ..Snapshot::default()
+        };
+        let steps = [now(0, 0, 0), now(70, 0, 0), now(70, 70, 0), now(70, 70, 45), now(70, 70, 90)];
+        let done = steps.each_ref().map(|now| part_done(now, true, true));
+        assert!(done.is_sorted() && done[2] < 0.6 && done[4] == 1.0, "{done:?}");
+        let bars = steps.each_ref().map(|now| parts(now, true, true));
+        assert!(bars.iter().map(|bar| bar.1).is_sorted(), "{bars:?}");
+        assert_eq!([bars[2].0, bars[4].0, bars[4].1], [1.0; 3], "{bars:?}");
+        assert!(bars[2].1 < 0.6, "{bars:?}");
+        // Copying has no second check.
+        assert_eq!(part_done(&steps[2], true, false), 1.0);
+        assert_eq!(parts(&steps[2], true, false), (1.0, 1.0));
     }
 
     #[test]

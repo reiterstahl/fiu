@@ -33,8 +33,8 @@ phrases! {
     to_move: "Mover", "Move";
     originals_go_last: "Los originales se borran al final, si todo llegó bien", "The originals are deleted at the end, if everything arrived well";
     moving: "Moviendo", "Moving";
-    removing: "Borrando los originales", "Deleting the originals";
-    all_arrived: "Todo llegó y está comprobado", "Everything arrived and was checked";
+    checking_again: "Comprobando de nuevo", "Checking again";
+    goes_if_same: "Cada original se borra si su copia sigue igual", "Each original goes only if its copy still matches";
     moved: "Movido", "Moved";
     moved_and_checked: "Movido, y está entero", "Moved, and it is all there";
     checked_before: "Cada copia se comprobó antes de borrar su original", "Every copy was checked before deleting its original";
@@ -229,11 +229,6 @@ pub fn some_items(number: u64) -> String {
     format!("{} {noun}", count(number))
 }
 
-/// `12 de 300`.
-pub fn part_files(part: u64, whole: u64) -> String {
-    format!("{} {} {}", count(part), say("de", "of"), count(whole))
-}
-
 pub fn files(done: u64, found: u64) -> String {
     let noun = if found == 1 { say("archivo", "file") } else { say("archivos", "files") };
     format!("{} {} {} {noun}", count(done), say("de", "of"), count(found))
@@ -267,6 +262,7 @@ pub fn doing(doing: fiu_core::copy::Doing) -> &'static str {
         Doing::Recovering => active_recovering(),
         Doing::Copying => active_copying(),
         Doing::Checking => active_checking(),
+        Doing::CheckingAgain => checking_again(),
     }
 }
 
