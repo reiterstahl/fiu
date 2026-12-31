@@ -28,4 +28,5 @@ fn wrong_arguments_are_explained() {
 fn the_help_tells_the_defaults() {
     let help = String::from_utf8(fiu(&["--help"]).stdout).unwrap();
     assert!(help.contains("with the source (default)"));
+    assert!(help.contains("--strict"));
 }

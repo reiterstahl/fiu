@@ -10,6 +10,7 @@
 //!
 //! So, wherever it is cut, there is always at least one whole file.
 
+use super::check;
 use super::file::{Seen, failed, is_taken, patiently, rejected};
 use super::tree::{Record, free_name, is_link, is_system, nearest, overlaps};
 use super::{
@@ -24,9 +25,10 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, GENERIC_READ};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
@@ -45,6 +47,19 @@ fn open(path: &Path, share: u32) -> io::Result<File> {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
             .open(path)
     })
+}
+
+/// Keep the main streams closed to writers until the decision to delete is final. The copy only
+/// needs read access. A second open of the same file for deletion must fail.
+fn for_comparison(path: &Path, access: u32) -> io::Result<Arc<File>> {
+    patiently(|| {
+        File::options()
+            .access_mode(GENERIC_READ | access)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    })
+    .map(Arc::new)
 }
 
 /// Moves everything by changing its name. `None` if it goes to another drive.
@@ -494,7 +509,7 @@ impl Leave<'_> {
         }
         // Nobody can delete the copy while we hold it. And if through some other path both were the
         // same file, Windows would not let us open it a second time to delete it.
-        let there = match open(to, FILE_SHARE_READ | FILE_SHARE_WRITE) {
+        let there = match for_comparison(to, 0) {
             Ok(there) => there,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 record.stays(from, Stay::Changed);
@@ -505,17 +520,32 @@ impl Leave<'_> {
                 return false;
             }
         };
-        let taken = open(from, FILE_SHARE_READ).and_then(|original| {
+        let source = for_comparison(from, DELETE | FILE_WRITE_ATTRIBUTES);
+        let taken = source.and_then(|original| {
             let (now, copy) = (original.metadata()?, there.metadata()?);
-            if win32::identity(&original)? == win32::identity(&there)?
+            if win32::identity(original.as_ref())? == win32::identity(there.as_ref())?
                 || is_link(&now)
                 || is_link(&copy)
                 || !self.journal.is_done(relative, &now, &copy)
             {
                 return Ok(Err(Stay::Changed));
             }
-            if !win32::keeps_streams(&there) && win32::has_more(&original)? {
-                return Ok(Err(Stay::HasMore));
+            // A journal entry can rule out deletion, but dates and lengths cannot authorize it.
+            if !check::same(self.request, &original, &there, now.len())? {
+                return Ok(Err(Stay::Changed));
+            }
+            let streams = win32::streams(&original)?;
+            if !streams.is_empty() {
+                if win32::keeps_streams(&there) {
+                    if !check::streams(self.request, from, to, &streams)? {
+                        return Ok(Err(Stay::Changed));
+                    }
+                } else if win32::are_more(&streams) {
+                    return Ok(Err(Stay::HasMore));
+                }
+            }
+            if record.is_over() {
+                return Ok(Err(Stay::Changed));
             }
             win32::delete(&original).map(Ok)
         });
@@ -528,7 +558,9 @@ impl Leave<'_> {
                 true
             }
             Ok(Err(why)) => {
-                record.stays(from, why);
+                if !record.is_over() {
+                    record.stays(from, why);
+                }
                 false
             }
             Err(error) => {

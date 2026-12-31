@@ -28,6 +28,16 @@ fn assert_code(out: &Output, code: i32) {
 }
 
 #[test]
+fn strict_allows_a_complete_copy() {
+    let folder = Folder::new();
+    let (from, to) = (folder.join("from"), folder.join("to"));
+    fs::write(&from, "main").unwrap();
+    fs::write(folder.join("from:notes"), "extra").unwrap();
+    assert_code(&fiu(&from, &to, &["--strict"]), 0);
+    assert_eq!(fs::read(folder.join("to:notes")).unwrap(), b"extra");
+}
+
+#[test]
 fn names_and_sizes_of_every_kind() {
     let folder = Folder::new();
     let long = ["a long folder name that repeats itself"; 9].join("/");

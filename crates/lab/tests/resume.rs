@@ -266,6 +266,31 @@ fn what_was_confirmed_is_not_copied_nor_read_again() {
 }
 
 #[test]
+fn a_settled_entry_does_not_vouch_for_other_streams() {
+    for missing in [true, false] {
+        let scene = Scene::new();
+        let file = "0.bin";
+        let notes = "0.bin:notes";
+        fs::write(scene.from.join(notes), "first").unwrap();
+        let busy = File::options().append(true).open(scene.from.join("inner/1.bin")).unwrap();
+        let ran = run(scene.begin(1));
+        assert!(matches!(ran, Ran::Halfway(_, None)));
+        drop(busy);
+        let to = scene.to.join(file);
+        let written = fs::metadata(&to).unwrap().modified().unwrap();
+        if missing {
+            fs::remove_file(scene.to.join(notes)).unwrap();
+        } else {
+            fs::write(scene.to.join(notes), "other").unwrap();
+        }
+        File::options().write(true).open(&to).unwrap().set_modified(written).unwrap();
+        let summary = finished(run(scene.pick_up()));
+        assert_eq!((summary.conflicts, summary.errors), (1, 0), "{summary:?}");
+        assert_eq!(fs::read(scene.from.join(notes)).unwrap(), b"first");
+    }
+}
+
+#[test]
 fn what_changed_in_the_meantime_is_respected() {
     let scene = Scene::new();
     scene.stopped_after(FILES - 1);
