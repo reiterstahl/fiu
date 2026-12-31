@@ -8,12 +8,15 @@ use fiu_core::checkpoint::Unattended;
 use fiu_core::control::Control;
 use fiu_core::copy::{Outcome, Progress, Verify};
 use fiu_core::operation::{Ran, Store, Wanted};
+use fiu_core::volume;
 use fiu_lab::disk::{FileSystem, VirtualDisk};
 use fiu_lab::folder::{Folder, copy, copy_tree, sample};
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::windows::fs::OpenOptionsExt;
+use std::path::Path;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
 
 const FILES: usize = 40;
@@ -66,7 +69,9 @@ fn written(disk: &VirtualDisk) -> HashSet<usize> {
         ] => number(digits.to_vec()),
         _ => None,
     };
-    (0..SIZE - 24).step_by(2).filter_map(found).collect()
+    // What exFAT deletes keeps its name, with another kind of entry in front of it.
+    let is_deleted = |at: usize| below[at - 2..at] == [0x41, 0];
+    (2..SIZE - 24).step_by(2).filter(|&at| !is_deleted(at)).filter_map(found).collect()
 }
 
 #[test]
@@ -119,6 +124,55 @@ fn the_names_are_in_the_drive_when_it_ends() {
             assert!(matches!(&ran, Ran::Finished(it) if it.renamed), "{ran:?}");
             check("a new name", one + 1..one + 2);
             next = one + 2;
+        }
+    }
+}
+
+/// NTFS is not here because it writes down what it is going to do before doing it, and from below
+/// that is not a name that goes away.
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn the_originals_are_gone_from_the_drive_when_a_move_ends() {
+    for file_system in [FileSystem::ExFat, FileSystem::Fat32] {
+        let folder = Folder::new();
+        let disk = VirtualDisk::create(file_system, 64).unwrap();
+        let above = disk.root().unwrap().join("above");
+        let store = Store::at(folder.join("store"));
+        let run = |source: &Path, destination: &Path, only: Option<Vec<OsString>>| {
+            let wanted =
+                Wanted { source, destination, only, moves: true, verify: Verify::Blake3, jobs: 1 };
+            let ran = store.begin(&wanted).unwrap().run(
+                &Control::new(),
+                &Progress::default(),
+                None,
+                &Unattended,
+            );
+            assert!(matches!(&ran, Ran::Finished(it) if it.is_complete()), "{ran:?}");
+        };
+        for round in 0..4 {
+            // A whole folder, whose own name is one of those that can be seen from below.
+            let name = format!("q{round:05}.bin");
+            let from = above.join(&name);
+            fs::create_dir_all(&from).unwrap();
+            fs::write(from.join("a.txt"), sample(900)).unwrap();
+            volume::settle(&volume::real_path(&from).unwrap()).unwrap();
+            assert!(written(&disk).contains(&round), "{file_system:?}: the test cannot see it");
+            run(&from, &folder.join(&name), None);
+            assert!(!written(&disk).contains(&round), "{file_system:?}, a folder, {round}");
+
+            // Some of the files of a folder that stays.
+            let numbers = 100 * (round + 1)..100 * (round + 1) + FILES;
+            let names: Vec<OsString> =
+                numbers.clone().map(|number| format!("q{number:05}.bin").into()).collect();
+            for name in &names {
+                fs::write(above.join(name), sample(900)).unwrap();
+            }
+            volume::settle(&volume::real_path(&above).unwrap()).unwrap();
+            assert!(numbers.clone().all(|number| written(&disk).contains(&number)));
+            run(&above, &folder.join(&format!("some {round}")), Some(names));
+            let written = written(&disk);
+            let left: Vec<_> = numbers.filter(|number| written.contains(number)).collect();
+            assert!(left.is_empty(), "{file_system:?}, files, {round}: {left:?}");
         }
     }
 }
