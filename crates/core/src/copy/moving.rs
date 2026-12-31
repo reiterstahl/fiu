@@ -531,6 +531,9 @@ impl Leave<'_> {
                 return Ok(Err(Stay::Changed));
             }
             // A journal entry can rule out deletion, but dates and lengths cannot authorize it.
+            if !check::same(self.request, &original, &there, now.len())? {
+                return Ok(Err(Stay::Changed));
+            }
             let streams = win32::streams(&original)?;
             if !streams.is_empty() {
                 if win32::keeps_streams(&there) {
@@ -541,7 +544,7 @@ impl Leave<'_> {
                     return Ok(Err(Stay::HasMore));
                 }
             }
-            if !check::same(self.request, &original, &there, now.len())? || record.is_over() {
+            if record.is_over() {
                 return Ok(Err(Stay::Changed));
             }
             win32::delete(&original).map(Ok)

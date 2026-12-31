@@ -272,7 +272,7 @@ fn a_settled_entry_does_not_vouch_for_other_streams() {
         let file = "0.bin";
         let notes = "0.bin:notes";
         fs::write(scene.from.join(notes), "first").unwrap();
-        let busy = File::options().append(true).open(scene.from.join("1.bin")).unwrap();
+        let busy = File::options().append(true).open(scene.from.join("inner/1.bin")).unwrap();
         let ran = run(scene.begin(1));
         assert!(matches!(ran, Ran::Halfway(_, None)));
         drop(busy);

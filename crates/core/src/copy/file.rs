@@ -653,7 +653,7 @@ fn transfer(
     }
     if let Some(original) = original {
         compare(request, plan, temporary, follow, 0, original)?;
-        compare_streams(request, plan, temporary).map_err(&comparing)?;
+        compare_streams(request, plan, temporary)?;
     }
     step(request, Step::Verified, Stage::Comparing, plan)?;
 
@@ -826,20 +826,27 @@ fn go_from(
     step(request, Step::Copied, Stage::Copying, plan)?;
     if verify {
         compare(request, plan, temporary, follow, start, original.finalize())?;
-        compare_streams(request, plan, temporary)
-            .map_err(failed(Stage::Comparing, plan.destination))?;
+        compare_streams(request, plan, temporary)?;
     }
     step(request, Step::Verified, Stage::Comparing, plan)
 }
 
 /// Read back the named streams too, where supported.
-fn compare_streams(request: &Request, plan: &Plan, temporary: &mut Temporary) -> io::Result<()> {
+fn compare_streams(
+    request: &Request,
+    plan: &Plan,
+    temporary: &mut Temporary,
+) -> Result<(), Outcome> {
+    let comparing = failed(Stage::Comparing, plan.destination);
     let streams = plan.source.streams();
-    if streams.is_empty() || !keeps_streams(request, temporary)? {
+    if streams.is_empty() || !keeps_streams(request, temporary).map_err(&comparing)? {
         return Ok(());
     }
-    if !check::streams(request, plan.source_path, &temporary.path, streams)? {
-        return Err(differs("the additional data differs from the source".into()));
+    let same = check::streams(request, plan.source_path, &temporary.path, streams);
+    let same = same.map_err(&comparing)?;
+    go_on(request)?;
+    if !same {
+        return Err(comparing(differs("the additional data differs from the source".into())));
     }
     Ok(())
 }
