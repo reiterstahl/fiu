@@ -14,6 +14,7 @@
 //!
 //! If anything goes wrong, the temporary is deleted only after confirming that it is ours.
 
+use super::check;
 use super::patience::{self, Event, ask, ask_for, at_a_glance, let_go};
 use super::progress::Follow;
 use super::tree::Turn;
@@ -26,7 +27,7 @@ use crate::win32::{self, Identity, Next};
 use blake3::{Hash, Hasher};
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::hash::{BuildHasher, Hasher as _};
 use std::io::{self, ErrorKind};
@@ -264,55 +265,54 @@ fn confirm(
     if there.is_dir() || there.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return None;
     }
-    if let Ok(now) = metadata(request, Side::Source, source_path)
-        && journal.is_done(relative, &now, &there)
-    {
-        return Some(Outcome::Confirmed { bytes: there.len() });
-    }
-    // It was published just before the end, or it is not ours, or something changed since then. The
-    // content decides, and in any case nothing is touched.
     let result = Source::open(request, source_path, false).and_then(|source| {
-        let same = has_same_content(request, &source, source_path, destination)?;
-        Ok(if same {
-            journal.file(relative, &source.metadata, &there, true);
-            Outcome::Confirmed { bytes: there.len() }
-        } else {
-            Outcome::Conflict { path: destination.to_owned() }
-        })
+        // The journal only describes the main stream. Check the others even after a clean stop.
+        let file = Arc::clone(&source.file);
+        let streams = ask(request, Side::Source, move || win32::streams(&file))
+            .map_err(failed(Stage::Comparing, source_path))?;
+        let bytes = there.len();
+        if streams.is_empty() && journal.is_done(relative, &source.metadata, &there) {
+            return Ok(Outcome::Confirmed { bytes, stripped: false });
+        }
+        let path = destination.to_owned();
+        let comparing = failed(Stage::Comparing, destination);
+        let opened = ask(request, Side::Destination, move || {
+            let copy = File::options()
+                .access_mode(GENERIC_READ)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_NO_BUFFERING)
+                .open(path)?;
+            Ok((win32::identity(&copy)?, copy.metadata()?, Arc::new(copy)))
+        });
+        let (identity, found, copy) = opened.map_err(&comparing)?;
+        if identity == source.identity {
+            return Err(rejected(destination, Rejection::SameFile));
+        }
+        let conflict = || Outcome::Conflict { path: destination.to_owned() };
+        if found.len() != source.file_size()
+            || found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Ok(conflict());
+        }
+        let same = check::same(request, &source.file, &copy, found.len()).map_err(&comparing)?;
+        go_on(request)?;
+        if !same {
+            return Ok(conflict());
+        }
+        let keeps = streams.is_empty() || win32::keeps_streams(&copy);
+        if keeps {
+            let same = check::streams(request, source_path, destination, &streams);
+            let same = same.map_err(&comparing)?;
+            go_on(request)?;
+            if !same {
+                return Ok(conflict());
+            }
+        }
+        let stripped = !keeps && win32::are_more(&streams);
+        journal.file(relative, &source.metadata, &found, true);
+        Ok(Outcome::Confirmed { bytes: found.len(), stripped })
     });
     Some(result.unwrap_or_else(|outcome| outcome))
-}
-
-/// Compares the source with a file that is not a temporary, read from the drive.
-fn has_same_content(
-    request: &Request,
-    source: &Source,
-    source_path: &Path,
-    destination: &Path,
-) -> Result<bool, Outcome> {
-    let at_destination = failed(Stage::Comparing, destination);
-    let path = destination.to_owned();
-    let there = ask(request, Side::Destination, move || {
-        let there = File::options()
-            .access_mode(GENERIC_READ)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_NO_BUFFERING)
-            .open(path)?;
-        Ok((win32::identity(&there)?, there.metadata()?.len(), Arc::new(there)))
-    });
-    let (identity, there_size, there) = there.map_err(&at_destination)?;
-    if identity == source.identity {
-        return Err(rejected(destination, Rejection::SameFile));
-    }
-    let size = source.metadata.len();
-    if there_size != size {
-        return Ok(false);
-    }
-    let ready = |_| go_on(request).is_ok();
-    let from = hash(0, size, &ready, &mut blocks(request, Side::Source, &source.file, size));
-    let from = from.map_err(failed(Stage::Comparing, source_path))?.ok_or(Outcome::Cancelled)?;
-    let to = hash(0, size, &ready, &mut blocks(request, Side::Destination, &there, size));
-    Ok(to.map_err(&at_destination)?.ok_or(Outcome::Cancelled)? == from)
 }
 
 /// Deletes the temporaries that earlier runs of this copy could not. Nobody else uses that prefix,
@@ -832,38 +832,14 @@ fn go_from(
     step(request, Step::Verified, Stage::Comparing, plan)
 }
 
-/// A stream of both files, by the name that goes after theirs.
-fn both(plan: &Plan, copy: &Path, stream: &OsStr) -> [OsString; 2] {
-    [plan.source_path, copy].map(|path| {
-        let mut path = path.as_os_str().to_owned();
-        path.push(stream);
-        path
-    })
-}
-
-/// Reads back the other streams too. If the drive does not have such a thing there is nothing to
-/// compare: Windows leaves them behind, as everybody does.
+/// Read back the named streams too, where supported.
 fn compare_streams(request: &Request, plan: &Plan, temporary: &mut Temporary) -> io::Result<()> {
-    if plan.source.streams().is_empty() || !keeps_streams(request, temporary)? {
+    let streams = plan.source.streams();
+    if streams.is_empty() || !keeps_streams(request, temporary)? {
         return Ok(());
     }
-    for (name, size) in plan.source.streams() {
-        let [from, to] = both(plan, &temporary.path, name);
-        let from = Arc::new(ask(request, Side::Source, move || File::open(from))?);
-        let to = ask(request, Side::Destination, move || {
-            let to = File::options().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(to)?;
-            Ok((to.metadata()?.len(), Arc::new(to)))
-        });
-        let (there, to) = to?;
-        let digest = |side, file| {
-            hash(0, *size, &|_| go_on(request).is_ok(), &mut blocks(request, side, file, *size))
-        };
-        let same =
-            there == *size && digest(Side::Source, &from)? == digest(Side::Destination, &to)?;
-        if !same {
-            let name = name.to_string_lossy();
-            return Err(differs(format!("the stream {name} is not the same as in the source")));
-        }
+    if !check::streams(request, plan.source_path, &temporary.path, streams)? {
+        return Err(differs("the additional data differs from the source".into()));
     }
     Ok(())
 }
@@ -873,7 +849,7 @@ fn copy_streams(request: &Request, plan: &Plan, copy: &Path) -> Result<(), Outco
     let at_source = failed(Stage::Copying, plan.source_path);
     let copying = failed(Stage::Copying, plan.destination);
     for (name, size) in plan.source.streams() {
-        let [from, to] = both(plan, copy, name);
+        let [from, to] = check::both(plan.source_path, copy, name);
         let from = ask(request, Side::Source, move || File::open(from)).map_err(&at_source)?;
         let to = ask(request, Side::Destination, move || File::create(to)).map_err(&copying)?;
         let (from, to) = (Arc::new(from), Arc::new(to));
@@ -1526,6 +1502,15 @@ fn hash(
         pages = full;
     }
     Ok(Some(hasher.finalize()))
+}
+
+pub(super) fn digest(
+    request: &Request,
+    side: Side,
+    file: &Arc<File>,
+    size: u64,
+) -> io::Result<Option<Hash>> {
+    hash(0, size, &|_| !request.cancelled(), &mut blocks(request, side, file, size))
 }
 
 /// Reads the block that starts at each place, without waiting forever for the disk. The room comes

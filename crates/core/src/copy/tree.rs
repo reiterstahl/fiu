@@ -1115,9 +1115,11 @@ impl<'a> Record<'a> {
                 summary.stripped += u64::from(stripped);
                 summary.bytes += bytes;
             }
-            Outcome::Confirmed { bytes } => {
+            Outcome::Confirmed { bytes, stripped } => {
                 self.request.progress.confirmed(bytes);
-                self.lock().confirmed += 1;
+                let mut summary = self.lock();
+                summary.confirmed += 1;
+                summary.stripped += u64::from(stripped);
             }
             Outcome::Conflict { path } => self.conflict(&path, Trouble::Exists),
             Outcome::Cancelled => self.lock().cancelled = true,
