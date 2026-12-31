@@ -536,6 +536,49 @@ fn survives(root: &Path, steps: usize) -> bool {
     deaths == 0
 }
 
+/// Without its drive, an original looks just like one that is already gone.
+#[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn what_went_away_with_its_drive_is_not_gone() {
+    for file_system in DRIVES {
+        let disk = Mutex::new(VirtualDisk::create(file_system, 64).expect(WHY));
+        let root = disk.lock().unwrap().root().unwrap();
+        let folder = Folder::new();
+        let names = ["a.txt", "b.txt", "c.txt"].map(OsString::from);
+        for name in &names {
+            fs::write(root.join(name), "content").unwrap();
+        }
+        let to = folder.join("to");
+        let store = Store::at(folder.join("state"));
+        let wanted = Wanted {
+            source: &root,
+            destination: &to,
+            only: Some(names.to_vec()),
+            moves: true,
+            verify: Verify::Blake3,
+            jobs: 1,
+        };
+        let once = AtomicBool::new(false);
+        let pull = DoAt(Step::Left, |_: &Path| {
+            if !once.swap(true, Ordering::Relaxed) {
+                disk.lock().unwrap().unplug().unwrap();
+            }
+        });
+        let begin = || store.begin(&wanted).unwrap();
+        let summary = halfway(begin().run(&Control::new(), &Progress::default(), None, &pull));
+        assert_eq!((summary.lost, summary.removed), (Some(Side::Source), 1), "{summary:?}");
+
+        disk.lock().unwrap().plug().unwrap();
+        assert_eq!(disk.lock().unwrap().root().unwrap(), root, "the test needs the same letter");
+        finished(begin().run(&Control::new(), &Progress::default(), None, &Unattended));
+        for name in &names {
+            assert!(!root.join(name).exists());
+            assert_eq!(fs::read(to.join(name)).unwrap(), b"content");
+        }
+        assert!(store.unfinished().unwrap().is_empty());
+    }
+}
+
 #[test]
 #[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
 fn stopping_or_losing_a_drive_while_the_originals_go() {

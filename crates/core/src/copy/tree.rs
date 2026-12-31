@@ -993,7 +993,7 @@ impl<'a> Record<'a> {
     }
 
     /// Notices that a drive is gone, instead of blaming every file that was left.
-    fn is_lost(&self) -> bool {
+    pub fn is_lost(&self) -> bool {
         if self.lost.load(Ordering::Relaxed) {
             return true;
         }

@@ -12,6 +12,7 @@
 
 use super::check;
 use super::file::{Seen, failed, is_taken, patiently, rejected};
+use super::patience::ask;
 use super::tree::{Record, free_name, is_link, is_system, nearest, overlaps};
 use super::{
     Clash, Decision, Doing, Outcome, Rejection, Request, Side, Stage, Stay, Summary, Trouble,
@@ -355,9 +356,10 @@ fn names(folder: &Path) -> io::Result<Vec<OsString>> {
     fs::read_dir(folder)?.map(|entry| Ok(entry?.file_name())).collect()
 }
 
-/// Whether there is nothing left to take away.
+/// Whether there is nothing left to take away. Without its drive, nobody can tell.
 pub(crate) fn is_gone(source: &Path) -> bool {
     fs::symlink_metadata(source).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        && volume::is_present(volume::root(source))
 }
 
 /// Takes away the originals of a copy that got to its end. The journal has to know every file of
@@ -377,7 +379,14 @@ pub(crate) fn take_away(request: &Request, journal: &Journal, summary: Summary) 
             record.drives(&source, &destination);
             record.roots(&source, &destination);
             match secure(&destination) {
-                Ok(()) => Leave { request, record: &record, journal }.all(&source, &destination),
+                Ok(()) => {
+                    Leave { request, record: &record, journal }.all(&source, &destination);
+                    if !record.is_over()
+                        && let Err(error) = settle(request, &source)
+                    {
+                        record.failed(&source, Stage::Removing, error);
+                    }
+                }
                 Err(outcome) => record.outcome(outcome),
             }
         }
@@ -397,6 +406,22 @@ fn secure(destination: &Path) -> Result<(), Outcome> {
         }
     }
     Ok(())
+}
+
+/// Windows deletes in its memory first, and does not say it if the drive goes away before it gets
+/// there: what was moved would come back with it, when nobody remembers the move any more.
+fn settle(request: &Request, source: &Path) -> io::Result<()> {
+    let source = source.to_owned();
+    ask(request, Side::Source, move || {
+        let is_whole = is_gone(&source);
+        // The names of the originals were in it, or its own was in the one above.
+        let folder = if is_whole { source.parent() } else { Some(&*source) };
+        // It may be that it can be emptied but not written in, and that is not a reason to fail.
+        if let Some(Ok(folder)) = folder.map(win32::open_folder) {
+            win32::flush_folder(&folder)?;
+        }
+        volume::settle(&source)
+    })
 }
 
 struct Leave<'a> {
@@ -441,7 +466,7 @@ impl Leave<'_> {
             let relative = level.relative.join(&name);
             let found = match fs::symlink_metadata(&from) {
                 Ok(found) => found,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) if e.kind() == ErrorKind::NotFound && !record.is_lost() => continue,
                 Err(error) => {
                     level.is_empty = false;
                     record.failed(&from, Stage::Removing, error);
