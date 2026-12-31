@@ -441,6 +441,35 @@ fn an_original_with_something_odd_stays() {
 }
 
 #[test]
+#[ignore = "creates virtual disks: FIU_LAB=1, elevated, -- --ignored"]
+fn an_original_stays_while_somebody_can_write_in_its_copy() {
+    for file_system in DRIVES {
+        let disk = VirtualDisk::create(file_system, 400).expect(WHY);
+        let scene = Scene::new(Some(&disk.root().unwrap()));
+        let name = "inner/c.txt";
+
+        // It has not written anything yet, so size and date say that nothing changed. It shares
+        // everything, so only what Fiu asks for can keep the two apart.
+        let writer = Mutex::new(None);
+        let meddle = DoAt(Step::Leaving, |from: &Path| {
+            if from.ends_with("c.txt") {
+                let copy = File::options().write(true).open(scene.to.join(name)).unwrap();
+                *writer.lock().unwrap() = Some(copy);
+            }
+        });
+        let summary = halfway(scene.run_with(None, &meddle));
+        assert_eq!((summary.errors, summary.removed), (1, FILES - 1), "{summary:?}");
+        assert!(fs::read(scene.from.join(name)).ok() == scene.all[Path::new(name)]);
+
+        // Once it lets go, the original can leave.
+        drop(writer);
+        let summary = finished(scene.run());
+        assert_eq!(summary.removed, 1, "{summary:?}");
+        scene.assert_moved();
+    }
+}
+
+#[test]
 fn child() {
     let Ok(place) = env::var("FIU_MOVE") else { return };
     let mut parts = place.split('|');

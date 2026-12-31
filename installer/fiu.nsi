@@ -61,6 +61,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(EXPLORER)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION UseInExplorer
+; Changing what Explorer does is for the person to ask for.
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -189,13 +191,13 @@ Function UseInExplorer
   WriteRegDWORD HKCU "Software\Fiu" "Explorer" 1
 FunctionEnd
 
-; Whoever said no before does not have to say it again.
+; Whoever said yes before does not have to say it again.
 Function ShowFinish
   ClearErrors
   ReadRegDWORD $0 HKCU "Software\Fiu" "Explorer"
   ${IfNot} ${Errors}
-  ${AndIf} $0 = 0
-    ${NSD_Uncheck} $mui.FinishPage.ShowReadme
+  ${AndIf} $0 = 1
+    ${NSD_Check} $mui.FinishPage.ShowReadme
   ${EndIf}
 FunctionEnd
 
