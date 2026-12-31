@@ -3,12 +3,15 @@
 # writes what is new and publishes it.
 name: Release
 on:
+  # Allow an explicit run for an existing tag, for example after an interrupted build.
+  workflow_dispatch:
   push:
     tags: ["v*"]
 permissions:
   contents: read
 jobs:
   version:
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
