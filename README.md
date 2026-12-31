@@ -141,6 +141,12 @@ The installer is not code-signed, so Windows SmartScreen may show a warning. It 
 Get-FileHash .\Instalar-Fiu-1.0.0.exe
 ```
 
+Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), putting the number of your version:
+
+```powershell
+gh attestation verify .\Instalar-Fiu-x.y.z.exe --repo reiterstahl/fiu
+```
+
 `Instalar-Fiu-1.0.0.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
 
 Fiu follows your Windows language: Spanish, or English for any other.
@@ -246,7 +252,7 @@ This is what Fiu has gone through, up to version 1.0.0:
 |---|---|---|
 | Real Windows | Some 200 automatic tests on GitHub's Windows machines, with virtual NTFS, exFAT and FAT32 disks and a network folder of the same machine | All pass |
 | Two hours of interruptions | Copies stopped, postponed, killed or left without a drive at random moments, and then resumed | 7,314 interruptions over 229,528 files and 532 GB: none lost or damaged |
-| Sudden shutdowns | Windows brought down on purpose 21 times in a virtual machine, on NTFS and exFAT | No file was lost. They led us to a case on exFAT where names could be lost, now fixed and with its own test |
+| Sudden shutdowns | Windows brought down on purpose 21 times in a virtual machine, on NTFS and exFAT | No file was lost. They led us to a case on exFAT where names could be lost, now fixed and with its own test. This tests what Windows had in memory, not what the drive had in its own |
 | Every step | The program is killed at each step of the engine, one by one | It never leaves half a file with a final name, and it can always resume |
 | Faulty disks | A simulated disk with damaged areas, or that stops answering | Only what cannot be read is missing |
 | Altered copies | A byte is changed between writing and checking | Always noticed, and the file never gets its name |
@@ -283,7 +289,7 @@ Seconds from giving the order until the program ends. Lower is better.
 ## Known limits
 
 - **Shared folders on another computer** have not been tried yet. A network folder of the same computer has.
-- **The memory inside the drive.** Fiu asks the drive to store everything before reading it back, but it cannot confirm that it did.
+- **The memory inside the drive.** Fiu asks the drive to store everything before reading it back, but it cannot confirm that it did. We have not tried a real power cut yet. It matters more when moving, because afterwards the original is gone.
 - **Without checking,** a power cut right after copying can lose what Windows had not written yet.
 - **On exFAT,** a power cut at the exact moment of replacing a file can leave the drive without either of the two names. NTFS prevents it.
 - **Permissions do not travel:** each copy takes those of the folder it arrives in.
@@ -370,6 +376,8 @@ The [tests workflow](.github/workflows/tests.yml) runs them on GitHub, and also 
 - [x] [Website](https://fiu.centeran.com/)
 - [x] First public version
 - [ ] A shared folder on another computer
+- [ ] A real power cut, with a real drive
+- [ ] Code signing
 - [ ] A comparison with other copiers on real computers, that anyone can repeat
 
 ## License

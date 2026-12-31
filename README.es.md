@@ -141,6 +141,12 @@ El instalador no tiene firma digital, así que SmartScreen puede mostrar una adv
 Get-FileHash .\Instalar-Fiu-1.0.0.exe
 ```
 
+Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), poniendo el número de tu versión:
+
+```powershell
+gh attestation verify .\Instalar-Fiu-x.y.z.exe --repo reiterstahl/fiu
+```
+
 `Instalar-Fiu-1.0.0.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
 
 Fiu sigue el idioma de tu Windows: español, o inglés para cualquier otro.
@@ -246,7 +252,7 @@ Esto es lo que pasó Fiu, hasta la versión 1.0.0:
 |---|---|---|
 | Windows real | Unas 200 pruebas automáticas en las máquinas con Windows de GitHub, con discos virtuales NTFS, exFAT y FAT32 y una carpeta de red de la misma máquina | Pasan todas |
 | Dos horas de interrupciones | Copias detenidas, pospuestas, cerradas a la fuerza o sin disco en momentos al azar, y después retomadas | 7314 interrupciones sobre 229 528 archivos y 532 GB: ninguno perdido ni dañado |
-| Apagones | Windows tirado abajo a propósito 21 veces en una máquina virtual, en NTFS y en exFAT | No se perdió ningún archivo. Nos llevaron a un caso de exFAT donde se podían perder nombres, ya corregido y con su propia prueba |
+| Apagones | Windows tirado abajo a propósito 21 veces en una máquina virtual, en NTFS y en exFAT | No se perdió ningún archivo. Nos llevaron a un caso de exFAT donde se podían perder nombres, ya corregido y con su propia prueba. Esto prueba lo que Windows tenía en memoria, no lo que el disco tenía en la suya |
 | Cada paso | El programa se cierra a la fuerza en cada paso del motor, uno por uno | Nunca deja medio archivo con su nombre final, y siempre se puede retomar |
 | Discos que fallan | Un disco simulado con zonas dañadas, o que deja de contestar | Solo falta lo que no se puede leer |
 | Copias alteradas | Se cambia un byte entre la escritura y la comprobación | Siempre lo nota, y el archivo nunca recibe su nombre |
@@ -283,7 +289,7 @@ Segundos desde que se da la orden hasta que el programa termina. Menos es mejor.
 ## Límites conocidos
 
 - **Las carpetas compartidas de otra computadora** todavía no se probaron. Una carpeta de red de la misma computadora, sí.
-- **La memoria interna del disco.** Fiu le pide al disco que guarde todo antes de releerlo, pero no puede confirmar que lo haya hecho.
+- **La memoria interna del disco.** Fiu le pide al disco que guarde todo antes de releerlo, pero no puede confirmar que lo haya hecho. Todavía no probamos cortar la corriente de verdad. Al mover importa más, porque después el original ya no está.
 - **Sin comprobar,** un corte de luz justo después de copiar puede perder lo que Windows todavía no había escrito.
 - **En exFAT,** un corte de luz en el instante exacto de reemplazar un archivo puede dejar el disco sin ninguno de los dos nombres. NTFS lo evita.
 - **Los permisos no viajan:** cada copia toma los de la carpeta a la que llega.
@@ -370,6 +376,8 @@ El [flujo de pruebas](.github/workflows/tests.yml) las corre en GitHub, y tambi�
 - [x] [Página web](https://fiu.centeran.com/es/)
 - [x] Primera versión pública
 - [ ] Una carpeta compartida en otra computadora
+- [ ] Un corte de luz de verdad, con un disco de verdad
+- [ ] Firma de código
 - [ ] Una comparación con otros copiadores en computadoras de verdad, que cualquiera pueda repetir
 
 ## Licencia
