@@ -378,6 +378,18 @@ The [tests workflow](.github/workflows/tests.yml) runs them on GitHub, and also 
 - [x] List of files, and several copies at once
 - [x] [Website](https://fiu.centeran.com/)
 - [x] First public version
+
+**Next: what other copiers do and Fiu does not yet**
+
+In this order, and each one only once its tests pass:
+
+- [ ] **Checksum files.** Save the checksums of a copy in a file, and use it later to check that nothing has changed
+- [ ] **Several destinations at once.** One copy to two or more drives, each one checked on its own
+- [ ] **Files in use by another program.** Copy them from a Windows snapshot, only if you ask for it, because it needs administrator rights
+- [ ] **macOS.** The engine talks directly to Windows, so this one needs its own and will take the longest
+
+**Still to be proven**
+
 - [ ] A shared folder on another computer
 - [ ] A real power cut, with a real drive
 - [ ] Code signing
