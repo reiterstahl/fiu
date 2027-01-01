@@ -899,6 +899,7 @@ fn go_from(
     let verify = request.verify == Verify::Blake3;
     lock(follow).now(Doing::Copying);
     let cut = move |temporary: &mut Temporary| temporary.opened()?.set_len(total);
+    temporary.written = Some(start);
     // If it does not fit, it is better to know now.
     lend(request, temporary, total, cut).map_err(|e| {
         if is_too_big(plan, &e) {
@@ -919,6 +920,7 @@ fn go_from(
         let mut own = mem::replace(block, Pages::new(0));
         *block = lend(request, temporary, 0, move |temporary| {
             write_whole(temporary.opened()?, &own.bytes()[..whole], place)?;
+            temporary.written = Some(place + whole as u64);
             Ok(own)
         })
         .map_err(&copying)?;
@@ -926,6 +928,7 @@ fn go_from(
         Ok(true)
     })?;
     lend(request, temporary, total, cut).map_err(&copying)?;
+    temporary.written = None;
     if keeps_streams(request, temporary).map_err(&copying)? {
         copy_streams(request, plan, &temporary.path)?;
     }
@@ -1299,6 +1302,9 @@ struct Temporary {
     identity: Option<Identity>,
     /// Open once the copy is complete.
     file: Option<File>,
+    /// Up to where there is something in it, while it is being written. It has its whole size since
+    /// the beginning.
+    written: Option<u64>,
     /// How the file begins. When Windows stops in the middle of a copy, it uses that place for its
     /// own notes.
     head: Option<Pages>,
@@ -1315,6 +1321,7 @@ impl Temporary {
             is_known: false,
             identity: None,
             file: None,
+            written: None,
             head: None,
             abandoned: None,
         }
@@ -1387,6 +1394,10 @@ impl Temporary {
     fn keep(mut self) {
         let _ = (|| {
             if let Some(file) = self.file.take() {
+                // On FAT32 and exFAT, Windows would fill the rest with zeros before letting it go.
+                if let Some(written) = self.written {
+                    file.set_len(written)?;
+                }
                 return file.sync_all();
             }
             let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
