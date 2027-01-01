@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::{fmt, thread};
-use windows_sys::Win32::Foundation::GENERIC_WRITE;
+use windows_sys::Win32::Foundation::{ERROR_FILE_EXISTS, GENERIC_WRITE};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     FILE_WRITE_ATTRIBUTES,
@@ -149,6 +149,7 @@ pub fn usual_list(request: &Request) -> io::Result<PathBuf> {
         }
         Err(ErrorKind::AlreadyExists.into())
     })
+    .map_err(|error| about(request.source, error.kind(), error))
 }
 
 /// Reads a file, or a folder with everything in it, and writes its list. What cannot be read is left
@@ -167,7 +168,7 @@ pub fn make(request: &Request) -> io::Result<Made> {
     };
     let list = std::path::absolute(request.destination)?;
     let (Some(folder), Some(name)) = (list.parent(), list.file_name()) else {
-        return Err(io::Error::new(ErrorKind::InvalidInput, "the list needs a name"));
+        return Err(about(&list, ErrorKind::InvalidInput, "it is not a file name"));
     };
     let folder = real(request, Side::Destination, folder)?;
     request.progress.drives(&root, &folder);
@@ -193,11 +194,12 @@ pub fn make(request: &Request) -> io::Result<Made> {
     }
     request.progress.all_found();
     if there.files.is_empty() && findings.is_fine() {
-        return Err(io::Error::new(ErrorKind::NotFound, "there are no files in it"));
+        return Err(about(request.source, ErrorKind::NotFound, "there are no files in it"));
     }
 
     // If it cannot be written there, it is better to know it now than after reading everything.
-    let draft = Draft::create(request, &folder, &folder.join(name))?;
+    let draft = Draft::create(request, &folder, &folder.join(name))
+        .map_err(|error| about(&list, error.kind(), error))?;
     let files: Vec<_> = there.files.iter().collect();
     let sums = read_all(request, &root, &files, &mut findings, |_, _| None);
     if !findings.is_finished() || sums.iter().all(Option::is_none) {
@@ -208,7 +210,9 @@ pub fn make(request: &Request) -> io::Result<Made> {
         let sum = sum.as_ref()?;
         list::line(&file.relative, sum)
     });
-    let list = draft.publish(request, text.collect::<String>())?;
+    let list = draft
+        .publish(request, text.collect::<String>())
+        .map_err(|error| about(&list, error.kind(), error))?;
     Ok(Made { findings, list: Some(volume::friendly(&list)) })
 }
 
@@ -220,14 +224,19 @@ pub fn check(request: &Request) -> io::Result<Checked> {
     let its = path.clone();
     let content = ask(request, Side::Destination, move || {
         if fs::metadata(&its)?.len() > BIGGEST_LIST {
-            return Err(io::Error::new(ErrorKind::InvalidData, "it is too big to be a list"));
+            return Err(ErrorKind::FileTooLarge.into());
         }
         fs::read(its)
-    })?;
+    })
+    .map_err(|error| about(request.destination, error.kind(), error))?;
     let List { entries, strange } = List::read(&content);
     drop(content);
     if entries.is_empty() {
-        return Err(io::Error::new(ErrorKind::InvalidData, "it is not a list of SHA-256 sums"));
+        return Err(about(
+            request.destination,
+            ErrorKind::InvalidData,
+            "it is not a list of SHA-256 sums",
+        ));
     }
 
     let mut named = HashSet::new();
@@ -289,8 +298,13 @@ pub fn check(request: &Request) -> io::Result<Checked> {
 }
 
 fn real(request: &Request, side: Side, path: &Path) -> io::Result<PathBuf> {
-    let path = std::path::absolute(path)?;
-    ask(request, side, move || real_path(&path))
+    let full = std::path::absolute(path)?;
+    ask(request, side, move || real_path(&full)).map_err(|error| about(path, error.kind(), error))
+}
+
+/// An error that says what it is about.
+fn about(path: &Path, kind: ErrorKind, what: impl fmt::Display) -> io::Error {
+    io::Error::new(kind, format!("{}: {what}", path.display()))
 }
 
 /// Whether what was seen of a folder may be only a part of it, because somebody stopped it or the drive
@@ -535,7 +549,7 @@ impl Draft {
         let (folder, path) = (folder.to_owned(), path.to_owned());
         ask(request, Side::Destination, move || {
             if fs::symlink_metadata(&path).is_ok() {
-                return Err(ErrorKind::AlreadyExists.into());
+                return Err(io::Error::from_raw_os_error(ERROR_FILE_EXISTS as i32));
             }
             let own = folder.join(format!("{TEMPORARY_PREFIX}{:016x}.tmp", random()));
             let file = File::options()

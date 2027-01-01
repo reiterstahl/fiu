@@ -6,7 +6,7 @@ use fiu_core::awake::Awake;
 use fiu_core::copy::audit::{Findings, check, make, usual_list};
 use fiu_core::copy::{Progress, Request, Snapshot};
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
@@ -42,10 +42,7 @@ pub fn audit(checks: bool, first: &OsStr, second: Option<&OsStr>, jobs: usize) -
         if CONTROL.is_cancelled() {
             return CANCELLED;
         }
-        match error.kind() {
-            ErrorKind::AlreadyExists => eprintln!("There is already something with that name."),
-            _ => eprintln!("{}: {error}", first.display()),
-        }
+        eprintln!("{error}");
         USAGE
     }))
 }

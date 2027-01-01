@@ -207,8 +207,11 @@ fn what_makes_no_sense_is_refused_and_nothing_is_left() {
     fiu(&["sums".as_ref(), root.as_ref(), taken.as_ref()], 2);
     assert_eq!(fs::read(&taken).unwrap(), b"mine");
     let (_, err) = check(&taken, 2);
-    assert!(err.contains("it is not a list"), "{err}");
-    sums(&folder.join("nowhere"), 2);
+    assert!(err.contains("taken: it is not a list"), "{err}");
+    let nowhere = folder.join("nowhere");
+    let (_, err) = fiu(&["check".as_ref(), taken.as_ref(), nowhere.as_ref()], 2);
+    assert!(err.contains("nowhere: "), "the one that is missing is the folder: {err}");
+    sums(&nowhere, 2);
     check(&folder.join("nowhere.sha256"), 2);
     assert!(temporaries(&root).is_empty() && temporaries(folder.path()).is_empty());
 }
