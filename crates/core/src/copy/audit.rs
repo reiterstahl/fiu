@@ -7,20 +7,22 @@
 //! To check a folder, first it looks at what is there, and then it finds each line of the list among
 //! that. No path that comes from a list is ever opened.
 
-use super::file::{BIG, BLOCK, Pages, blocks, is_present, is_taken, patiently, random, read_ahead};
+use super::file::{
+    BIG, BLOCK, OnDrop, Pages, blocks, is_present, is_taken, patiently, random, read_ahead,
+};
 use super::patience::{self, ask};
 use super::report::MAX_PROBLEMS;
 use super::tree::{Entries, is_link, is_system};
-use super::{Doing, Naming, Request, Side, TEMPORARY_PREFIX};
+use super::{Doing, Naming, Progress, Request, Side, TEMPORARY_PREFIX};
 use crate::list::{self, List, Sum};
 use crate::volume::{self, real_path};
 use crate::{cloud, win32};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,6 +62,19 @@ impl fmt::Display for Wrong {
             Self::Name => f.write_str("its name cannot be written in a list"),
             Self::Unread(error) => write!(f, "it could not be read: {error}"),
         }
+    }
+}
+
+/// The sums of what a copy leaves at the destination, as it arrives.
+#[derive(Default)]
+pub struct Sums(Mutex<Vec<(PathBuf, Option<Sum>)>>);
+
+impl Sums {
+    /// `relative` is where it was in the source, and at the destination its name may be another one.
+    /// Without a sum, it has to be read later.
+    pub(super) fn add(&self, relative: &Path, destination: &Path, sum: Option<Sum>) {
+        let path = relative.with_file_name(destination.file_name().unwrap_or_default());
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((path, sum));
     }
 }
 
@@ -131,25 +146,42 @@ impl Checked {
 /// file. The name is a free one.
 pub fn usual_list(request: &Request) -> io::Result<PathBuf> {
     let source = std::path::absolute(request.source)?;
-    let mut name = source.file_name().map_or_else(|| "sums".into(), OsString::from);
-    name.push(".");
-    name.push(EXTENSION);
-    ask(request, Side::Source, move || {
-        let folder = match source.parent() {
-            Some(parent) if !fs::metadata(&source)?.is_dir() => parent,
-            _ => &source,
-        };
-        for name in std::iter::once(name.clone()).chain(Naming::default().names(&name)) {
-            let path = folder.join(name);
-            match fs::symlink_metadata(&path) {
-                Ok(_) => {}
-                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(path),
-                Err(e) => return Err(e),
-            }
-        }
-        Err(ErrorKind::AlreadyExists.into())
+    let (folder, name) = list_place(request, &source)?;
+    ask(request, Side::Source, move || match free_or(&folder, &name, |_| false)? {
+        Ok(path) | Err(path) => Ok(path),
     })
     .map_err(|error| about(request.source, error.kind(), error))
+}
+
+/// The folder and the name of the list of something, without looking at whether it is taken.
+fn list_place(request: &Request, path: &Path) -> io::Result<(PathBuf, OsString)> {
+    let mut name = path.file_name().map_or_else(|| "sums".into(), OsString::from);
+    name.push(".");
+    name.push(EXTENSION);
+    let its = path.to_owned();
+    let is_folder = ask(request, Side::Source, move || Ok(fs::metadata(its)?.is_dir()))
+        .map_err(|error| about(request.source, error.kind(), error))?;
+    let folder = path.parent().filter(|_| !is_folder).unwrap_or(path);
+    Ok((folder.to_owned(), name))
+}
+
+/// The first path with that name, or with a number, that is free. `Ok` instead if before that there is
+/// one that will do.
+fn free_or(
+    folder: &Path,
+    name: &OsStr,
+    will_do: impl Fn(&Path) -> bool,
+) -> io::Result<Result<PathBuf, PathBuf>> {
+    for name in std::iter::once(name.to_owned()).chain(Naming::default().names(name)) {
+        let path = folder.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_file() && will_do(&path) => return Ok(Ok(path)),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Err(path)),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 /// Reads a file, or a folder with everything in it, and writes its list. What cannot be read is left
@@ -201,7 +233,7 @@ pub fn make(request: &Request) -> io::Result<Made> {
     let draft = Draft::create(request, &folder, &folder.join(name))
         .map_err(|error| about(&list, error.kind(), error))?;
     let files: Vec<_> = there.files.iter().collect();
-    let sums = read_all(request, &root, &files, &mut findings, |_, _| None);
+    let sums = read_all(request, &root, &files, &mut findings, |_, _| None, &|_| ());
     if !findings.is_finished() || sums.iter().all(Option::is_none) {
         draft.discard(request);
         return Ok(Made { findings, list: None });
@@ -214,6 +246,109 @@ pub fn make(request: &Request) -> io::Result<Made> {
         .publish(request, text.collect::<String>())
         .map_err(|error| about(&list, error.kind(), error))?;
     Ok(Made { findings, list: Some(volume::friendly(&list)) })
+}
+
+/// Why a copy has no list.
+#[derive(Debug)]
+pub(crate) enum Unlisted {
+    /// The drive went away. What was just copied to it is in doubt.
+    Lost,
+    /// The drive does not answer to anything.
+    Silent,
+    Failed(io::Error),
+}
+
+/// Writes the list of what a copy left at the destination of `copied`. What has no sum yet is read now
+/// from there. It also tells how many files have a name that cannot be written in a list.
+///
+/// It is all or nothing: if something cannot be read, there is no list. `None` if nothing arrived, or
+/// if somebody stopped it.
+pub(crate) fn list_copy(copied: &Request, sums: Sums) -> Result<(Option<PathBuf>, u64), Unlisted> {
+    copied.progress.listing(true);
+    let _over = OnDrop(|| copied.progress.listing(false));
+    // What is read here was already counted as arrived.
+    let progress = Progress::default();
+    let request = &Request {
+        jobs: copied.jobs,
+        journal: copied.journal,
+        ..Request::new(copied.destination, copied.destination, copied.control, &progress)
+    };
+    write_copied(request, copied.progress, sums).map_err(|error| {
+        if progress.is_dead(Side::Source) || progress.is_dead(Side::Destination) {
+            return Unlisted::Silent;
+        }
+        // Everything was there a moment ago.
+        let root = progress.root(Side::Destination);
+        if root.is_none_or(|root| !is_present(request, &root)) {
+            return Unlisted::Lost;
+        }
+        Unlisted::Failed(error)
+    })
+}
+
+/// `all` is where whoever looks at the copy is looking.
+fn write_copied(
+    request: &Request,
+    all: &Progress,
+    sums: Sums,
+) -> io::Result<(Option<PathBuf>, u64)> {
+    let progress = request.progress;
+    let destination = real(request, Side::Source, request.source)?;
+    let (root, name) = list_place(request, &destination)?;
+    progress.drives(&root, &root);
+
+    let mut files = sums.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+    // One that was copied again has its newest sum at the end.
+    files.reverse();
+    files.sort_by(|one, other| one.0.cmp(&other.0));
+    files.dedup_by(|one, other| one.0 == other.0);
+    let before = files.len();
+    files.retain(|(path, _)| list::line(path, &[0; 32]).is_some());
+    let unlisted = (before - files.len()) as u64;
+
+    let found: Vec<_> = files
+        .iter()
+        .filter(|(_, sum)| sum.is_none())
+        .map(|(path, _)| Found { relative: path.clone(), size: 0, is_away: false })
+        .collect();
+    let mut findings = Findings::default();
+    let unread: Vec<_> = found.iter().collect();
+    let heard = |bytes| all.listed(bytes);
+    let read = read_all(request, &root, &unread, &mut findings, |_, _| None, &heard);
+    if findings.cancelled {
+        return Ok((None, unlisted));
+    }
+    if findings.lost {
+        return Err(ErrorKind::NotConnected.into());
+    }
+    if let Some((path, wrong)) = findings.problems.first() {
+        return Err(about(path, ErrorKind::Other, wrong));
+    }
+    let mut read = read.into_iter();
+    let mut text = String::new();
+    for (path, sum) in &files {
+        let sum = sum.or_else(|| read.next().flatten());
+        let line = sum.and_then(|sum| list::line(path, &sum));
+        text.push_str(&line.ok_or_else(|| about(path, ErrorKind::Other, "it has no sum"))?);
+    }
+    if text.is_empty() {
+        return Ok((None, unlisted));
+    }
+
+    // If the power went out right after writing it, it is there already.
+    let (folder, own) = (root.clone(), text.clone());
+    let there = ask(request, Side::Destination, move || {
+        let is_same = |path: &Path| {
+            fs::metadata(path).is_ok_and(|found| found.len() == own.len() as u64)
+                && fs::read(path).is_ok_and(|there| there == own.as_bytes())
+        };
+        free_or(&folder, &name, is_same)
+    })?;
+    let path = match there {
+        Ok(path) => path,
+        Err(path) => Draft::create(request, &root, &path)?.publish(request, text)?,
+    };
+    Ok((Some(volume::friendly(&path)), unlisted))
 }
 
 /// Reads every file that the list names, and says which are not as they were.
@@ -291,9 +426,8 @@ pub fn check(request: &Request) -> io::Result<Checked> {
     let extras = extra.len() as u64;
     extra.truncate(MAX_PROBLEMS);
 
-    read_all(request, &root, &files, &mut findings, |place, sum| {
-        (sum != expected[place]).then_some(Wrong::Changed)
-    });
+    let judge = |place, sum: &Sum| (sum != expected[place]).then_some(Wrong::Changed);
+    read_all(request, &root, &files, &mut findings, judge, &|_| ());
     Ok(Checked { findings, strange, extra, extras })
 }
 
@@ -420,13 +554,14 @@ fn has_something(request: &Request, folder: &Path) -> bool {
 }
 
 /// Reads them all, several at once. `judge` says if there is something wrong with what was read. What
-/// comes back has the sum of each one, unless it could not be read.
+/// comes back has the sum of each one, unless it could not be read. `heard` is told of every block.
 fn read_all(
     request: &Request,
     root: &Path,
     files: &[&Found],
     findings: &mut Findings,
     judge: impl Fn(usize, &Sum) -> Option<Wrong> + Sync,
+    heard: &(dyn Fn(u64) + Sync),
 ) -> Vec<Option<Sum>> {
     let sums = Mutex::new((vec![None; files.len()], findings));
     let lock = || sums.lock().unwrap_or_else(PoisonError::into_inner);
@@ -443,7 +578,7 @@ fn read_all(
             }
             let place = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = files.get(place) else { return };
-            let result = read(request, &root.join(&file.relative), file);
+            let result = read(request, &root.join(&file.relative), file, heard);
             let (sums, findings) = &mut *lock();
             match result {
                 Ok(Some(sum)) => {
@@ -476,7 +611,12 @@ fn read_all(
 }
 
 /// The sum of a file. `None` if somebody stopped it.
-fn read(request: &Request, path: &Path, found: &Found) -> io::Result<Option<Sum>> {
+fn read(
+    request: &Request,
+    path: &Path,
+    found: &Found,
+    heard: &dyn Fn(u64),
+) -> io::Result<Option<Sum>> {
     let progress = request.progress;
     progress.started(path);
     if found.is_away {
@@ -505,6 +645,7 @@ fn read(request: &Request, path: &Path, found: &Found) -> io::Result<Option<Sum>
         hasher.update(&pages.bytes()[..bytes]);
         place += bytes as u64;
         follow.compared(bytes as u64);
+        heard(bytes as u64);
         !request.cancelled()
     };
     if size >= BIG {
@@ -542,23 +683,32 @@ struct Draft {
     file: File,
     /// Where it will be.
     path: PathBuf,
+    /// The date of its folder, if it has to stay as it was: a copy already left it as the original.
+    before: Option<u64>,
 }
 
 impl Draft {
     fn create(request: &Request, folder: &Path, path: &Path) -> io::Result<Self> {
         let (folder, path) = (folder.to_owned(), path.to_owned());
+        // If it is left behind, whoever picks up that copy recognises it and deletes it.
+        let own = match request.journal {
+            Some(journal) => journal.temporary(journal.next_temporary()),
+            None => format!("{TEMPORARY_PREFIX}{:016x}.tmp", random()),
+        };
+        let keeps_date = request.journal.is_some();
         ask(request, Side::Destination, move || {
             if fs::symlink_metadata(&path).is_ok() {
                 return Err(io::Error::from_raw_os_error(ERROR_FILE_EXISTS as i32));
             }
-            let own = folder.join(format!("{TEMPORARY_PREFIX}{:016x}.tmp", random()));
+            let date = || Ok::<_, io::Error>(fs::metadata(&folder)?.last_write_time());
+            let before = if keeps_date { date().ok() } else { None };
             let file = File::options()
                 .access_mode(GENERIC_WRITE | DELETE | FILE_WRITE_ATTRIBUTES)
                 .share_mode(FILE_SHARE_READ)
                 .create_new(true)
                 .write(true)
-                .open(own)?;
-            Ok(Self { file, path })
+                .open(folder.join(own))?;
+            Ok(Self { file, path, before })
         })
     }
 
@@ -567,7 +717,7 @@ impl Draft {
     fn publish(self, request: &Request, text: String) -> io::Result<PathBuf> {
         let bytes = text.len() as u64;
         patience::ask_for(request, Side::Destination, bytes, move || {
-            let Self { mut file, path } = self;
+            let Self { mut file, path, before } = self;
             let name = path.file_name().unwrap_or_default().to_owned();
             let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
             let named = written.and_then(|()| {
@@ -583,10 +733,14 @@ impl Draft {
             if named.is_err() {
                 let _ = win32::delete(&file);
             }
-            let path = named?;
-            if let Some(folder) = path.parent() {
-                win32::flush_folder(&win32::open_folder(folder)?)?;
+            if let Some(folder) = path.parent().map(win32::open_folder) {
+                let folder = folder?;
+                if before.is_some() {
+                    let _ = win32::dress(&folder, None, before, None);
+                }
+                win32::flush_folder(&folder)?;
             }
+            let path = named?;
             volume::settle(&path)?;
             Ok(path)
         })

@@ -12,6 +12,8 @@ mod tree;
 mod unwanted;
 
 pub use crate::win32::is_damaged;
+pub use audit::Sums;
+pub(crate) use audit::{Unlisted, list_copy};
 pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
 pub use ledger::Tally;
@@ -70,6 +72,8 @@ pub struct Request<'a> {
     /// own, it stays as it was and is reported.
     pub judge: Option<&'a dyn Judge>,
     pub checkpoint: &'a dyn Checkpoint,
+    /// Where to leave the SHA-256 of every file that arrives, if somebody wants a list.
+    pub sums: Option<&'a Sums>,
 }
 
 /// Something with the same name is already at the destination.
@@ -159,6 +163,7 @@ impl<'a> Request<'a> {
             journal: None,
             judge: None,
             checkpoint: &Unattended,
+            sums: None,
         }
     }
 

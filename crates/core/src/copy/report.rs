@@ -108,6 +108,8 @@ pub enum Stage {
     Moving,
     /// Deleting an original whose copy is safe.
     Removing,
+    /// Writing the list of sums of what arrived.
+    WritingList,
 }
 
 impl fmt::Display for Stage {
@@ -124,6 +126,7 @@ impl fmt::Display for Stage {
             Self::FinishingFolder => "setting the folder's dates",
             Self::Moving => "moving it",
             Self::Removing => "deleting the original",
+            Self::WritingList => "writing the list of sums",
         })
     }
 }
@@ -182,6 +185,10 @@ pub struct Summary {
     pub worth_retrying: bool,
     /// The first [`MAX_PROBLEMS`], in the order they happened.
     pub problems: Vec<Arc<Problem>>,
+    /// Where the list of sums of everything that arrived is, if somebody asked for it.
+    pub list: Option<PathBuf>,
+    /// Files that arrived and are not in it, because their names cannot be written.
+    pub unlisted: u64,
     /// Windows' own folders at the root of a drive, such as the recycle bin.
     pub left_out: Vec<PathBuf>,
 }

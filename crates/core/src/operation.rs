@@ -4,8 +4,8 @@ use crate::awake::Awake;
 use crate::checkpoint::Checkpoint;
 use crate::control::Control;
 use crate::copy::{
-    Judge, Problem, Progress, Request, Side, Summary, Trouble, Unwanted, Verify, clean, copy,
-    final_name, moving, random,
+    Judge, Problem, Progress, Request, Side, Stage, Summary, Sums, Trouble, Unlisted, Unwanted,
+    Verify, clean, copy, final_name, list_copy, moving, random,
 };
 use crate::journal::{self, Journal, Order, Reached};
 use crate::volume::Place;
@@ -95,6 +95,7 @@ impl Store {
             moves,
             verify,
             jobs,
+            sums: false,
             started: journal::now(),
         };
         Journal::create(&self.0, random(), order).map(Operation)
@@ -154,6 +155,12 @@ impl Operation {
         self.0.is_resumed()
     }
 
+    /// Whether to leave a list with the SHA-256 of every file, once nothing is missing. Only what is
+    /// verified has one.
+    pub fn lists(&mut self, sums: bool) {
+        self.0.lists(sums);
+    }
+
     /// Copies what is missing. The computer does not go to sleep in the meantime.
     pub fn run(
         self,
@@ -203,7 +210,8 @@ impl Operation {
         judge: Option<&dyn Judge>,
         checkpoint: &dyn Checkpoint,
     ) -> Ran {
-        let Order { source, destination, only, moves, verify, jobs, .. } = self.0.order().clone();
+        let Order { source, destination, only, moves, verify, jobs, sums, .. } =
+            self.0.order().clone();
         let Some(source) = source.find() else { return Ran::Missing(Side::Source) };
         let Some(destination) = destination.find() else {
             return Ran::Missing(Side::Destination);
@@ -225,8 +233,10 @@ impl Operation {
             ..Request::new(&source, &destination, control, progress)
         };
         let was_resumed = self.0.is_resumed();
+        // Once the originals begin to go away, the list is already there.
+        let sums = (sums && verify == Verify::Blake3 && !self.0.is_leaving()).then(Sums::default);
         let mut summary = {
-            let request = Request { journal: Some(&self.0), ..request };
+            let request = Request { journal: Some(&self.0), sums: sums.as_ref(), ..request };
             moves.then(|| moving::rename(&request)).flatten().unwrap_or_else(|| copy(&request))
         };
         unwanted.close();
@@ -237,6 +247,28 @@ impl Operation {
                 || summary.untried > 0
                 || summary.rejected.is_some() && was_resumed
         };
+        // Before any original goes away: if it fails, everything is still there to try again.
+        if let Some(sums) = sums
+            && !summary.renamed
+            && summary.rejected.is_none()
+            && !is_later(&summary)
+        {
+            let request = Request { journal: Some(&self.0), ..request };
+            match list_copy(&request, sums) {
+                Ok((list, unlisted)) => (summary.list, summary.unlisted) = (list, unlisted),
+                Err(_) if control.is_cancelled() => {}
+                Err(Unlisted::Lost) => summary.lost = Some(Side::Destination),
+                Err(Unlisted::Silent) => summary.silent = Some(Side::Destination),
+                Err(Unlisted::Failed(error)) => {
+                    summary.errors += 1;
+                    summary.worth_retrying = true;
+                    let trouble = Trouble::Failed { stage: Stage::WritingList, error };
+                    let path = self.0.order().destination.shown.clone();
+                    summary.problems.push(Problem { path, relative: None, trouble }.into());
+                }
+            }
+            summary.cancelled |= control.is_cancelled() && summary.list.is_none();
+        }
         if !is_later(&summary) {
             // Nobody will come back for what was being kept, so it cannot stay there unnoticed.
             for left in clean(&self.0, &destination) {

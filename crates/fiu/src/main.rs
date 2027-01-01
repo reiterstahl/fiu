@@ -9,8 +9,8 @@ mod copy;
 const HELP: &str = "\
 Fiu, a file copier that cares about your files arriving whole.
 
-Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none] [--strict]
-       fiu move <source> <destination> [--jobs 1-32] [--strict]
+Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none] [--sums] [--strict]
+       fiu move <source> <destination> [--jobs 1-32] [--sums] [--strict]
        fiu resume [<id>] [--strict]
        fiu forget <id>
        fiu sums <folder> [<list>] [--jobs 1-32]
@@ -23,6 +23,8 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none] [--s
   --verify       blake3 sends each copy to the drive, reads it back from there and compares it
                  with the source (default). none only compares sizes: it finishes sooner, and
                  Windows writes the files to the drive when it can.
+  --sums         Once nothing is missing, leave at the destination a list with the SHA-256 sum
+                 of every file that arrived. It is the one that check reads.
 
   --strict       Return 1 if any file lost additional data reported by Fiu. Applies to this
                  invocation only. Use it again when resuming.
@@ -112,6 +114,7 @@ struct Command {
     jobs: usize,
     moves: bool,
     strict: bool,
+    sums: bool,
 }
 
 /// After `--`, everything is a path, even if it looks like an option.
@@ -120,11 +123,13 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let mut compare = true;
     let mut jobs = 1;
     let mut strict = false;
+    let mut sums = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--") => paths.extend(args.by_ref()),
             Some("--strict") => strict = true,
+            Some("--sums") => sums = true,
             Some("--verify") => {
                 compare = match args.next().and_then(|value| value.to_str()) {
                     Some("blake3") => true,
@@ -144,6 +149,9 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     let [source, destination] = paths[..] else {
         return Err("it needs a source and a destination".into());
     };
+    if sums && !compare {
+        return Err("--sums needs the copy to be verified".into());
+    }
     Ok(Command {
         source: source.clone(),
         destination: destination.clone(),
@@ -151,6 +159,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         jobs,
         moves: false,
         strict,
+        sums,
     })
 }
 
@@ -195,9 +204,9 @@ fn audit(_: bool, _: &OsStr, _: Option<&OsStr>, _: usize) -> ExitCode {
 
 #[cfg(not(windows))]
 fn run(command: &Command) -> ExitCode {
-    let Command { source, destination, compare, jobs, moves, strict } = command;
+    let Command { source, destination, compare, jobs, moves, strict, sums } = command;
     eprintln!(
-        "Fiu needs Windows ({source:?}, {destination:?}, {compare}, {jobs}, {moves}, {strict})"
+        "Fiu needs Windows ({source:?}, {destination:?}, {compare}, {jobs}, {moves}, {strict}, {sums})"
     );
     ExitCode::FAILURE
 }

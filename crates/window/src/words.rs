@@ -553,6 +553,10 @@ pub mod trouble {
             Stage::Publishing => {
                 say("no se le pudo dar su nombre", "it could not be given its name")
             }
+            Stage::WritingList => say(
+                "no se pudo escribir la lista de sumas",
+                "the list of sums could not be written",
+            ),
             Stage::Moving => say("no se pudo mover", "it could not be moved"),
             Stage::Removing => say(
                 "la copia llegó, pero no se pudo borrar el original",

@@ -15,8 +15,11 @@ const NOTHING: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7
 
 #[track_caller]
 fn fiu(args: &[&OsStr], code: i32) -> (String, String) {
-    let Output { status, stdout, stderr } =
-        Command::new(env!("CARGO_BIN_EXE_fiu")).args(args).output().unwrap();
+    let Output { status, stdout, stderr } = Command::new(env!("CARGO_BIN_EXE_fiu"))
+        .args(args)
+        .env("LOCALAPPDATA", env!("CARGO_TARGET_TMPDIR"))
+        .output()
+        .unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     let (out, err) = (text(stdout), text(stderr));
     assert_eq!(status.code(), Some(code), "{out}\n{err}");
@@ -229,4 +232,21 @@ fn a_name_that_is_not_text_is_told() {
     assert!(out.contains("1 files in the list"), "{out}");
     let (out, _) = check(&root.join("data.sha256"), 0);
     assert!(out.contains("Not in the list"), "{out}");
+}
+
+#[test]
+fn a_copy_leaves_its_list() {
+    let folder = Folder::new();
+    let (from, to) = (folder.join("from"), folder.join("to"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("a"), "abc").unwrap();
+    let sums: &OsStr = "--sums".as_ref();
+    let unchecked = ["--verify".as_ref(), "none".as_ref()];
+    let copy = ["copy".as_ref(), from.as_ref(), to.as_ref(), sums];
+    let (_, err) = fiu(&[&copy[..], &unchecked].concat(), 2);
+    assert!(err.contains("needs the copy to be verified") && !to.exists(), "{err}");
+    let (out, _) = fiu(&copy, 0);
+    assert!(out.contains(r"The sums are in ") && out.contains(r"to\to.sha256"), "{out}");
+    assert_eq!(fs::read_to_string(to.join("to.sha256")).unwrap(), format!("{ABC} *a\n"));
+    check(&to.join("to.sha256"), 0);
 }

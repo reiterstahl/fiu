@@ -8,6 +8,7 @@
 //! what a power cut left halfway at the end is recognised and dropped.
 
 use crate::copy::{Said, Verify};
+use crate::list::Sum;
 use crate::volume::{Place, Volume};
 use crate::win32;
 use std::collections::{HashMap, HashSet};
@@ -62,6 +63,8 @@ pub struct Order {
     pub moves: bool,
     pub verify: Verify,
     pub jobs: usize,
+    /// To leave a list with the SHA-256 of every file at the destination, once nothing is missing.
+    pub sums: bool,
     /// Seconds since 1970.
     pub started: u64,
 }
@@ -82,6 +85,8 @@ enum Record {
     /// It was not there and we are about to create it, so its dates are ours to set.
     Folder(Key),
     File(Key, Done),
+    /// The SHA-256 of the file in the record before.
+    Sum(Key, Sum),
     /// The copy stopped in an orderly way: nothing before this is in doubt.
     Settled,
     /// Somebody chose to leave this one as it was.
@@ -124,6 +129,7 @@ pub struct Journal {
     /// What earlier runs did. This one only adds to the file.
     folders: HashSet<Key>,
     files: HashMap<Key, Done>,
+    sums: HashMap<Key, Sum>,
     resolved: HashMap<Key, Resolved>,
     said: Said,
     troubled: HashSet<Key>,
@@ -190,6 +196,7 @@ impl Journal {
             order,
             folders: HashSet::new(),
             files: HashMap::new(),
+            sums: HashMap::new(),
             resolved: HashMap::new(),
             said: Said::default(),
             troubled: HashSet::new(),
@@ -230,6 +237,7 @@ impl Journal {
         let mut reader = BufReader::new(&mut file);
         let (mut order, mut end) = read_order(&mut reader)?;
         let (mut folders, mut files) = (HashSet::new(), HashMap::new());
+        let mut sums = HashMap::new();
         let (mut resolved, mut halfway) = (HashMap::new(), HashMap::new());
         let (mut reached, mut leaving, mut troubled) = (None, false, HashSet::new());
         let mut said = Said::default();
@@ -243,8 +251,10 @@ impl Journal {
                     last = last.max(done.at);
                     settled = false;
                     halfway.remove(&key);
+                    sums.remove(&key);
                     files.insert(key, done);
                 }
+                Record::Sum(key, sum) => drop(sums.insert(key, sum)),
                 Record::Settled => settled = true,
                 Record::Skipped(key) => drop(resolved.insert(key, Resolved::Skipped)),
                 Record::Kept(key, name) => drop(resolved.insert(key, Resolved::Kept(name))),
@@ -268,6 +278,7 @@ impl Journal {
         Ok(Self {
             folders,
             files,
+            sums,
             resolved,
             said,
             troubled,
@@ -292,6 +303,14 @@ impl Journal {
     pub fn change(&mut self, verify: Verify, jobs: usize) {
         if (self.order.verify, self.order.jobs) != (verify, jobs) {
             (self.order.verify, self.order.jobs) = (verify, jobs);
+            self.append(&Record::Order(Box::new(self.order.clone())));
+        }
+    }
+
+    /// Whether to leave a list at the end.
+    pub fn lists(&mut self, sums: bool) {
+        if self.order.sums != sums {
+            self.order.sums = sums;
             self.append(&Record::Order(Box::new(self.order.clone())));
         }
     }
@@ -446,6 +465,16 @@ impl Journal {
         self.append(&Record::File(key(relative), done));
     }
 
+    /// It goes right after its [`Self::file`].
+    pub(crate) fn sum(&self, relative: &Path, sum: &Sum) {
+        self.append(&Record::Sum(key(relative), *sum));
+    }
+
+    /// The sum of a file that an earlier run published. It is only good if that file [`Self::is_done`].
+    pub(crate) fn sum_of(&self, relative: &Path) -> Option<Sum> {
+        self.sums.get(&key(relative)).copied()
+    }
+
     /// Writes down how far it was. With `sure`, it stopped in an orderly way and nothing is in doubt.
     pub fn settle(&self, reached: Reached, sure: bool) -> io::Result<()> {
         self.append(&Record::Reached(reached));
@@ -589,8 +618,8 @@ fn frame(record: &Record) -> Vec<u8> {
         Record::Order(order) => {
             bytes.push(b'O');
             let verify = u64::from(order.verify == Verify::Blake3);
-            // An older version does not know what the second bit is, and only copies.
-            let how = verify | u64::from(order.moves) << 1;
+            // An older version only knows the first bit, or the first two. It copies all the same.
+            let how = verify | u64::from(order.moves) << 1 | u64::from(order.sums) << 2;
             put(&mut bytes, &[how, order.jobs as u64, order.started]);
             for place in [&order.source, &order.destination] {
                 let volume = place.volume.as_ref();
@@ -614,6 +643,11 @@ fn frame(record: &Record) -> Vec<u8> {
             bytes.extend(key);
             let compared = u64::from(done.compared);
             put(&mut bytes, &[done.size, done.source_written, done.written, done.at, compared]);
+        }
+        Record::Sum(key, sum) => {
+            bytes.push(b'#');
+            bytes.extend(key);
+            bytes.extend(sum);
         }
         Record::Settled => bytes.push(b'S'),
         Record::Leaving => bytes.push(b'L'),
@@ -686,6 +720,7 @@ impl Pieces<'_> {
                 let how = self.number()?;
                 Record::Order(Box::new(Order {
                     moves: how & 2 != 0,
+                    sums: how & 4 != 0,
                     verify: if how & 1 != 0 { Verify::Blake3 } else { Verify::None },
                     jobs: self.number()? as usize,
                     started: self.number()?,
@@ -710,6 +745,7 @@ impl Pieces<'_> {
                 };
                 Record::File(key, done)
             }
+            [b'#'] => Record::Sum(self.take()?, self.take()?),
             [b'S'] => Record::Settled,
             [b'L'] => Record::Leaving,
             [b'N'] => Record::Skipped(self.take()?),
@@ -798,6 +834,7 @@ mod tests {
             moves: true,
             verify: Verify::Blake3,
             jobs: 4,
+            sums: true,
             started: now(),
         }
     }
@@ -827,6 +864,7 @@ mod tests {
         let metadata = fs::metadata(folder.0.join("sample")).unwrap();
         journal.folder(Path::new("a"));
         journal.file(Path::new("a/compared"), &metadata, &metadata, true);
+        journal.sum(Path::new("a/compared"), &[7; 32]);
         journal.file(Path::new("a/not"), &metadata, &metadata, false);
         assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), None));
         assert_eq!(Journal::open(&folder.0, 9).err().unwrap().kind(), ErrorKind::ResourceBusy);
@@ -846,6 +884,8 @@ mod tests {
         let is_done =
             |journal: &Journal, name| journal.is_done(Path::new(name), &metadata, &metadata);
         assert!(is_done(&journal, "a/compared"));
+        assert_eq!(journal.sum_of(Path::new("a/compared")), Some([7; 32]));
+        assert_eq!(journal.sum_of(Path::new("a/not")), None);
         assert_eq!(peek(&folder.0, 9).unwrap(), (journal.order().clone(), Some(reached)));
         assert_eq!(journal.unclaimed(), [(PathBuf::from("a/halfway"), 3)]);
         assert_eq!(journal.next_temporary(), 5, "nobody gets a name that somebody may look for");
@@ -868,11 +908,14 @@ mod tests {
         assert_eq!(peek(&folder.0, 9).unwrap().1, None);
         let journal = Journal::open(&folder.0, 9).unwrap();
         assert!(!is_done(&journal, "a/compared") && !is_done(&journal, "late"));
+        // Compared again, it has no sum until somebody reads it.
+        journal.file(Path::new("a/compared"), &metadata, &metadata, true);
         // Stopping immediately, before the first comparison, must keep that uncertainty.
         journal.settle(Reached::default(), true).unwrap();
         drop(journal);
         let journal = Journal::open(&folder.0, 9).unwrap();
         assert!(!is_done(&journal, "late"));
+        assert_eq!(journal.sum_of(Path::new("a/compared")), None);
         journal.remove().unwrap();
         assert!(list(&folder.0).unwrap().is_empty());
     }
