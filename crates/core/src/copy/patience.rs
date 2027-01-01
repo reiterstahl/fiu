@@ -290,10 +290,13 @@ fn hear<T>(
         } else if is_busy {
             (waited > patience * FOR_THE_DISK + more).then_some(Left::Dead(side))
         } else if side == Side::Destination {
-            // While it works there is hope, although not forever.
-            let still = pulse.still().map_or(waited, |still| still.min(waited));
-            let is_over = still > patience * FOR_DESTINATION + more
-                || waited > patience * FOR_THE_DISK + more;
+            // While it works there is hope, although not forever. If it is known to be still, it does
+            // not matter how much it had to write.
+            let is_still = match pulse.still() {
+                Some(still) => still.min(waited) > patience * FOR_DESTINATION,
+                None => waited > patience * FOR_DESTINATION + more,
+            };
+            let is_over = is_still || waited > patience * FOR_THE_DISK + more;
             is_over.then_some(if is_in_doubt { Left::Behind } else { Left::Dead(side) })
         } else {
             // It already showed that it is not asleep.
