@@ -577,13 +577,13 @@ pub(super) fn free_name(
 }
 
 /// A name with what it is.
-type Entry = (OsString, io::Result<Metadata>);
+pub(super) type Entry = (OsString, io::Result<Metadata>);
 
 /// How many names are asked for at once.
 const NAMES: usize = 256;
 
 /// What is inside a folder. An error between names means that the rest is unknown.
-struct Entries<'a> {
+pub(super) struct Entries<'a> {
     request: &'a Request<'a>,
     /// The next ones, from the last to the first.
     ready: Vec<io::Result<Entry>>,
@@ -592,13 +592,13 @@ struct Entries<'a> {
 }
 
 impl<'a> Entries<'a> {
-    fn all(request: &'a Request<'a>, folder: &Path) -> io::Result<Self> {
+    pub fn all(request: &'a Request<'a>, folder: &Path) -> io::Result<Self> {
         let folder = folder.to_owned();
         let rest = ask(request, Side::Source, move || fs::read_dir(folder))?;
         Ok(Self { request, ready: Vec::new(), rest: Some(rest) })
     }
 
-    fn chosen(request: &'a Request<'a>, folder: &Path, only: &[OsString]) -> Self {
+    pub fn chosen(request: &'a Request<'a>, folder: &Path, only: &[OsString]) -> Self {
         let look = |name: &OsString| {
             Ok((name.clone(), file::metadata(request, Side::Source, &folder.join(name))))
         };

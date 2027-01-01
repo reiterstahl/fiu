@@ -53,7 +53,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// Every temporary starts with this, so that one left behind by a power cut can be recognised.
 pub const TEMPORARY_PREFIX: &str = ".fiu-";
 
-const BLOCK: usize = 1 << 20;
+pub(super) const BLOCK: usize = 1 << 20;
 const PAGE: usize = 4096;
 const WORTH_A_THREAD: u64 = 8 << 20;
 /// How many blocks may be waiting between whoever reads and whoever writes.
@@ -1499,14 +1499,14 @@ impl Temporary {
 struct Page(#[expect(dead_code, reason = "read through the slice in `Pages`")] [u8; PAGE]);
 
 /// Room for so many bytes, rounded up to whole pages.
-struct Pages(Vec<Page>);
+pub(super) struct Pages(Vec<Page>);
 
 impl Pages {
-    fn new(bytes: usize) -> Self {
+    pub fn new(bytes: usize) -> Self {
         Self(vec![Page([0; PAGE]); bytes.div_ceil(PAGE)])
     }
 
-    fn bytes(&mut self) -> &mut [u8] {
+    pub fn bytes(&mut self) -> &mut [u8] {
         // SAFETY: a `Page` is exactly its bytes, with no padding, and they are all initialized. The
         // slice borrows the pages, so nobody can use them in any other way.
         unsafe { slice::from_raw_parts_mut(self.0.as_mut_ptr().cast(), self.0.len() * PAGE) }
@@ -1556,14 +1556,14 @@ fn read_block(file: &File, block: &mut [u8], place: u64, end: u64) -> io::Result
 /// Reads a file from one point to another in a thread of its own, so that reading one drive and
 /// writing in the other happen at the same time. `each` gets where the block goes, its room, and how
 /// much of it counts, and says whether to go on.
-fn read_ahead(
+pub(super) fn read_ahead<E>(
     request: &Request,
     file: &Arc<File>,
     start: u64,
     end: u64,
-    failed: impl Fn(io::Error) -> Outcome,
-    mut each: impl FnMut(u64, &mut Pages, usize) -> Result<bool, Outcome>,
-) -> Result<(), Outcome> {
+    failed: impl Fn(io::Error) -> E,
+    mut each: impl FnMut(u64, &mut Pages, usize) -> Result<bool, E>,
+) -> Result<(), E> {
     thread::scope(|scope| {
         let (full, arriving) = sync_channel(AHEAD);
         let (empty, used) = channel();
@@ -1636,7 +1636,7 @@ pub(super) fn digest(
 
 /// Reads the block that starts at each place, without waiting forever for the disk. The room comes
 /// and goes with it.
-fn blocks(
+pub(super) fn blocks(
     request: &Request,
     side: Side,
     file: &Arc<File>,
