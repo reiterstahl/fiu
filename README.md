@@ -17,7 +17,7 @@ A simple file copier for Windows with one obsession: that your files arrive *who
 
 Sibling of **[Zas](https://github.com/reiterstahl/zas)**, the image viewer, **[Pidi](https://github.com/reiterstahl/pidi)**, the PDF reader, and **[Mausi](https://github.com/reiterstahl/mausi)**, which keeps the cursor at the same height between monitors.
 
-**[⬇ Download Fiu 1.1.1 for Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.1/Instalar-Fiu-1.1.1.exe)**
+**[⬇ Download Fiu 1.1.2 for Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe)**
 
 **[fiu.centeran.com](https://fiu.centeran.com/)** · [All versions](https://github.com/reiterstahl/fiu/releases)
 
@@ -116,7 +116,7 @@ Some things stay with Windows: moving inside one drive, duplicating in the same 
 
 ### Failing disks
 
-A damaged disk can leave a program waiting forever. Fiu skips what it cannot read, tells you which files they were and goes on. **Stop** answers in about two seconds even if the disk does not. Afterwards you can try again one file or all of them, or copy the list of problems.
+A damaged disk can leave a program waiting forever. Fiu skips what it cannot read, tells you which files they were and goes on. **Stop** answers in a few seconds even if the disk does not. Afterwards you can try again one file or all of them, or copy the list of problems.
 
 ### Cloud files
 
@@ -130,7 +130,7 @@ Light, dark, solid black for OLED screens, or the same as Windows. There are eig
 
 Requires 64-bit Windows 10 or later.
 
-1. Download [`Instalar-Fiu-1.1.1.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.1/Instalar-Fiu-1.1.1.exe) and run it. It installs for your user only and does not ask for administrator rights.
+1. Download [`Instalar-Fiu-1.1.2.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe) and run it. It installs for your user only and does not ask for administrator rights.
 2. On the last page, choose whether Fiu should handle copies in Explorer. The box is unchecked on a new installation. Updates keep your previous choice.
 
 To update, install the new version over the old one. There is no need to restart.
@@ -138,16 +138,16 @@ To update, install the new version over the old one. There is no need to restart
 The installer is not code-signed, so Windows SmartScreen may show a warning. It is built on GitHub, from this code, and you can compare it with the `SHA256SUMS.txt` file of each [release](https://github.com/reiterstahl/fiu/releases):
 
 ```powershell
-Get-FileHash .\Instalar-Fiu-1.1.1.exe
+Get-FileHash .\Instalar-Fiu-1.1.2.exe
 ```
 
-Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), as shown here for 1.1.1.
+Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), as shown here for 1.1.2.
 
 ```powershell
-gh attestation verify .\Instalar-Fiu-1.1.1.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.1
+gh attestation verify .\Instalar-Fiu-1.1.2.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.2
 ```
 
-`Instalar-Fiu-1.1.1.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
+`Instalar-Fiu-1.1.2.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
 
 Fiu follows your Windows language: Spanish, or English for any other.
 
@@ -233,7 +233,7 @@ It never overwrites: files that already exist stay as they are and are reported.
 
 1. **A temporary name first.** Each file is written as `.fiu-….tmp` next to its destination. Anything with a final name is whole.
 2. **It reaches the drive before being checked.** Fiu asks Windows to send everything to the drive, and then reads it back with `FILE_FLAG_NO_BUFFERING`. Without that, Windows could answer from its own memory and the check would say nothing about the drive.
-3. **During a fresh copy, the original is read once.** Files up to 1 MB are compared byte by byte with what was read. For larger ones, Fiu works out the BLAKE3 hash of the original while Windows copies it, and compares it with that of the copy.
+3. **During a fresh copy, the original is read once.** Files up to 1 MB are compared byte by byte with what was read. For larger ones, Fiu works out the BLAKE3 hash of the original while it is being copied, and compares it with that of the copy.
 4. **The name is given without letting go.** Fiu checks the temporary file and renames it through the same open handle, without letting anyone else write to it in between. If a file with that name showed up at the last moment, Windows refuses the change and that file stays as it was.
 5. **A journal that helps, but is never trusted blindly.** It records what has been confirmed, with a checksum on each entry, and is sent to the drive every five seconds. After a sudden shutdown, the last minute is compared again. Losing the journal only means reading more.
 6. **Drives are known by their identity**, not by their letter.
@@ -249,22 +249,23 @@ It never overwrites: files that already exist stay as they are and are reported.
 
 ## How we test it
 
-This is what Fiu has gone through, up to version 1.1.1:
+This is what Fiu has gone through, up to version 1.1.2:
 
 | Test | What it checks | Result |
 |---|---|---|
 | Real Windows | Some 200 automatic tests on GitHub's Windows machines, with virtual NTFS, exFAT and FAT32 disks and a network folder of the same machine | All pass |
-| Two hours of interruptions | Copies stopped, postponed, killed or left without a drive at random moments, and then resumed | 11,525 interruptions over 266,813 files and 630 GB: none lost or damaged |
+| Two hours of interruptions | Copies stopped, postponed, killed or left without a drive at random moments, and then resumed | 10,728 interruptions over 322,223 files and 757 GB: none lost or damaged |
 | Sudden shutdowns | Windows brought down on purpose 21 times in a virtual machine, on NTFS and exFAT | No file was lost. They led us to a case on exFAT where names could be lost, now fixed and with its own test. This tests what Windows had in memory, not what the drive had in its own |
 | Every step | The program is killed at each step of the engine, one by one | It never leaves half a file with a final name, and it can always resume |
 | Faulty disks | A simulated disk with damaged areas, or that stops answering | Only what cannot be read is missing |
+| Slow disks | A simulated disk that writes at about 11 MB/s and never stops answering | The copy ends, and Fiu does not say that the disk is not answering |
 | Altered copies | A byte is changed between writing and checking | Always noticed, and the file never gets its name |
 | Names that appear | Another program creates the same file at the last moment | It is never overwritten |
 | Cloud files | A simulated cloud that uses the Windows mechanism, and a copy from a real OneDrive | Passes |
 | A real PC | 165 GB per round, from an internal drive to a USB SSD | Everything arrived and was checked |
 | Installer | Installs, updates with Explorer open and uninstalls | Passes |
 
-The two-hour test was done with the code of 1.1.1. Other long tests did find errors, and each one was fixed before going on. The last one was also in 1.0.0 and 1.1.0: if you unplugged an exFAT drive right after moving a folder out of it, the folder could come back empty. No file was lost. The details, in Spanish, are in the [plan](docs/plan.md).
+The two-hour test was done with the code of 1.1.2. Other long tests did find errors, and each one was fixed before going on. The last one was also in 1.0.0 and 1.1.0: if you unplugged an exFAT drive right after moving a folder out of it, the folder could come back empty. No file was lost. The details, in Spanish, are in the [plan](docs/plan.md).
 
 ## Results
 
@@ -309,8 +310,8 @@ Seconds from giving the order until the program ends. Lower is better.
 | [Rust](https://www.rust-lang.org) | The whole program, compiled to native code with no runtime or UI framework |
 | [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Checking that large copies match the original |
 | [windows-rs](https://github.com/microsoft/windows-rs) | Direct access to the Windows API |
-| Win32 `CopyFile2` | Copying files over 1 MB, with progress and pause |
-| Fiu's own engine | Small files, and the rest of a large one that was cut short |
+| Win32 `CopyFile2` | Copying files over 1 MB that are not for the engine below, with progress and pause |
+| Fiu's own engine | Small files, those of 16 MB or more when they are checked, and the rest of a large one that was cut short |
 | Win32 and GDI | The window, drawn by Fiu |
 | COM | The extension that hands Explorer's copies over |
 | [NSIS](https://nsis.sourceforge.io) | Installer |
