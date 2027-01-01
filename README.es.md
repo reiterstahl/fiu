@@ -17,7 +17,7 @@ Un copiador de archivos sencillo para Windows, con una sola obsesión: que tus a
 
 Hermano de **[Zas](https://github.com/reiterstahl/zas)**, el visor de imágenes, de **[Pidi](https://github.com/reiterstahl/pidi)**, el lector de PDF, y de **[Mausi](https://github.com/reiterstahl/mausi)**, que mantiene el cursor a la misma altura entre monitores.
 
-**[⬇ Descargar Fiu 1.1.2 para Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe)**
+**[⬇ Descargar Fiu 1.1.3 para Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.3/Instalar-Fiu-1.1.3.exe)**
 
 **[fiu.centeran.com](https://fiu.centeran.com/es/)** · [Todas las versiones](https://github.com/reiterstahl/fiu/releases)
 
@@ -130,7 +130,7 @@ Claro, oscuro, negro sólido para pantallas OLED, o igual que Windows. Hay ocho 
 
 Necesita Windows 10 o posterior, de 64 bits.
 
-1. Descargá [`Instalar-Fiu-1.1.2.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe) y abrilo. Se instala solo para tu usuario y no pide permisos de administrador.
+1. Descargá [`Instalar-Fiu-1.1.3.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.3/Instalar-Fiu-1.1.3.exe) y abrilo. Se instala solo para tu usuario y no pide permisos de administrador.
 2. En la última página, elegí si querés que Fiu haga las copias del Explorador. La casilla viene desmarcada en una instalación nueva. Al actualizar, conserva tu elección.
 
 Para actualizar, instalá la versión nueva sobre la anterior. No hace falta reiniciar.
@@ -138,16 +138,16 @@ Para actualizar, instalá la versión nueva sobre la anterior. No hace falta rei
 El instalador no tiene firma digital, así que SmartScreen puede mostrar una advertencia. Se compila en GitHub, desde este código, y podés compararlo con el archivo `SHA256SUMS.txt` de cada [versión](https://github.com/reiterstahl/fiu/releases):
 
 ```powershell
-Get-FileHash .\Instalar-Fiu-1.1.2.exe
+Get-FileHash .\Instalar-Fiu-1.1.3.exe
 ```
 
-Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), como en este ejemplo para la 1.1.2.
+Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), como en este ejemplo para la 1.1.3.
 
 ```powershell
-gh attestation verify .\Instalar-Fiu-1.1.2.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.2
+gh attestation verify .\Instalar-Fiu-1.1.3.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.3
 ```
 
-`Instalar-Fiu-1.1.2.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
+`Instalar-Fiu-1.1.3.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
 
 Fiu sigue el idioma de tu Windows: español, o inglés para cualquier otro.
 
@@ -249,12 +249,12 @@ Nunca sobrescribe: los archivos que ya existen quedan como están, y te los info
 
 ## Cómo lo probamos
 
-Esto es lo que pasó Fiu, hasta la versión 1.1.2:
+Esto es lo que pasó Fiu, hasta la versión 1.1.3:
 
 | Prueba | Qué revisa | Resultado |
 |---|---|---|
 | Windows real | Unas 200 pruebas automáticas en las máquinas con Windows de GitHub, con discos virtuales NTFS, exFAT y FAT32 y una carpeta de red de la misma máquina | Pasan todas |
-| Dos horas de interrupciones | Copias detenidas, pospuestas, cerradas a la fuerza o sin disco en momentos al azar, y después retomadas | 10 728 interrupciones sobre 322 223 archivos y 757 GB: ninguno perdido ni dañado |
+| Dos horas de interrupciones | Copias detenidas, pospuestas, cerradas a la fuerza o sin disco en momentos al azar, y después retomadas | 11 574 interrupciones sobre 240 425 archivos y 561 GB: ninguno perdido ni dañado |
 | Apagones | Windows tirado abajo a propósito 21 veces en una máquina virtual, en NTFS y en exFAT | No se perdió ningún archivo. Nos llevaron a un caso de exFAT donde se podían perder nombres, ya corregido y con su propia prueba. Esto prueba lo que Windows tenía en memoria, no lo que el disco tenía en la suya |
 | Cada paso | El programa se cierra a la fuerza en cada paso del motor, uno por uno | Nunca deja medio archivo con su nombre final, y siempre se puede retomar |
 | Discos que fallan | Un disco simulado con zonas dañadas, o que deja de contestar | Solo falta lo que no se puede leer |
@@ -265,7 +265,7 @@ Esto es lo que pasó Fiu, hasta la versión 1.1.2:
 | Una PC de verdad | 165 GB por vuelta, de un disco interno a un SSD por USB | Todo llegó y se comprobó |
 | Instalador | Instala, actualiza con el Explorador abierto y desinstala | Pasa |
 
-La prueba de dos horas se hizo con el código de la 1.1.2. Otras pruebas largas sí encontraron errores, y cada uno se corrigió antes de seguir. El último también estaba en la 1.0.0 y la 1.1.0: al desconectar un disco exFAT justo después de mover una carpeta desde ahí, la carpeta podía reaparecer vacía. No se perdió ningún archivo. Los detalles están en el [plan](docs/plan.md).
+La prueba de dos horas se hizo con el código de la 1.1.3. Otras pruebas largas sí encontraron errores, y cada uno se corrigió antes de seguir. El último también estaba en la 1.0.0 y la 1.1.0: al desconectar un disco exFAT justo después de mover una carpeta desde ahí, la carpeta podía reaparecer vacía. No se perdió ningún archivo. Los detalles están en el [plan](docs/plan.md).
 
 ## Resultados
 
