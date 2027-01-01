@@ -17,7 +17,7 @@ Un copiador de archivos sencillo para Windows, con una sola obsesión: que tus a
 
 Hermano de **[Zas](https://github.com/reiterstahl/zas)**, el visor de imágenes, de **[Pidi](https://github.com/reiterstahl/pidi)**, el lector de PDF, y de **[Mausi](https://github.com/reiterstahl/mausi)**, que mantiene el cursor a la misma altura entre monitores.
 
-**[⬇ Descargar Fiu 1.1.1 para Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.1/Instalar-Fiu-1.1.1.exe)**
+**[⬇ Descargar Fiu 1.1.2 para Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe)**
 
 **[fiu.centeran.com](https://fiu.centeran.com/es/)** · [Todas las versiones](https://github.com/reiterstahl/fiu/releases)
 
@@ -116,7 +116,7 @@ Algunas cosas siguen siendo de Windows: mover dentro del mismo disco, duplicar e
 
 ### Discos que fallan
 
-Un disco dañado puede dejar a un programa esperando para siempre. Fiu se salta lo que no puede leer, te dice qué archivos fueron y sigue. **Detener** responde en unos dos segundos aunque el disco no conteste. Después podés reintentar uno o todos, o copiar la lista de problemas.
+Un disco dañado puede dejar a un programa esperando para siempre. Fiu se salta lo que no puede leer, te dice qué archivos fueron y sigue. **Detener** responde en pocos segundos aunque el disco no conteste. Después podés reintentar uno o todos, o copiar la lista de problemas.
 
 ### Archivos en la nube
 
@@ -130,7 +130,7 @@ Claro, oscuro, negro sólido para pantallas OLED, o igual que Windows. Hay ocho 
 
 Necesita Windows 10 o posterior, de 64 bits.
 
-1. Descargá [`Instalar-Fiu-1.1.1.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.1/Instalar-Fiu-1.1.1.exe) y abrilo. Se instala solo para tu usuario y no pide permisos de administrador.
+1. Descargá [`Instalar-Fiu-1.1.2.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe) y abrilo. Se instala solo para tu usuario y no pide permisos de administrador.
 2. En la última página, elegí si querés que Fiu haga las copias del Explorador. La casilla viene desmarcada en una instalación nueva. Al actualizar, conserva tu elección.
 
 Para actualizar, instalá la versión nueva sobre la anterior. No hace falta reiniciar.
@@ -138,16 +138,16 @@ Para actualizar, instalá la versión nueva sobre la anterior. No hace falta rei
 El instalador no tiene firma digital, así que SmartScreen puede mostrar una advertencia. Se compila en GitHub, desde este código, y podés compararlo con el archivo `SHA256SUMS.txt` de cada [versión](https://github.com/reiterstahl/fiu/releases):
 
 ```powershell
-Get-FileHash .\Instalar-Fiu-1.1.1.exe
+Get-FileHash .\Instalar-Fiu-1.1.2.exe
 ```
 
-Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), como en este ejemplo para la 1.1.1.
+Las versiones posteriores a la 1.0.0 traen además un registro firmado del código y la corrida de donde salieron. Se comprueba con [GitHub CLI](https://cli.github.com), como en este ejemplo para la 1.1.2.
 
 ```powershell
-gh attestation verify .\Instalar-Fiu-1.1.1.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.1
+gh attestation verify .\Instalar-Fiu-1.1.2.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.2
 ```
 
-`Instalar-Fiu-1.1.1.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
+`Instalar-Fiu-1.1.2.exe /S` lo instala en silencio. Así no toma las copias del Explorador: a eso solo le puede decir que sí una persona.
 
 Fiu sigue el idioma de tu Windows: español, o inglés para cualquier otro.
 
@@ -233,7 +233,7 @@ Nunca sobrescribe: los archivos que ya existen quedan como están, y te los info
 
 1. **Primero, un nombre temporal.** Cada archivo se escribe como `.fiu-….tmp` junto a su destino. Lo que tiene su nombre final está entero.
 2. **Llega al disco antes de comprobarse.** Fiu le pide a Windows que mande todo al disco, y después lo vuelve a leer con `FILE_FLAG_NO_BUFFERING`. Sin eso, Windows podría contestar desde su propia memoria, y la comprobación no diría nada del disco.
-3. **En una copia nueva, el original se lee una sola vez.** Los archivos de hasta 1 MB se comparan byte por byte con lo que se leyó. Con los más grandes, Fiu calcula el BLAKE3 del original mientras Windows lo copia, y lo compara con el de la copia.
+3. **En una copia nueva, el original se lee una sola vez.** Los archivos de hasta 1 MB se comparan byte por byte con lo que se leyó. Con los más grandes, Fiu calcula el BLAKE3 del original mientras se copia, y lo compara con el de la copia.
 4. **El nombre se pone sin soltar el archivo.** Fiu comprueba el temporal y lo renombra con el mismo acceso abierto, sin dejar que nadie escriba en él en el medio. Si a último momento apareció un archivo con ese nombre, Windows rechaza el cambio y ese archivo queda como estaba.
 5. **Un registro que ayuda, pero al que no se le cree a ciegas.** Anota lo que ya está confirmado, con una suma de control en cada renglón, y se manda al disco cada cinco segundos. Tras un corte repentino, el último minuto se compara de nuevo. Si el registro se pierde, solo hay que leer más.
 6. **A los discos los conoce por su identidad**, no por su letra.
@@ -249,22 +249,23 @@ Nunca sobrescribe: los archivos que ya existen quedan como están, y te los info
 
 ## Cómo lo probamos
 
-Esto es lo que pasó Fiu, hasta la versión 1.1.1:
+Esto es lo que pasó Fiu, hasta la versión 1.1.2:
 
 | Prueba | Qué revisa | Resultado |
 |---|---|---|
 | Windows real | Unas 200 pruebas automáticas en las máquinas con Windows de GitHub, con discos virtuales NTFS, exFAT y FAT32 y una carpeta de red de la misma máquina | Pasan todas |
-| Dos horas de interrupciones | Copias detenidas, pospuestas, cerradas a la fuerza o sin disco en momentos al azar, y después retomadas | 11 525 interrupciones sobre 266 813 archivos y 630 GB: ninguno perdido ni dañado |
+| Dos horas de interrupciones | Copias detenidas, pospuestas, cerradas a la fuerza o sin disco en momentos al azar, y después retomadas | 10 728 interrupciones sobre 322 223 archivos y 757 GB: ninguno perdido ni dañado |
 | Apagones | Windows tirado abajo a propósito 21 veces en una máquina virtual, en NTFS y en exFAT | No se perdió ningún archivo. Nos llevaron a un caso de exFAT donde se podían perder nombres, ya corregido y con su propia prueba. Esto prueba lo que Windows tenía en memoria, no lo que el disco tenía en la suya |
 | Cada paso | El programa se cierra a la fuerza en cada paso del motor, uno por uno | Nunca deja medio archivo con su nombre final, y siempre se puede retomar |
 | Discos que fallan | Un disco simulado con zonas dañadas, o que deja de contestar | Solo falta lo que no se puede leer |
+| Discos lentos | Un disco simulado que escribe a unos 11 MB/s y nunca deja de contestar | La copia termina, y Fiu no dice que el disco no responde |
 | Copias alteradas | Se cambia un byte entre la escritura y la comprobación | Siempre lo nota, y el archivo nunca recibe su nombre |
 | Nombres que aparecen | Otro programa crea el mismo archivo a último momento | Nunca se sobrescribe |
 | Archivos en la nube | Una nube simulada que usa el mecanismo de Windows, y una copia desde un OneDrive de verdad | Pasa |
 | Una PC de verdad | 165 GB por vuelta, de un disco interno a un SSD por USB | Todo llegó y se comprobó |
 | Instalador | Instala, actualiza con el Explorador abierto y desinstala | Pasa |
 
-La prueba de dos horas se hizo con el código de la 1.1.1. Otras pruebas largas sí encontraron errores, y cada uno se corrigió antes de seguir. El último también estaba en la 1.0.0 y la 1.1.0: al desconectar un disco exFAT justo después de mover una carpeta desde ahí, la carpeta podía reaparecer vacía. No se perdió ningún archivo. Los detalles están en el [plan](docs/plan.md).
+La prueba de dos horas se hizo con el código de la 1.1.2. Otras pruebas largas sí encontraron errores, y cada uno se corrigió antes de seguir. El último también estaba en la 1.0.0 y la 1.1.0: al desconectar un disco exFAT justo después de mover una carpeta desde ahí, la carpeta podía reaparecer vacía. No se perdió ningún archivo. Los detalles están en el [plan](docs/plan.md).
 
 ## Resultados
 
@@ -309,8 +310,8 @@ Segundos desde que se da la orden hasta que el programa termina. Menos es mejor.
 | [Rust](https://www.rust-lang.org) | Todo el programa, compilado a código nativo, sin runtime ni framework de interfaz |
 | [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | Comprobar que las copias grandes son iguales al original |
 | [windows-rs](https://github.com/microsoft/windows-rs) | Acceso directo a la API de Windows |
-| `CopyFile2` de Win32 | Copiar los archivos de más de 1 MB, con progreso y pausa |
-| Un motor propio | Los archivos chicos, y lo que falta de uno grande que se cortó |
+| `CopyFile2` de Win32 | Copiar los archivos de más de 1 MB que no le tocan al motor de abajo, con progreso y pausa |
+| Un motor propio | Los archivos chicos, los de 16 MB o más cuando se comprueban, y lo que falta de uno grande que se cortó |
 | Win32 y GDI | La ventana, dibujada por Fiu |
 | COM | La extensión que le pasa a Fiu las copias del Explorador |
 | [NSIS](https://nsis.sourceforge.io) | El instalador |

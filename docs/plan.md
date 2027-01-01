@@ -75,7 +75,7 @@ Se guarda en `%LOCALAPPDATA%\Fiu\unfinished`, con la ruta del origen y del desti
 Hecho el 29/12/2026, para los archivos de 16 MiB o más:
 
 - **No se confía en ningún número anotado.** El registro solo dice qué temporal es de qué archivo. Al volver, Fiu lee del disco lo que ya había, lo compara con el original y sigue desde el primer bloque distinto. Por eso sirve igual después de un apagón, y si el original cambió, la copia es del nuevo.
-- **`CopyFile2` alcanza para la primera parte.** Lo que falta lo copia un motor propio, que lee un disco y escribe en el otro al mismo tiempo.
+- **`CopyFile2` alcanzaba para la primera parte.** Lo que falta lo copia un motor propio, que lee un disco y escribe en el otro al mismo tiempo. Desde la 1.1.2, si la copia se comprueba, ese motor la hace entera (ver «Discos lentos»).
 - **Windows borra lo copiado si se le pide «detener»,** al revés de lo que dice su documentación. Solo lo deja si se le dice que es una pausa, y entonces escribe sus propias notas sobre el comienzo del archivo. Fiu guarda ese comienzo en memoria y lo repone. `crates/lab` lo comprueba en cada corrida.
 - **Probado** ✔ posponiendo varias veces seguidas, matando el proceso en momentos distintos, dañando a propósito lo que ya había, y desconectando el origen o el destino en NTFS, exFAT y una carpeta de red.
 - **Si el servidor no suelta el archivo** después de un corte, Fiu espera un minuto. Si no alcanza, lo copia de nuevo y avisa del temporal que quedó.
@@ -99,8 +99,8 @@ Cómo quedó, desde la 0.0.11:
 | El origen no puede leer una parte | Ese archivo no se copia, se explica, y sigue con el resto ✔ |
 | El origen no contesta en 30 segundos | Deja ese archivo de lado y sigue. Las veces siguientes espera 10. El margen es para un disco dormido, que tarda en arrancar ✔ |
 | El disco sigue ocupado con lo que se dejó atrás | Espera sin culpar a otro archivo, hasta 10 minutos. Si no vuelve, la copia queda para después ✔ |
-| El destino no contesta en 2 minutos | La copia queda para después: sin destino no tiene sentido seguir. Se le da más tiempo porque un USB barato y sano puede hacer pausas largas al escribir ✔ |
-| Alguien toca «Detener» mientras tanto | Termina en unos 2 segundos ✔ |
+| El destino no contesta en 2 minutos | La copia queda para después: sin destino no tiene sentido seguir. Se le da más tiempo porque un USB barato y sano puede hacer pausas largas al escribir. Si Windows dice que el disco está trabajando, hasta 10 minutos ✔ |
+| Alguien toca «Detener» mientras tanto | Termina en unos 2 segundos si el mudo es el origen, y en unos 3,5 si es el destino ✔ |
 | Se retoma la copia | El archivo que dio problemas va al final ✔ |
 | Se estaba moviendo | No se borra ningún original ✔ |
 
@@ -109,6 +109,41 @@ Lo que falta:
 - Un disco que contesta, pero lentísimo, no se salta: mientras avance, Fiu lo espera.
 - Al borrar los originales y al mover dentro de un mismo disco todavía no hay ayudante: ahí un disco mudo sí puede detener a Fiu. En el primer caso, todo ya está leído y copiado.
 - Probarlo con un disco gastado de verdad.
+
+#### Discos lentos
+
+El 1/1/2027, una persona contó en Reddit que Fiu decía «El disco no responde» en una mini PC con un Intel N95 y un solo SSD barato, copiando dentro del mismo disco ([#40](https://github.com/reiterstahl/fiu/issues/40)). Se reprodujo con un disco simulado que escribe a unos 11 MB/s y siempre contesta.
+
+Qué se encontró, con la 1.1.1:
+
+- **Al final:** con 150 MB, 10,6 s sin avance mientras Windows escribía lo que tenía en memoria, y el aviso 6,5 s en pantalla.
+- **Por la mitad:** con 1,1 GB dentro de un disco lento solo para escribir, Windows recibe cerca de 1 GB y se queda 54 s sin aceptar más, con el aviso 50 s en pantalla.
+- **Y algo peor:** si el atasco dura demasiado, daba el destino por caído y cortaba la copia, con el disco trabajando. Se vio a los 20 s con la espera acortada a 5 s. Con la normal harían falta unos 2 minutos: es un cálculo, no una medición. No se saltó ni se dañó ningún archivo.
+
+Qué se corrigió, en la 1.1.2 (PR #41):
+
+- **Los archivos de 16 MiB o más que se comprueban los copia el motor propio desde el principio,** directo al disco. Así no se junta nada en memoria y lo que cuenta como copiado ya está escrito. Los especiales (comprimidos, cifrados, dispersos o con atributos extendidos), las copias sin comprobar y las que van dentro de una misma carpeta de red siguen con `CopyFile2`.
+- **«No responde» mira primero si el disco se mueve.** Windows lleva la cuenta de los bytes que lee y escribe cada disco. Si crece, no hay aviso ni se lo da por caído. En la red no existe ese número, y se espera según lo que falte escribir.
+- **«Terminando de escribir en el disco»** aparece cuando solo falta eso.
+
+Las opciones, con 2 GB en el disco normal de una máquina virtual (mediana de tres vueltas, con un prototipo): como estaba, 4,69 s; vaciar cada 32 MB, 4,60 s; **el motor propio, 3,53 s**; `COPY_FILE_NO_BUFFERING`, 3,91 s, pero leía dos veces el origen. En el disco lento, el motor propio no hizo pausas.
+
+Antes y después, mezclando las dos versiones al azar, siete vueltas, mediana en segundos:
+
+| Copia | 1.1.1 | 1.1.2 |
+|---|---|---|
+| 2 GB, comprobando, de a uno / 8 a la vez | 4,17 / 4,16 | 3,48 / 4,20 |
+| 2 GB, sin comprobar, de a uno / 8 a la vez | 1,62 / 1,49 | 1,82 / 1,53 |
+| 5000 de 4 KB, comprobando, de a uno / 8 a la vez | 8,67 / 5,58 | 8,44 / 5,36 |
+| 5000 de 4 KB, sin comprobar, de a uno / 8 a la vez | 5,89 / 3,81 | 5,88 / 3,86 |
+
+Medir primero una versión entera y después la otra había dado una pérdida falsa de un 30 %: la máquina virtual cambia de velocidad. Hay que intercalarlas.
+
+Lo que falta:
+
+- Probarlo en un SSD lento de verdad, y en una carpeta de red lenta de otra computadora.
+- Sin comprobar, la copia la sigue haciendo Windows: en un disco lento el avance puede quedarse quieto, aunque sin el aviso.
+- Ver si, al desconectar el origen a mitad de un archivo grande que se comprueba, ahora también sigue desde donde iba. Ya no lo copia `CopyFile2`, que era quien lo borraba, pero no se midió.
 
 ### 4. USB, red y velocidad
 
@@ -331,7 +366,7 @@ Chatcito revisó el código el 29/12/2026 y pidió reforzar cinco cosas:
 | Comprobar los flujos alternativos de NTFS | ✔ Se vuelven a leer y se comparan. Al mover, si el destino no los admite, el original queda. Al copiar, se dice cuántos archivos llegaron sin ellos |
 | Recuperación en USB, exFAT y SMB | ✔ En discos virtuales y con una carpeta de red de la misma computadora. Con un SSD por USB, en una PC de verdad, se copiaron 165 GB por vuelta ✔ 30/12/2026. Falta con otra computadora |
 | Que lo guardado sobreviva a un apagón | ✔ En una máquina virtual, tirando abajo Windows entero (ver «Apagones»). Falta en una PC de verdad, con un disco de verdad |
-| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Dejada una hora y media con la 0.0.11: 7473 rondas y más de 13 000 cortes sin perder ni dañar nada, hasta que una última copia quedó sin terminar, el 30/12/2026. No se pudo repetir: coincidió con otro programa mirando ese disco. Falta saber qué archivo fue: la prueba ahora lo dice. Con la 0.0.12, 2775 rondas en 40 minutos, y con la 0.0.13, 1527 rondas y 3425 cortes en 27 minutos, sin fallas. Las dos se cortaron antes de tiempo. La última, porque el escritorio de Windows guarda algo de cada disco que llega: tras unas 620 desconexiones ocupaba 3 GB, y ya se había cerrado solo tres veces ese día. No tenía cargado nada de Fiu. La prueba ahora desconecta 400 veces como máximo, y a veces junta varios archivos grandes. El 30/12/2026, la 0.0.13 hizo 6394 rondas en 97 minutos y falló en la siguiente, sin perder nada: un archivo grande dio «no se encuentra» y hubo que reintentarlo. **Era un error de Fiu**, corregido en la 0.0.16: al retomar, los temporales volvían a contar desde cero, y un archivo podía recibir el nombre que otro todavía iba a buscar. Es probable que lo de la 0.0.11 fuera lo mismo. Hay una prueba que lo provoca siempre. **La 0.0.16 hizo dos horas enteras, hasta el final: 9067 rondas y 7314 cortes antes de que la copia terminara, sin fallas** ✔ 30/12/2026. Los 13 000 de la 0.0.11 y los 3425 de la 0.0.13 son intentos: incluyen los que llegaron con la copia ya terminada. En esta fueron 15 648. El 31/12/2026, con lo que después sería la 1.1.1, falló a los 4 minutos y medio, sin perder nada: al desconectar un disco exFAT justo al terminar de mover, la carpeta de origen reapareció vacía. **Era un error de Fiu**, que ya estaba en la 1.0.0 y la 1.1.0: no aseguraba en el disco de origen lo que acababa de borrar. Corregido en el PR #34, con una prueba que lo provoca siempre leyendo el disco por debajo de Windows. **Repetida con el arreglo, hizo las dos horas enteras: 10 521 rondas, 266 813 archivos (630 GB) y 11 525 cortes antes de que la copia terminara, sin fallas** ✔ 31/12/2026 |
+| Pruebas largas de cancelar y retomar | Hay una al azar (`soak.rs`): 679 rondas con 1334 cortes por la mitad en 12 minutos, sin perder nada ✔ 29/12/2026. Dejada una hora y media con la 0.0.11: 7473 rondas y más de 13 000 cortes sin perder ni dañar nada, hasta que una última copia quedó sin terminar, el 30/12/2026. No se pudo repetir: coincidió con otro programa mirando ese disco. Falta saber qué archivo fue: la prueba ahora lo dice. Con la 0.0.12, 2775 rondas en 40 minutos, y con la 0.0.13, 1527 rondas y 3425 cortes en 27 minutos, sin fallas. Las dos se cortaron antes de tiempo. La última, porque el escritorio de Windows guarda algo de cada disco que llega: tras unas 620 desconexiones ocupaba 3 GB, y ya se había cerrado solo tres veces ese día. No tenía cargado nada de Fiu. La prueba ahora desconecta 400 veces como máximo, y a veces junta varios archivos grandes. El 30/12/2026, la 0.0.13 hizo 6394 rondas en 97 minutos y falló en la siguiente, sin perder nada: un archivo grande dio «no se encuentra» y hubo que reintentarlo. **Era un error de Fiu**, corregido en la 0.0.16: al retomar, los temporales volvían a contar desde cero, y un archivo podía recibir el nombre que otro todavía iba a buscar. Es probable que lo de la 0.0.11 fuera lo mismo. Hay una prueba que lo provoca siempre. **La 0.0.16 hizo dos horas enteras, hasta el final: 9067 rondas y 7314 cortes antes de que la copia terminara, sin fallas** ✔ 30/12/2026. Los 13 000 de la 0.0.11 y los 3425 de la 0.0.13 son intentos: incluyen los que llegaron con la copia ya terminada. En esta fueron 15 648. El 31/12/2026, con lo que después sería la 1.1.1, falló a los 4 minutos y medio, sin perder nada: al desconectar un disco exFAT justo al terminar de mover, la carpeta de origen reapareció vacía. **Era un error de Fiu**, que ya estaba en la 1.0.0 y la 1.1.0: no aseguraba en el disco de origen lo que acababa de borrar. Corregido en el PR #34, con una prueba que lo provoca siempre leyendo el disco por debajo de Windows. **Repetida con el arreglo, hizo las dos horas enteras: 10 521 rondas, 266 813 archivos (630 GB) y 11 525 cortes antes de que la copia terminara, sin fallas** ✔ 31/12/2026. **Con el código de la 1.1.2, otras dos horas enteras: 12 739 rondas, 322 223 archivos (757 GB) y 10 728 cortes, sin fallas** ✔ 1/1/2027 |
 | Comparación con FastCopy, TeraCopy y Robocopy | ✔ En una máquina virtual, con `tools\measure.ps1`. Falta en una PC de verdad |
 
 ### Apagones
