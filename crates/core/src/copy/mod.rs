@@ -1,5 +1,6 @@
 //! Copies a file or a whole folder.
 
+pub mod audit;
 mod check;
 mod file;
 mod ledger;

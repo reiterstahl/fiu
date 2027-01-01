@@ -16,11 +16,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 
-const CANCELLED: u8 = 130;
+pub const CANCELLED: u8 = 130;
 
-static CONTROL: Control = Control::new();
+pub static CONTROL: Control = Control::new();
 /// The copy ended, and everything is written down.
-static ENDED: AtomicBool = AtomicBool::new(false);
+pub static ENDED: AtomicBool = AtomicBool::new(false);
 
 /// Runs on a thread that Windows creates for it.
 unsafe extern "system" fn on_control(event: u32) -> i32 {
@@ -36,7 +36,7 @@ unsafe extern "system" fn on_control(event: u32) -> i32 {
     1
 }
 
-fn listen() {
+pub fn listen() {
     // SAFETY: the handler is a function that lives as long as the program and only touches atomics.
     if unsafe { SetConsoleCtrlHandler(Some(on_control), 1) } == 0 {
         eprintln!("Ctrl+C will not be able to clean up: {}", io::Error::last_os_error());
@@ -292,6 +292,14 @@ fn tell(summary: &Summary, time: Duration, strict: bool) -> u8 {
 /// Runs something while showing a line that rewrites itself five times a second, only if somebody is
 /// looking.
 fn watched<T>(progress: &Progress, work: impl FnOnce() -> T) -> T {
+    watched_as(progress, line, work)
+}
+
+pub fn watched_as<T>(
+    progress: &Progress,
+    line: fn(&Snapshot) -> String,
+    work: impl FnOnce() -> T,
+) -> T {
     const WIDTH: usize = 78;
     if !io::stderr().is_terminal() {
         return work();
@@ -334,7 +342,7 @@ fn line(now: &Snapshot) -> String {
     format!("{done} {total}. Written: {}", size(now.copied_bytes))
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     const UNITS: [(u64, &str); 3] = [(1_000_000_000, "GB"), (1_000_000, "MB"), (1_000, "KB")];
     match UNITS.iter().find(|(unit, _)| bytes >= *unit) {
         Some((unit, name)) => format!("{:.1} {name}", bytes as f64 / *unit as f64),

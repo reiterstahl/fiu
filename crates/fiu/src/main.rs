@@ -2,6 +2,8 @@ use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 
 #[cfg(windows)]
+mod audit;
+#[cfg(windows)]
 mod copy;
 
 const HELP: &str = "\
@@ -11,6 +13,8 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none] [--s
        fiu move <source> <destination> [--jobs 1-32] [--strict]
        fiu resume [<id>] [--strict]
        fiu forget <id>
+       fiu sums <folder> [<list>] [--jobs 1-32]
+       fiu check <list> [<folder>] [--jobs 1-32]
 
   <source>       The file or folder to copy.
   <destination>  The exact final path. The content of a folder goes directly inside it.
@@ -30,11 +34,18 @@ Usage: fiu copy <source> <destination> [--jobs 1-32] [--verify blake3|none] [--s
                  same copy command does it too. With several, it lists them with their id.
   forget         Drops one from that list. What it had copied stays.
 
+  sums           Reads a file, or everything in a folder, and writes the SHA-256 sum of each file
+                 in a list that other programs read too. Without a name, the list stays in the
+                 folder itself, or next to the file.
+  check          Reads the files of a list and tells which are missing or not the same. Without a
+                 folder, it is the one where the list is. Nothing is changed.
+
   --help         Show this help
   --version      Show the version
 
 Exit codes: 0 everything was copied, 1 something was not, because of an error or an
-existing file, 2 invalid arguments or paths, 130 cancelled.";
+existing file, 2 invalid arguments or paths, 130 cancelled. For sums and check, 1 is that
+some file is missing, is not the same or could not be read.";
 
 /// Invalid arguments or paths.
 const USAGE: u8 = 2;
@@ -74,6 +85,10 @@ fn main() -> ExitCode {
         Some("forget") => match args.get(1).and_then(|id| id_of(id)) {
             Some(id) if args.len() == 2 => forget(id),
             _ => usage("forget needs the id of a copy"),
+        },
+        Some(verb @ ("sums" | "check")) => match parse_audit(&args[1..]) {
+            Ok((first, second, jobs)) => audit(verb == "check", first, second, jobs),
+            Err(problem) => usage(&problem),
         },
         Some(other) => usage(&format!("unknown command: {other}")),
         None => usage("nothing to do"),
@@ -118,11 +133,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                 }
             }
             Some("--jobs") => {
-                jobs = args
-                    .next()
-                    .and_then(|value| value.to_str()?.parse().ok())
-                    .filter(|jobs| (1..=32).contains(jobs))
-                    .ok_or("--jobs needs a number from 1 to 32")?;
+                jobs = jobs_of(args.next())?;
             }
             Some(option) if option.starts_with('-') => {
                 return Err(format!("unknown option: {option}"));
@@ -143,8 +154,44 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     })
 }
 
+fn jobs_of(value: Option<&OsString>) -> Result<usize, String> {
+    value
+        .and_then(|value| value.to_str()?.parse().ok())
+        .filter(|jobs| (1..=32).contains(jobs))
+        .ok_or_else(|| "--jobs needs a number from 1 to 32".into())
+}
+
+/// One path, perhaps another one, and how many files at once.
+fn parse_audit(args: &[OsString]) -> Result<(&OsStr, Option<&OsStr>, usize), String> {
+    let mut paths = Vec::new();
+    let mut jobs = 1;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--") => paths.extend(args.by_ref()),
+            Some("--jobs") => jobs = jobs_of(args.next())?,
+            Some(option) if option.starts_with('-') => {
+                return Err(format!("unknown option: {option}"));
+            }
+            _ => paths.push(arg),
+        }
+    }
+    match paths[..] {
+        [first] => Ok((first, None, jobs)),
+        [first, second] => Ok((first, Some(second), jobs)),
+        _ => Err("it needs one path, or two".into()),
+    }
+}
+
+#[cfg(windows)]
+use audit::audit;
 #[cfg(windows)]
 use copy::{forget, resume, run};
+
+#[cfg(not(windows))]
+fn audit(_: bool, _: &OsStr, _: Option<&OsStr>, _: usize) -> ExitCode {
+    resume(None, false)
+}
 
 #[cfg(not(windows))]
 fn run(command: &Command) -> ExitCode {
