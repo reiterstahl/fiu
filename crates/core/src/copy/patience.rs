@@ -30,7 +30,7 @@ const BEAT: Duration = Duration::from_millis(500);
 /// Somebody wants to stop. A healthy disk ends long before this.
 const GRACE: Duration = Duration::from_secs(2);
 /// A cheap memory stick may stop to think in the middle of a long write, and there is nothing wrong
-/// with it.
+/// with it. Nor with the file, if the whole disk of the source goes at a crawl.
 const FOR_DESTINATION: u32 = 4;
 /// While the disk is still busy with what was left behind, no other file is to blame for it. It is also
 /// the most that anything can take, even if the disk never stops working.
@@ -160,6 +160,8 @@ struct Pulse {
     last: Option<(u64, Instant)>,
     /// It was seen moving, and not only once.
     has_moved: bool,
+    /// What they had moved when it began to look, and when that was.
+    first: Option<(u64, Instant)>,
     /// The answer that is on its way. Not even this is sure to come back.
     asked: Option<Receiver<Option<u64>>>,
     next: Instant,
@@ -176,7 +178,17 @@ impl Pulse {
         roots.retain(|root| !volume::is_shared(root));
         let is_unknown = roots.is_empty();
         let next = Instant::now() + BEAT;
-        Self { roots, is_one, least, last: None, has_moved: false, asked: None, next, is_unknown }
+        Self {
+            roots,
+            is_one,
+            least,
+            last: None,
+            has_moved: false,
+            first: None,
+            asked: None,
+            next,
+            is_unknown,
+        }
     }
 
     /// Never waits.
@@ -185,6 +197,7 @@ impl Pulse {
             match answer.try_recv() {
                 Err(TryRecvError::Empty) => return,
                 Ok(Some(moved)) => {
+                    self.first.get_or_insert_with(|| (moved, Instant::now()));
                     let more = self.last.map(|(before, _)| moved.wrapping_sub(before));
                     if more.is_none_or(|more| more >= self.least) {
                         self.last = Some((moved, Instant::now()));
@@ -224,6 +237,18 @@ impl Pulse {
     /// Whether it has just been seen moving.
     fn is_working(&self) -> bool {
         self.has_moved && self.still().is_some_and(|still| still < NOTICE)
+    }
+
+    /// Whether it works, but so slowly that anything may have to wait for its turn. If it moves a lot
+    /// and something does not come, there is another reason. What is halfway does not count yet, so
+    /// there may be some time between one thing and the next.
+    fn is_crawling(&self, patience: Duration) -> bool {
+        let (Some((first, began)), Some((last, seen))) = (self.first, self.last) else {
+            return false;
+        };
+        let time = seen.duration_since(began).as_millis() as u64;
+        let is_working = self.has_moved && !self.is_still(patience);
+        is_working && last.wrapping_sub(first) < SLOWEST * time / 1000
     }
 }
 
@@ -301,6 +326,12 @@ fn hear<T>(
         } else {
             // It already showed that it is not asleep.
             let limit = if progress.has_a_past() { patience / 3 } else { patience };
+            // There may be nothing wrong with the file.
+            let limit = if is_source_fine.is_none() && pulse.is_crawling(patience) {
+                limit * FOR_DESTINATION
+            } else {
+                limit
+            };
             // Asking which of the two it is takes time too.
             let limit = is_source_fine.map_or(limit, |_| limit.saturating_sub(glance(request)));
             (waited > limit + more).then_some(Left::Behind)

@@ -97,7 +97,7 @@ Cómo quedó, desde la 0.0.11:
 | Qué pasa | Qué hace Fiu |
 |---|---|
 | El origen no puede leer una parte | Ese archivo no se copia, se explica, y sigue con el resto ✔ |
-| El origen no contesta en 30 segundos | Deja ese archivo de lado y sigue. Las veces siguientes espera 10. El margen es para un disco dormido, que tarda en arrancar ✔ |
+| El origen no contesta en 30 segundos | Deja ese archivo de lado y sigue. Las veces siguientes espera 10. El margen es para un disco dormido, que tarda en arrancar. Si el disco entero avanza a menos de 1 MB/s, espera cuatro veces más ✔ |
 | El disco sigue ocupado con lo que se dejó atrás | Espera sin culpar a otro archivo, hasta 10 minutos. Si no vuelve, la copia queda para después ✔ |
 | El destino no contesta en 2 minutos | La copia queda para después: sin destino no tiene sentido seguir. Se le da más tiempo porque un USB barato y sano puede hacer pausas largas al escribir. Si Windows dice que el disco está trabajando, hasta 10 minutos ✔ |
 | Alguien toca «Detener» mientras tanto | Termina en unos 2 segundos si el mudo es el origen, y en unos 3,5 si es el destino ✔ |
@@ -138,6 +138,11 @@ Antes y después, mezclando las dos versiones al azar, siete vueltas, mediana en
 | 5000 de 4 KB, sin comprobar, de a uno / 8 a la vez | 5,89 / 3,81 | 5,88 / 3,86 |
 
 Medir primero una versión entera y después la otra había dado una pérdida falsa de un 30 %: la máquina virtual cambia de velocidad. Hay que intercalarlas.
+
+Al revisar la 1.1.2 aparecieron dos cosas más, corregidas después de publicarla:
+
+- **«Posponer» tardaba mucho en FAT32 y exFAT.** El archivo a medias tiene su tamaño final desde el principio, y Windows rellena con ceros lo que falta antes de soltarlo. Con 300 MB en un disco de unos 10 MB/s eran 26 s, contra 3,7 s en la 1.1.1. Ahora Fiu lo recorta antes a lo que ya escribió: 5,2 s en FAT32 y 0,4 s en exFAT, con 200 MB. En NTFS no pasaba.
+- **En un disco que se arrastra se saltaban archivos sanos.** Con el origen y el destino en el mismo disco, a unos 100 KB/s, leer 1 MB puede tardar más de 30 s solo por esperar su turno. También pasaba en la 1.1.1. Ahora Fiu espera hasta 2 minutos si Windows dice que el disco avanza, pero a menos de 1 MB/s. A cambio, un sector dañado en un disco así de lento tarda más en dejarse de lado.
 
 Lo que falta:
 

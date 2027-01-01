@@ -2,8 +2,10 @@
 //! has to be able to tell them apart.
 #![cfg(windows)]
 
+use fiu_core::checkpoint::Unattended;
 use fiu_core::control::Control;
 use fiu_core::copy::{Progress, Request, Snapshot, Summary, Verify, copy};
+use fiu_core::operation::{Ran, Store, Wanted};
 use fiu_lab::failing::{FailingDisk, Fault, timed};
 use fiu_lab::folder::{Folder, sample};
 use std::path::Path;
@@ -142,4 +144,82 @@ fn a_destination_that_really_stops_is_told_and_can_be_left() {
         assert!(notice < Duration::from_secs(8), "{notice:?}");
         assert!(left < Duration::from_secs(7), "{left:?}");
     }
+}
+
+/// On these, Windows fills with zeros whatever was not written yet before it closes a file. In a slow
+/// drive that is the whole rest of it.
+#[test]
+#[ignore = "needs administrator permission"]
+fn postponing_does_not_wait_for_the_rest_of_the_file() {
+    for file_system in ["FAT32", "exFAT"] {
+        let disk = FailingDisk::create(file_system, 300).unwrap();
+        let folder = Folder::new();
+        let (from, to) = (folder.join("from"), disk.root().join("to"));
+        let content = plant(&from, 200_000_000);
+        disk.fail_everywhere(SLOW);
+        let store = Store::at(folder.join("state"));
+        let wanted = Wanted {
+            source: &from,
+            destination: &to,
+            only: None,
+            moves: false,
+            verify: Verify::Blake3,
+            jobs: 1,
+        };
+        let run = |stop_at: u64| {
+            let (control, progress) = (Control::new(), Progress::default());
+            let operation = store.begin(&wanted).unwrap();
+            thread::scope(|scope| {
+                let running = scope.spawn(|| operation.run(&control, &progress, None, &Unattended));
+                while progress.look().copied_bytes < stop_at && !running.is_finished() {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let asked = Instant::now();
+                if !running.is_finished() {
+                    control.postpone();
+                }
+                (running.join().unwrap(), asked.elapsed(), progress.look())
+            })
+        };
+        let (ran, left, _) = run(20_000_000);
+        println!("{file_system}: left after {left:?}");
+        assert!(matches!(ran, Ran::Halfway(_, None)), "{ran:?}");
+        // It still has to give back the room, which is a lot of work in a disk as small as this one.
+        assert!(left < Duration::from_secs(10), "{left:?}");
+
+        disk.heal();
+        let (ran, _, now) = run(u64::MAX);
+        assert!(matches!(&ran, Ran::Finished(summary) if summary.published == 1), "{ran:?}");
+        assert!(now.kept_bytes >= 19_000_000, "what was already there counts: {now:?}");
+        assert!(fs::read(to.join("file.bin")).unwrap() == content);
+    }
+}
+
+/// Both files are fine, but everything waits for its turn in the same disk, and a single block may
+/// take longer than what is given to a damaged one.
+#[test]
+#[ignore = "needs administrator permission"]
+fn nothing_is_skipped_in_a_disk_that_crawls() {
+    let disk = FailingDisk::create("NTFS", 200).unwrap();
+    let (from, to) = (disk.root().join("from"), disk.root().join("to"));
+    fs::create_dir(&from).unwrap();
+    let files = ["one", "two"].map(|name| from.join(name));
+    let content = sample(20_000_000);
+    files.iter().for_each(|file| fs::write(file, &content).unwrap());
+    disk.forget_what_was_read().unwrap();
+    // Only what is inside them is left to read.
+    files.iter().for_each(|file| assert!(file.metadata().is_ok()));
+    disk.fail_everywhere(Fault::Slow(Duration::from_millis(1800)));
+    let (control, progress) = (Control::new(), Progress::default());
+    let request = Request { jobs: 2, ..Request::new(&from, &to, &control, &progress) };
+    let summary = thread::scope(|scope| {
+        scope.spawn(|| {
+            // Long enough to lose patience with either of them.
+            thread::sleep(Duration::from_secs(90));
+            disk.heal();
+        });
+        copy(&request)
+    });
+    assert_eq!((summary.published, summary.errors), (2, 0), "{:?}", summary.problems);
+    assert!(["one", "two"].iter().all(|name| fs::read(to.join(name)).unwrap() == content));
 }
