@@ -248,12 +248,22 @@ pub fn make(request: &Request) -> io::Result<Made> {
     Ok(Made { findings, list: Some(volume::friendly(&list)) })
 }
 
+/// Why a copy has no list.
+#[derive(Debug)]
+pub(crate) enum Unlisted {
+    /// The drive went away. What was just copied to it is in doubt.
+    Lost,
+    /// The drive does not answer to anything.
+    Silent,
+    Failed(io::Error),
+}
+
 /// Writes the list of what a copy left at the destination of `copied`. What has no sum yet is read now
 /// from there. It also tells how many files have a name that cannot be written in a list.
 ///
 /// It is all or nothing: if something cannot be read, there is no list. `None` if nothing arrived, or
 /// if somebody stopped it.
-pub(crate) fn list_copy(copied: &Request, sums: Sums) -> io::Result<(Option<PathBuf>, u64)> {
+pub(crate) fn list_copy(copied: &Request, sums: Sums) -> Result<(Option<PathBuf>, u64), Unlisted> {
     copied.progress.listing(true);
     let _over = OnDrop(|| copied.progress.listing(false));
     // What is read here was already counted as arrived.
@@ -263,28 +273,48 @@ pub(crate) fn list_copy(copied: &Request, sums: Sums) -> io::Result<(Option<Path
         journal: copied.journal,
         ..Request::new(copied.destination, copied.destination, copied.control, &progress)
     };
+    write_copied(request, copied.progress, sums).map_err(|error| {
+        if progress.is_dead(Side::Source) || progress.is_dead(Side::Destination) {
+            return Unlisted::Silent;
+        }
+        // Everything was there a moment ago.
+        let root = progress.root(Side::Destination);
+        if root.is_none_or(|root| !is_present(request, &root)) {
+            return Unlisted::Lost;
+        }
+        Unlisted::Failed(error)
+    })
+}
+
+/// `all` is where whoever looks at the copy is looking.
+fn write_copied(
+    request: &Request,
+    all: &Progress,
+    sums: Sums,
+) -> io::Result<(Option<PathBuf>, u64)> {
+    let progress = request.progress;
     let destination = real(request, Side::Source, request.source)?;
     let (root, name) = list_place(request, &destination)?;
     progress.drives(&root, &root);
 
-    let mut all = sums.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let mut files = sums.0.into_inner().unwrap_or_else(PoisonError::into_inner);
     // One that was copied again has its newest sum at the end.
-    all.reverse();
-    all.sort_by(|one, other| one.0.cmp(&other.0));
-    all.dedup_by(|one, other| one.0 == other.0);
-    let before = all.len();
-    all.retain(|(path, _)| list::line(path, &[0; 32]).is_some());
-    let unlisted = (before - all.len()) as u64;
+    files.reverse();
+    files.sort_by(|one, other| one.0.cmp(&other.0));
+    files.dedup_by(|one, other| one.0 == other.0);
+    let before = files.len();
+    files.retain(|(path, _)| list::line(path, &[0; 32]).is_some());
+    let unlisted = (before - files.len()) as u64;
 
-    let unread: Vec<_> = all
+    let found: Vec<_> = files
         .iter()
         .filter(|(_, sum)| sum.is_none())
         .map(|(path, _)| Found { relative: path.clone(), size: 0, is_away: false })
         .collect();
     let mut findings = Findings::default();
-    let files: Vec<_> = unread.iter().collect();
-    let heard = |bytes| copied.progress.listed(bytes);
-    let read = read_all(request, &root, &files, &mut findings, |_, _| None, &heard);
+    let unread: Vec<_> = found.iter().collect();
+    let heard = |bytes| all.listed(bytes);
+    let read = read_all(request, &root, &unread, &mut findings, |_, _| None, &heard);
     if findings.cancelled {
         return Ok((None, unlisted));
     }
@@ -296,7 +326,7 @@ pub(crate) fn list_copy(copied: &Request, sums: Sums) -> io::Result<(Option<Path
     }
     let mut read = read.into_iter();
     let mut text = String::new();
-    for (path, sum) in &all {
+    for (path, sum) in &files {
         let sum = sum.or_else(|| read.next().flatten());
         let line = sum.and_then(|sum| list::line(path, &sum));
         text.push_str(&line.ok_or_else(|| about(path, ErrorKind::Other, "it has no sum"))?);

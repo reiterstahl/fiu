@@ -6,7 +6,8 @@ use fiu_core::checkpoint::{Checkpoint, Step, Unattended};
 use fiu_core::control::Control;
 use fiu_core::copy::audit::{check, make};
 use fiu_core::copy::{
-    Clash, Decision, Judge, Naming, Progress, Request, Snapshot, Stage, Summary, Trouble, Verify,
+    Clash, Decision, Judge, Naming, Progress, Request, Side, Snapshot, Stage, Summary, Trouble,
+    Verify,
 };
 use fiu_core::operation::{Operation, Ran, Store, Wanted};
 use fiu_lab::disk::{FileSystem, VirtualDisk};
@@ -289,5 +290,36 @@ fn no_original_goes_away_before_the_list() {
 
     let (summary, _) = finish(scene.begin(true));
     assert!(!scene.from.exists(), "{summary:?}");
+    scene.assert_listed(&summary, &expected);
+}
+
+/// What was just copied to it is in doubt, so it cannot be taken for a failure of the list.
+#[test]
+#[ignore = "needs administrator permission"]
+fn a_drive_that_goes_away_during_the_list_is_lost() {
+    let mut disk = VirtualDisk::create(FileSystem::Ntfs, 300).unwrap();
+    let mut scene = Scene::new();
+    scene.to = disk.root().unwrap().join("to");
+    let expected = scene.lines();
+    stop_after(scene.begin(false), expected.len() - 1);
+    let (control, progress) = (Control::new(), Progress::default());
+    let ran = thread::scope(|scope| {
+        let operation = scene.begin(true);
+        let copying = scope.spawn(|| operation.run(&control, &progress, None, &Unattended));
+        while progress.look().listed_bytes == 0 && !copying.is_finished() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        control.pause();
+        disk.unplug().unwrap();
+        control.go_on();
+        copying.join().unwrap()
+    });
+    let Ran::Halfway(summary, _) = ran else { panic!("{ran:?}") };
+    assert_eq!(summary.lost, Some(Side::Destination), "{summary:?}");
+    assert!(summary.list.is_none() && summary.errors == 0, "{summary:?}");
+
+    disk.plug().unwrap();
+    scene.to = disk.root().unwrap().join("to");
+    let (summary, _) = finish(scene.begin(true));
     scene.assert_listed(&summary, &expected);
 }

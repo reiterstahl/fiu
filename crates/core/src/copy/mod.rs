@@ -13,7 +13,7 @@ mod unwanted;
 
 pub use crate::win32::is_damaged;
 pub use audit::Sums;
-pub(crate) use audit::list_copy;
+pub(crate) use audit::{Unlisted, list_copy};
 pub use file::{TEMPORARY_PREFIX, copy_file};
 pub(crate) use file::{clean, final_name, random};
 pub use ledger::Tally;

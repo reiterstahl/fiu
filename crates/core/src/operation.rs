@@ -4,8 +4,8 @@ use crate::awake::Awake;
 use crate::checkpoint::Checkpoint;
 use crate::control::Control;
 use crate::copy::{
-    Judge, Problem, Progress, Request, Side, Stage, Summary, Sums, Trouble, Unwanted, Verify,
-    clean, copy, final_name, list_copy, moving, random,
+    Judge, Problem, Progress, Request, Side, Stage, Summary, Sums, Trouble, Unlisted, Unwanted,
+    Verify, clean, copy, final_name, list_copy, moving, random,
 };
 use crate::journal::{self, Journal, Order, Reached};
 use crate::volume::Place;
@@ -257,7 +257,9 @@ impl Operation {
             match list_copy(&request, sums) {
                 Ok((list, unlisted)) => (summary.list, summary.unlisted) = (list, unlisted),
                 Err(_) if control.is_cancelled() => {}
-                Err(error) => {
+                Err(Unlisted::Lost) => summary.lost = Some(Side::Destination),
+                Err(Unlisted::Silent) => summary.silent = Some(Side::Destination),
+                Err(Unlisted::Failed(error)) => {
                     summary.errors += 1;
                     summary.worth_retrying = true;
                     let trouble = Trouble::Failed { stage: Stage::WritingList, error };
