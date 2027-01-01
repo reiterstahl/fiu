@@ -9,29 +9,37 @@
 //! the rest goes on. Without the destination there is nothing to go on with, so it gets much more
 //! time, and then the whole copy stops and can be picked up later.
 
-use super::{Request, Side};
+use super::{Progress, Request, Side};
+use crate::volume;
 use crate::win32::{self, CopyEvent, Identity, Next};
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fmt, io, thread};
 
 /// How often it looks around while it waits.
 const GLANCE: Duration = Duration::from_millis(100);
-/// From here on, it is worth telling that the disk does not answer.
+/// From here on, it is worth telling that the disk does not answer. A slow one that goes on reading or
+/// writing is answering, even if it is not our turn yet.
 const NOTICE: Duration = Duration::from_secs(4);
+/// How often it looks whether the disk is moving, once it takes long.
+const BEAT: Duration = Duration::from_millis(500);
 /// Somebody wants to stop. A healthy disk ends long before this.
 const GRACE: Duration = Duration::from_secs(2);
 /// A cheap memory stick may stop to think in the middle of a long write, and there is nothing wrong
 /// with it.
 const FOR_DESTINATION: u32 = 4;
-/// While the disk is still busy with what was left behind, no other file is to blame for it.
+/// While the disk is still busy with what was left behind, no other file is to blame for it. It is also
+/// the most that anything can take, even if the disk never stops working.
 const FOR_THE_DISK: u32 = 20;
 /// The slowest that a disk can be, in bytes per second, and still be fine.
 const SLOWEST: u64 = 1 << 20;
+/// What a disk has to move to be taken for busy when it may be the other one that does not answer. The
+/// one of the system is never quite still.
+const SOMETHING: u64 = 1 << 20;
 
 /// Why nobody waited for the disk anymore.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +148,85 @@ fn send_off(work: impl FnOnce() + Send + 'static) -> io::Result<Arc<AtomicBool>>
     Ok(is_over)
 }
 
+/// Whether the disks that somebody waits for are doing anything, for us or for anybody else. Windows
+/// knows, and there is no need to ask them.
+struct Pulse {
+    roots: Vec<PathBuf>,
+    /// Both sides are in the same one.
+    is_one: bool,
+    /// How much they have to move to count, in bytes.
+    least: u64,
+    /// What they had moved the last time that it counted, and when that was.
+    last: Option<(u64, Instant)>,
+    /// It was seen moving, and not only once.
+    has_moved: bool,
+    /// The answer that is on its way. Not even this is sure to come back.
+    asked: Option<Receiver<Option<u64>>>,
+    next: Instant,
+    /// They do not have that number, as it happens with the network.
+    is_unknown: bool,
+}
+
+impl Pulse {
+    fn of(progress: &Progress, sides: &[Side]) -> Self {
+        let mut roots: Vec<_> = sides.iter().filter_map(|&side| progress.root(side)).collect();
+        let is_one = roots.len() == 2 && roots[0] == roots[1];
+        roots.dedup();
+        let least = if roots.len() > 1 { SOMETHING } else { 1 };
+        roots.retain(|root| !volume::is_shared(root));
+        let is_unknown = roots.is_empty();
+        let next = Instant::now() + BEAT;
+        Self { roots, is_one, least, last: None, has_moved: false, asked: None, next, is_unknown }
+    }
+
+    /// Never waits.
+    fn look(&mut self) {
+        if let Some(answer) = &self.asked {
+            match answer.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Ok(Some(moved)) => {
+                    let more = self.last.map(|(before, _)| moved.wrapping_sub(before));
+                    if more.is_none_or(|more| more >= self.least) {
+                        self.last = Some((moved, Instant::now()));
+                        self.has_moved = more.is_some();
+                    }
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => self.is_unknown = true,
+            }
+            self.asked = None;
+            self.next = Instant::now() + BEAT;
+        }
+        if self.is_unknown || Instant::now() < self.next {
+            return;
+        }
+        let (say, heard) = sync_channel(1);
+        let roots = self.roots.clone();
+        let asked = thread::Builder::new().spawn(move || {
+            let moved = roots.iter().filter_map(|root| volume::moved(root).ok());
+            let _ = say.send(moved.reduce(u64::wrapping_add));
+        });
+        match asked {
+            Ok(_) => self.asked = Some(heard),
+            Err(_) => self.is_unknown = true,
+        }
+    }
+
+    /// For how long nothing has moved, if that can be known.
+    fn still(&self) -> Option<Duration> {
+        self.last.filter(|_| !self.is_unknown).map(|(_, since)| since.elapsed())
+    }
+
+    /// Whether it is known that nothing has moved for that long.
+    fn is_still(&self, time: Duration) -> bool {
+        self.still().is_some_and(|still| still > time)
+    }
+
+    /// Whether it has just been seen moving.
+    fn is_working(&self) -> bool {
+        self.has_moved && self.still().is_some_and(|still| still < NOTICE)
+    }
+}
+
 /// Waits for the helper to say something, for as long as it is reasonable. When it is about to give
 /// up on the source, `is_source_fine` may tell that the slow one is the other.
 fn hear<T>(
@@ -153,6 +240,12 @@ fn hear<T>(
     let (progress, patience) = (request.progress, request.control.patience());
     let (mut begun, mut stopping, mut notice) = (Instant::now(), None, None);
     let mut was_busy = false;
+    // Windows does not say which of the two is the slow one.
+    let sides =
+        if is_source_fine.is_some() { &[Side::Source, Side::Destination][..] } else { &[side] };
+    let mut pulse = Pulse::of(progress, sides);
+    // Nobody could tell if it was the source.
+    let mut is_in_doubt = false;
     loop {
         match from.recv_timeout(GLANCE) {
             Ok(said) => return Ok(said),
@@ -160,7 +253,17 @@ fn hear<T>(
             Err(RecvTimeoutError::Timeout) => {}
         }
         let is_busy = progress.is_busy_with_the_past();
-        if notice.is_none() && (is_busy || begun.elapsed() > NOTICE) {
+        pulse.look();
+        let is_quiet = begun.elapsed() > NOTICE
+            && if pulse.is_unknown {
+                // Nobody can tell, so it gets the time that it would need to write everything.
+                begun.elapsed() > NOTICE + more
+            } else {
+                !pulse.is_working()
+            };
+        if !is_busy && !is_quiet {
+            notice = None;
+        } else if notice.is_none() {
             notice = Some(progress.waits_for_a_disk());
         }
         if was_busy && !is_busy {
@@ -170,7 +273,16 @@ fn hear<T>(
         was_busy = is_busy;
         let waited = begun.elapsed();
         let why = if request.is_stopped() {
-            let grace = if side == Side::Source { GRACE } else { patience };
+            // If the destination is working, it is worth letting it end: nothing is left behind.
+            // What Windows copies, it deletes by itself.
+            let is_hopeless =
+                side == Side::Source || is_source_fine.is_some() || pulse.is_still(GRACE);
+            let grace = match (is_busy, is_hopeless) {
+                // Something else already had its chance, and everybody is leaving.
+                (true, _) => GRACE / 4,
+                (_, true) => GRACE,
+                _ => patience,
+            };
             let since: &mut Instant = stopping.get_or_insert_with(Instant::now);
             (since.elapsed() > grace).then_some(Left::Stopped)
         } else if progress.is_dead(side) {
@@ -178,7 +290,14 @@ fn hear<T>(
         } else if is_busy {
             (waited > patience * FOR_THE_DISK + more).then_some(Left::Dead(side))
         } else if side == Side::Destination {
-            (waited > patience * FOR_DESTINATION + more).then_some(Left::Dead(side))
+            // While it works there is hope, although not forever. If it is known to be still, it does
+            // not matter how much it had to write.
+            let is_still = match pulse.still() {
+                Some(still) => still.min(waited) > patience * FOR_DESTINATION,
+                None => waited > patience * FOR_DESTINATION + more,
+            };
+            let is_over = is_still || waited > patience * FOR_THE_DISK + more;
+            is_over.then_some(if is_in_doubt { Left::Behind } else { Left::Dead(side) })
         } else {
             // It already showed that it is not asleep.
             let limit = if progress.has_a_past() { patience / 3 } else { patience };
@@ -186,9 +305,19 @@ fn hear<T>(
             let limit = is_source_fine.map_or(limit, |_| limit.saturating_sub(glance(request)));
             (waited > limit + more).then_some(Left::Behind)
         };
-        if why == Some(Left::Behind) && is_source_fine.is_some_and(|ask| ask()) {
-            side = Side::Destination;
-            continue;
+        if why == Some(Left::Behind)
+            && side == Side::Source
+            && let Some(ask) = is_source_fine
+        {
+            // Full of what it still has to write, a drive may take too long to read anything.
+            is_in_doubt = pulse.is_one && pulse.is_working();
+            if is_in_doubt || ask() {
+                side = Side::Destination;
+                if !is_in_doubt {
+                    pulse = Pulse::of(progress, &[side]);
+                }
+                continue;
+            }
         }
         if let Some(why) = why {
             if let Left::Dead(side) = why {

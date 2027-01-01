@@ -32,6 +32,8 @@ pub enum Fault {
     Silent,
     /// It takes that long, and then it works.
     Slow(Duration),
+    /// The same, but only to write: a cheap drive that already filled the fast part of its memory.
+    SlowToWrite(Duration),
 }
 
 #[derive(Default)]
@@ -189,15 +191,18 @@ impl Image {
     }
 
     /// What the disk does before answering. The sector that cannot be read, if there is one.
-    fn work(&self, sectors: &Range<u64>) -> Option<u64> {
+    fn work(&self, sectors: &Range<u64>, writes: bool) -> Option<u64> {
         let (sector, fault) = self.fault(sectors)?;
+        if matches!(fault, Fault::SlowToWrite(_)) && !writes {
+            return None;
+        }
         self.hits.fetch_add(1, Ordering::SeqCst);
         match fault {
             Fault::Unreadable(after) => {
                 thread::sleep(after);
                 Some(sector)
             }
-            Fault::Slow(delay) => {
+            Fault::Slow(delay) | Fault::SlowToWrite(delay) => {
                 thread::sleep(delay);
                 None
             }
@@ -420,13 +425,13 @@ impl Session {
             return Err([5, 0x21, 0]);
         }
         match order[0] {
-            0x08 | 0x28 | 0x88 => match self.image.work(&sectors) {
+            0x08 | 0x28 | 0x88 => match self.image.work(&sectors, false) {
                 // The medium has an error that cannot be recovered.
                 Some(_) => Err([3, 0x11, 0]),
                 None => Ok(self.image.data.lock().unwrap()[place].to_vec()),
             },
             0x0A | 0x2A | 0x8A => {
-                if self.image.work(&sectors).is_some() {
+                if self.image.work(&sectors, true).is_some() {
                     return Err([3, 0x0C, 0]);
                 }
                 self.image.data.lock().unwrap()[place].copy_from_slice(data);

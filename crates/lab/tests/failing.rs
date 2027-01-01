@@ -209,7 +209,7 @@ fn a_silent_destination_stops_the_copy() {
         }
     }
 
-    for size in [300_000, 3_000_000] {
+    for size in [300_000, 3_000_000, 20_000_000] {
         let scene = Scene::new("exFAT", size);
         let (good, to) = (scene.folder.join("good"), scene.disk.root().join("to"));
         fs::create_dir(&good).unwrap();

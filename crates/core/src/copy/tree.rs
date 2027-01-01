@@ -986,6 +986,7 @@ impl<'a> Record<'a> {
 
     /// From here on, a problem may mean that one of the drives went away.
     pub fn drives(&self, source: &Path, destination: &Path) {
+        self.request.progress.drives(source, destination);
         let _ = self.drives.set([source, destination].map(|path| {
             let root = volume::root(path);
             (root.to_owned(), volume::friendly(root))

@@ -2,14 +2,17 @@
 //! for a screen, and nothing piles up if nobody looks.
 
 use super::report::{MAX_PROBLEMS, Problem, Side};
+use crate::volume;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// How many of the last files are remembered.
 const LATEST: usize = 8;
+/// Before this, sending a file to the drive is not worth telling.
+const WORTH_TELLING: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Progress {
@@ -34,6 +37,8 @@ pub struct Progress {
     has_a_past: AtomicBool,
     /// By side.
     dead: [AtomicBool; 2],
+    /// Where the drives are, by side.
+    roots: [OnceLock<PathBuf>; 2],
     kept_bytes: AtomicU64,
     again_files: AtomicU64,
     again_bytes: AtomicU64,
@@ -68,6 +73,8 @@ pub struct Active {
     /// How much of that was read back and compared.
     pub compared: u64,
     pub doing: Doing,
+    /// When it began to do that.
+    pub since: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +86,8 @@ pub enum Doing {
     /// Comparing what an earlier run left of it, to go on from there.
     Recovering,
     Copying,
+    /// Windows has all of it, and the drive is still writing it down.
+    Settling,
     Checking,
     /// Everything arrived, and it is compared once more before its original goes away.
     CheckingAgain,
@@ -119,8 +128,11 @@ pub struct Snapshot {
     pub kept_bytes: u64,
     pub conflicts: u64,
     pub errors: u64,
-    /// A disk has not answered for a while.
+    /// A disk has not answered for a while, and it is doing nothing else either.
     pub silent: bool,
+    /// Every file in course is only waiting for the drive to write down the last of it, and it takes
+    /// long enough to be told.
+    pub settling: bool,
     /// Everything arrived, and now it takes the originals away.
     pub leaving: bool,
     /// Of originals that were compared with their copy once more, whether they went away or not.
@@ -196,6 +208,14 @@ impl Progress {
             conflicts: self.conflicts.load(Relaxed),
             errors: self.errors.load(Relaxed),
             silent: self.waiting.load(Relaxed) > 0,
+            settling: {
+                let mut busy = files.active.iter().filter(|(_, it)| it.doing != Doing::Waiting);
+                let mut is_any = false;
+                busy.all(|(_, it)| {
+                    is_any = true;
+                    it.doing == Doing::Settling && it.since.elapsed() > WORTH_TELLING
+                }) && is_any
+            },
             leaving: self.leaving.load(Relaxed),
             checked_again_bytes: self.checked_again.load(Relaxed),
             removed_files: self.removed_files.load(Relaxed),
@@ -247,6 +267,17 @@ impl Progress {
 
     fn behind(&self) -> MutexGuard<'_, Vec<Arc<AtomicBool>>> {
         self.behind.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where both drives are, given a real path in each. Only the first time counts.
+    pub(super) fn drives(&self, source: &Path, destination: &Path) {
+        for (slot, path) in self.roots.iter().zip([source, destination]) {
+            let _ = slot.set(volume::root(path).to_owned());
+        }
+    }
+
+    pub(super) fn root(&self, side: Side) -> Option<PathBuf> {
+        self.roots[side as usize].get().cloned()
     }
 
     /// The disk on that side does not answer to anything.
@@ -357,7 +388,9 @@ impl Progress {
         let id = files.next;
         files.next += 1;
         let (path, relative) = (path.to_owned(), relative.map(Path::to_owned));
-        files.active.push((id, Active { path, relative, size, copied: 0, compared: 0, doing }));
+        let since = Instant::now();
+        let file = Active { path, relative, size, copied: 0, compared: 0, doing, since };
+        files.active.push((id, file));
         Follow { progress: self, id, size, copied: 0, compared: 0, kept: 0, end: End::Forgotten }
     }
 }
@@ -421,7 +454,11 @@ impl Follow<'_> {
     }
 
     pub fn now(&self, doing: Doing) {
-        self.change(|file| file.doing = doing);
+        self.change(|file| {
+            if file.doing != doing {
+                (file.doing, file.since) = (doing, Instant::now());
+            }
+        });
     }
 
     /// This much was already there, and it is the same.
