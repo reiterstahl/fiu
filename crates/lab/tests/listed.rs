@@ -127,8 +127,12 @@ fn stop_after(operation: Operation, files: usize) -> Summary {
     summary
 }
 
+/// Only looks at the names: somebody may be using a file.
 fn has_list(folder: &Path) -> bool {
-    contents(folder).keys().any(|path| path.extension().is_some_and(|it| it == "sha256"))
+    fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        path.extension().is_some_and(|it| it == "sha256")
+    })
 }
 
 #[test]
