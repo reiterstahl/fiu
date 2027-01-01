@@ -17,7 +17,7 @@ A simple file copier for Windows with one obsession: that your files arrive *who
 
 Sibling of **[Zas](https://github.com/reiterstahl/zas)**, the image viewer, **[Pidi](https://github.com/reiterstahl/pidi)**, the PDF reader, and **[Mausi](https://github.com/reiterstahl/mausi)**, which keeps the cursor at the same height between monitors.
 
-**[⬇ Download Fiu 1.1.2 for Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe)**
+**[⬇ Download Fiu 1.1.3 for Windows (.exe)](https://github.com/reiterstahl/fiu/releases/download/v1.1.3/Instalar-Fiu-1.1.3.exe)**
 
 **[fiu.centeran.com](https://fiu.centeran.com/)** · [All versions](https://github.com/reiterstahl/fiu/releases)
 
@@ -130,7 +130,7 @@ Light, dark, solid black for OLED screens, or the same as Windows. There are eig
 
 Requires 64-bit Windows 10 or later.
 
-1. Download [`Instalar-Fiu-1.1.2.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.2/Instalar-Fiu-1.1.2.exe) and run it. It installs for your user only and does not ask for administrator rights.
+1. Download [`Instalar-Fiu-1.1.3.exe`](https://github.com/reiterstahl/fiu/releases/download/v1.1.3/Instalar-Fiu-1.1.3.exe) and run it. It installs for your user only and does not ask for administrator rights.
 2. On the last page, choose whether Fiu should handle copies in Explorer. The box is unchecked on a new installation. Updates keep your previous choice.
 
 To update, install the new version over the old one. There is no need to restart.
@@ -138,16 +138,16 @@ To update, install the new version over the old one. There is no need to restart
 The installer is not code-signed, so Windows SmartScreen may show a warning. It is built on GitHub, from this code, and you can compare it with the `SHA256SUMS.txt` file of each [release](https://github.com/reiterstahl/fiu/releases):
 
 ```powershell
-Get-FileHash .\Instalar-Fiu-1.1.2.exe
+Get-FileHash .\Instalar-Fiu-1.1.3.exe
 ```
 
-Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), as shown here for 1.1.2.
+Versions after 1.0.0 also carry a signed record of the code and the run they came from. You can check it with [GitHub CLI](https://cli.github.com), as shown here for 1.1.3.
 
 ```powershell
-gh attestation verify .\Instalar-Fiu-1.1.2.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.2
+gh attestation verify .\Instalar-Fiu-1.1.3.exe --repo reiterstahl/fiu --source-ref refs/tags/v1.1.3
 ```
 
-`Instalar-Fiu-1.1.2.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
+`Instalar-Fiu-1.1.3.exe /S` installs it silently. That way it does not take over Explorer's copies: only a person can say yes to that.
 
 Fiu follows your Windows language: Spanish, or English for any other.
 
@@ -249,12 +249,12 @@ It never overwrites: files that already exist stay as they are and are reported.
 
 ## How we test it
 
-This is what Fiu has gone through, up to version 1.1.2:
+This is what Fiu has gone through, up to version 1.1.3:
 
 | Test | What it checks | Result |
 |---|---|---|
 | Real Windows | Some 200 automatic tests on GitHub's Windows machines, with virtual NTFS, exFAT and FAT32 disks and a network folder of the same machine | All pass |
-| Two hours of interruptions | Copies stopped, postponed, killed or left without a drive at random moments, and then resumed | 10,728 interruptions over 322,223 files and 757 GB: none lost or damaged |
+| Two hours of interruptions | Copies stopped, postponed, killed or left without a drive at random moments, and then resumed | 11,574 interruptions over 240,425 files and 561 GB: none lost or damaged |
 | Sudden shutdowns | Windows brought down on purpose 21 times in a virtual machine, on NTFS and exFAT | No file was lost. They led us to a case on exFAT where names could be lost, now fixed and with its own test. This tests what Windows had in memory, not what the drive had in its own |
 | Every step | The program is killed at each step of the engine, one by one | It never leaves half a file with a final name, and it can always resume |
 | Faulty disks | A simulated disk with damaged areas, or that stops answering | Only what cannot be read is missing |
@@ -265,7 +265,7 @@ This is what Fiu has gone through, up to version 1.1.2:
 | A real PC | 165 GB per round, from an internal drive to a USB SSD | Everything arrived and was checked |
 | Installer | Installs, updates with Explorer open and uninstalls | Passes |
 
-The two-hour test was done with the code of 1.1.2. Other long tests did find errors, and each one was fixed before going on. The last one was also in 1.0.0 and 1.1.0: if you unplugged an exFAT drive right after moving a folder out of it, the folder could come back empty. No file was lost. The details, in Spanish, are in the [plan](docs/plan.md).
+The two-hour test was done with the code of 1.1.3. Other long tests did find errors, and each one was fixed before going on. The last one was also in 1.0.0 and 1.1.0: if you unplugged an exFAT drive right after moving a folder out of it, the folder could come back empty. No file was lost. The details, in Spanish, are in the [plan](docs/plan.md).
 
 ## Results
 
