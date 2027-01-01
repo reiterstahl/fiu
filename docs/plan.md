@@ -272,6 +272,15 @@ Sale de una revisión del código del 30/12/2026.
 - **Partir los archivos más grandes.** `app.rs` y `view.rs` rondan las 1800 líneas, y `file.rs` las 1600. Conviene separarlos de a uno, en cambios que solo muevan código. Antes tiene que entrar lo que esté abierto, para no chocar.
 - **Los nombres.** `hear`, `Said` o `Left` se leen bien en su lugar, pero cuesta buscarlos y saber qué son desde afuera. Al partir cada archivo es buen momento para revisarlos.
 
+### 8. Lo que otros hacen y Fiu todavía no
+
+Pedido por Rolo el 01/01/2027, después de comparar Fiu con TeraCopy. El orden va de lo que menos puede poner en riesgo un archivo a lo que más. Ninguna cambia cómo se copia hoy si no se pide.
+
+1. **Archivos de sumas de comprobación.** Guardar la lista al terminar una copia comprobada, y comprobar después una carpeta contra una lista. Solo lee y escribe un archivo nuevo. Conviene un formato que otros programas puedan leer: falta decidir cuál. Hoy los archivos de hasta 1 MB se comparan byte por byte, sin calcular la suma, así que hay que medir lo que cuesta.
+2. **Varios destinos a la vez.** El origen se lee una vez y cada destino se comprueba por su cuenta. Si uno falla o se desconecta, los demás siguen, y ese se puede retomar solo. Al mover, los originales se van únicamente cuando **todos** los destinos están enteros. El registro hoy tiene un solo destino por copia: hay que ampliarlo sin dejar de leer los anteriores.
+3. **Archivos en uso.** Con una instantánea de Windows (VSS), que necesita permisos de administrador. La ventana no va a correr con ellos: los pide un ayudante aparte, y solo cuando la persona lo elige. Sin pedirlo, todo sigue como ahora: el archivo no se copia y se dice cuál es. Hay que avisar que la copia es de ese instante. No sirve para mover, porque el original sigue en uso.
+4. **macOS.** El motor habla directo con Windows, y también la ventana. Antes de empezar hay que ver qué se puede compartir, y cómo se comprueba ahí que lo escrito llegó al disco. Necesita su propio banco de pruebas.
+
 ## Límites hasta acá
 
 - Con `--verify none`, un corte de luz justo después de copiar puede perder datos que Windows todavía no había escrito.

@@ -378,6 +378,18 @@ El [flujo de pruebas](.github/workflows/tests.yml) las corre en GitHub, y tambi�
 - [x] Lista de archivos, y varias copias a la vez
 - [x] [Página web](https://fiu.centeran.com/es/)
 - [x] Primera versión pública
+
+**Lo próximo: lo que otros copiadores hacen y Fiu todavía no**
+
+En este orden, y cada cosa recién cuando pase sus pruebas:
+
+- [ ] **Archivos de sumas de comprobación.** Guardar las sumas de una copia en un archivo, y usarlo después para comprobar que nada cambió
+- [ ] **Varios destinos a la vez.** Una sola copia a dos discos o más, y cada uno se comprueba por su cuenta
+- [ ] **Archivos en uso por otro programa.** Copiarlos desde una instantánea de Windows, solo si lo pedís, porque necesita permisos de administrador
+- [ ] **macOS.** El motor habla directo con Windows, así que necesita uno propio y es lo que más va a tardar
+
+**Lo que falta demostrar**
+
 - [ ] Una carpeta compartida en otra computadora
 - [ ] Un corte de luz de verdad, con un disco de verdad
 - [ ] Firma de código
