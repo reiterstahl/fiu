@@ -324,6 +324,9 @@ fn line(now: &Snapshot) -> String {
     if now.silent {
         return format!("{done} {total}. The drive is not answering");
     }
+    if now.settling {
+        return format!("{done} {total}. Finishing writing to the drive");
+    }
     if now.leaving {
         let again = size(now.checked_again_bytes);
         return format!("Checking again: {again}. Originals deleted: {}", now.removed_files);

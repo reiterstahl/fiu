@@ -21,8 +21,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{
-    DEVICE_SEEK_PENALTY_DESCRIPTOR, DISK_EXTENT, IOCTL_STORAGE_QUERY_PROPERTY,
-    PropertyStandardQuery, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, DISK_EXTENT, DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE,
+    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
+    StorageDeviceSeekPenaltyProperty,
 };
 
 /// How the name of every local volume starts. It goes on with an identifier that Windows remembers.
@@ -78,13 +79,18 @@ pub fn root(real: &Path) -> &Path {
     real.ancestors().last().unwrap_or(real)
 }
 
+/// Whether that root is a folder that some computer shares in the network.
+pub fn is_shared(root: &Path) -> bool {
+    root.as_os_str().as_encoded_bytes().starts_with(br"\\?\UNC\")
+}
+
 /// Sends to a drive every name that it still has pending, given a real path inside it.
 ///
 /// On NTFS it is enough to flush the folder where each name is. exFAT says that it did it, but it only
 /// writes the names down when what is flushed is a file or the root. A server decides on its own.
 pub fn settle(real: &Path) -> io::Result<()> {
     let root = root(real);
-    if root.as_os_str().as_encoded_bytes().starts_with(br"\\?\UNC\") {
+    if is_shared(root) {
         return Ok(());
     }
     match win32::open_folder(root).and_then(|root| win32::flush_folder(&root)) {
@@ -232,6 +238,31 @@ pub fn is_nimble(real: &Path) -> bool {
         )
     });
     found.is_ok() && length as usize >= size_of_val(&answer) && answer.IncursSeekPenalty == 0
+}
+
+/// How many bytes a drive has read and written for anybody, counting only what it finished. Windows
+/// keeps this number, so the drive is not bothered to know it. Network folders do not have it.
+pub fn moved(root: &Path) -> io::Result<u64> {
+    let name = wide_root(root);
+    let drive = OsString::from_wide(&name[..name.len() - 2]);
+    // Opened each time: nobody should have to wait for us to take the drive out.
+    let drive = File::options().access_mode(0).open(drive)?;
+    let mut counters = DISK_PERFORMANCE::default();
+    let mut length = 0;
+    // SAFETY: the handle is open, and the length passed is that of the structure next to it.
+    check(unsafe {
+        DeviceIoControl(
+            drive.as_raw_handle(),
+            IOCTL_DISK_PERFORMANCE,
+            ptr::null(),
+            0,
+            (&raw mut counters).cast(),
+            size_of_val(&counters) as u32,
+            &mut length,
+            ptr::null_mut(),
+        )
+    })?;
+    Ok(counters.BytesRead.wrapping_add(counters.BytesWritten).cast_unsigned())
 }
 
 /// The disks where something is, however many letters they have: two copies at once to the same one

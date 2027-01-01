@@ -741,6 +741,8 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
         } else if numbers.silent {
             let what = words::until_it_is_back().into();
             (name.into_owned(), words::not_answering().into(), what)
+        } else if numbers.settling {
+            (name.into_owned(), words::settling().into(), String::new())
         } else if all_are(Doing::Downloading) {
             let left = words::left_to_download(numbers.away_bytes);
             (name.into_owned(), words::active_downloading().into(), left)
@@ -1571,6 +1573,7 @@ mod tests {
             copied: 0,
             compared: 0,
             doing,
+            since: Instant::now(),
         };
         let mut now = Snapshot {
             found_files: 1,
@@ -1591,6 +1594,19 @@ mod tests {
         assert_eq!(seen(&now), (true, true, Some(0.25)));
         now.active = vec![active(Doing::Copying)];
         assert_eq!(seen(&now), (false, false, None));
+
+        // A drive that is still writing is not the same as one that does not answer.
+        now.active = vec![active(Doing::Settling)];
+        now.settling = true;
+        let mut told = |now: &Snapshot| {
+            app.lanes[0].numbers = now.clone();
+            let view = look(&app);
+            [words::settling(), words::not_answering()]
+                .map(|words| view.texts.iter().any(|text| text.words == words))
+        };
+        assert_eq!(told(&now), [true, false]);
+        now.silent = true;
+        assert_eq!(told(&now), [false, true]);
     }
 
     #[test]

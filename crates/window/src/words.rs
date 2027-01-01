@@ -97,6 +97,7 @@ phrases! {
     active_recovering: "Comprobando lo que ya había", "Checking what was there";
     active_downloading: "Descargando de la nube", "Downloading from the cloud";
     active_copying: "Copiando", "Copying";
+    active_settling: "Terminando de escribir", "Finishing writing";
     active_checking: "Comprobando", "Checking";
     active_halfway: "Por la mitad", "Halfway";
     at_the_end: "Se reintenta al terminar", "It will be tried again at the end";
@@ -106,6 +107,7 @@ phrases! {
     paused: "En pausa", "Paused";
     safe_so_far: "Lo que ya llegó está a salvo", "What already arrived is safe";
     waiting: "Esperando el disco", "Waiting for the drive";
+    settling: "Terminando de escribir en el disco", "Finishing writing to the drive";
     not_answering: "El disco no responde", "The drive is not answering";
     until_it_is_back: "Esperando a que vuelva", "Waiting for it to come back";
     stopped_answering: "el disco dejó de responder: lo que falta queda para después", "the drive stopped answering: the rest is left for later";
@@ -261,6 +263,7 @@ pub fn doing(doing: fiu_core::copy::Doing) -> &'static str {
         Doing::Downloading => active_downloading(),
         Doing::Recovering => active_recovering(),
         Doing::Copying => active_copying(),
+        Doing::Settling => active_settling(),
         Doing::Checking => active_checking(),
         Doing::CheckingAgain => checking_again(),
     }

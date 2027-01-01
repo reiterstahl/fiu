@@ -12,6 +12,10 @@
 //! has its final name. It is also much faster: an antivirus looks at a file every time that somebody
 //! opens it to read it, and here nobody opens it again.
 //!
+//! Big files take it too, if they are to be checked. Windows would keep in memory all that it can of
+//! them, and a slow drive would then need minutes to write it down, with nobody knowing how far it
+//! got. Written by Fiu straight to the drive, what counts as copied is already there.
+//!
 //! If anything goes wrong, the temporary is deleted only after confirming that it is ours.
 
 use super::check;
@@ -688,6 +692,18 @@ fn transfer(
         transfer_small(request, plan, temporary, follow, content)?;
         return dressed(plan, temporary, false);
     }
+    if verify && is_for_fiu(plan) {
+        create(request, plan, temporary, FILE_FLAG_NO_BUFFERING)?;
+        // From here on it is worth keeping, however this ends.
+        if let Some(journal) = request.journal {
+            journal.began(plan.relative, temporary.number);
+            temporary.is_known = true;
+        }
+        step(request, Step::TemporaryCreated, Stage::Copying, plan)?;
+        go_from(request, plan, temporary, follow, 0)?;
+        let stripped = is_stripped(request, plan, temporary)?;
+        return dressed(plan, temporary, stripped);
+    }
     let original = if verify {
         Some(fill_and_hash(request, plan, temporary, follow)?)
     } else {
@@ -698,7 +714,11 @@ fn transfer(
 
     let read_only = plan.source.metadata.permissions().readonly();
     let comparing = failed(Stage::Comparing, plan.destination);
-    let held = lend(request, temporary, 0, move |temporary| {
+    if verify {
+        lock(follow).now(Doing::Settling);
+    }
+    // To read it from the drive, Windows has to write down first all that it still had in memory.
+    let held = lend(request, temporary, total, move |temporary| {
         Ok(temporary.hold(verify, read_only).map(|()| temporary.size()))
     });
     let size = held.map_err(&comparing)??.map_err(&comparing)?;
@@ -716,6 +736,32 @@ fn transfer(
     let attributes = read_only.then(|| win32::plain_attributes(&plan.source.metadata));
     let stripped = is_stripped(request, plan, temporary)?;
     publish(request, plan, temporary, None, attributes, stripped)
+}
+
+/// Whether it is better to copy it without Windows.
+fn is_for_fiu(plan: &Plan) -> bool {
+    let root = volume::root(plan.source_path);
+    // Inside one shared folder, the server can copy it without sending it here and back.
+    let is_up_to_the_server = volume::is_shared(root) && root == volume::root(plan.destination);
+    plan.source.file_size() >= BIG && plan.source.is_almost_plain() && !is_up_to_the_server
+}
+
+/// Creates the temporary, which nobody else can write, rename or delete from the first moment.
+fn create(
+    request: &Request,
+    plan: &Plan,
+    temporary: &mut Temporary,
+    flags: u32,
+) -> Result<(), Outcome> {
+    loop {
+        match lend(request, temporary, 0, move |temporary| temporary.create(flags)) {
+            // Somebody has a file with that name. It is not ours: try another name.
+            Err(e) if is_taken(&e) => {
+                *temporary = Temporary::beside(plan.destination, request.journal);
+            }
+            result => return result.map_err(failed(Stage::Copying, plan.destination)),
+        }
+    }
 }
 
 /// Whether the source has other streams that the copy could not keep. Windows leaves them behind
@@ -741,6 +787,7 @@ fn compare(
 ) -> Result<(), Outcome> {
     let comparing = failed(Stage::Comparing, plan.destination);
     let size = plan.source.file_size();
+    lock(follow).now(Doing::Settling);
     lend(request, temporary, size, |temporary| temporary.opened()?.sync_all())
         .map_err(failed(Stage::Flushing, plan.destination))?;
     if let Some(turn) = plan.turn {
@@ -853,7 +900,12 @@ fn go_from(
     lock(follow).now(Doing::Copying);
     let cut = move |temporary: &mut Temporary| temporary.opened()?.set_len(total);
     // If it does not fit, it is better to know now.
-    lend(request, temporary, total, cut).map_err(&copying)?;
+    lend(request, temporary, total, cut).map_err(|e| {
+        if is_too_big(plan, &e) {
+            return rejected(plan.destination, Rejection::TooBigForDrive);
+        }
+        copying(e)
+    })?;
     let mut original = Hasher::new();
     let at_source = failed(Stage::Copying, plan.source_path);
     read_ahead(request, &plan.source.file, start, total, at_source, |place, block, bytes| {
@@ -943,16 +995,7 @@ fn transfer_small(
     let total = plan.source.metadata.len() as usize;
     let verify = request.verify == Verify::Blake3;
     let copying = failed(Stage::Copying, plan.destination);
-    let flags = if verify { FILE_FLAG_NO_BUFFERING } else { 0 };
-    loop {
-        match lend(request, temporary, 0, move |temporary| temporary.create(flags)) {
-            // Somebody has a file with that name. It is not ours: try another name.
-            Err(e) if is_taken(&e) => {
-                *temporary = Temporary::beside(plan.destination, request.journal);
-            }
-            result => break result.map_err(&copying)?,
-        }
-    }
+    create(request, plan, temporary, if verify { FILE_FLAG_NO_BUFFERING } else { 0 })?;
     step(request, Step::TemporaryCreated, Stage::Copying, plan)?;
     let mut content = lend(request, temporary, 0, move |temporary| {
         let copy = temporary.opened()?;
@@ -1161,13 +1204,7 @@ fn fill(
                 *temporary = Temporary::beside(plan.destination, request.journal);
                 continue;
             }
-            Err(e)
-                if e.kind() == ErrorKind::StorageFull
-                    && volume::is_too_big(
-                        volume::root(plan.destination),
-                        plan.source.file_size(),
-                    ) =>
-            {
+            Err(e) if is_too_big(plan, &e) => {
                 Err(rejected(plan.destination, Rejection::TooBigForDrive))
             }
             Err(e) => {
@@ -1185,6 +1222,12 @@ fn fill(
             }
         };
     }
+}
+
+/// Whether it did not fit because its drive cannot have files of that size.
+fn is_too_big(plan: &Plan, error: &io::Error) -> bool {
+    error.kind() == ErrorKind::StorageFull
+        && volume::is_too_big(volume::root(plan.destination), plan.source.file_size())
 }
 
 /// Reads a piece of the source that was about to be copied, straight from its disk. `None` if there
