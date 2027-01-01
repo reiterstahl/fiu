@@ -26,9 +26,11 @@ use super::{Doing, Leftover, Outcome, Rejection, Report, Request, Side, Stage, V
 use crate::checkpoint::Step;
 use crate::cloud;
 use crate::journal::Journal;
+use crate::list::Sum;
 use crate::volume;
 use crate::win32::{self, Identity, Next};
 use blake3::{Hash, Hasher};
+use sha2::{Digest, Sha256};
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
@@ -37,8 +39,9 @@ use std::hash::{BuildHasher, Hasher as _};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::Scope;
 use std::time::{Duration, Instant};
 use std::{mem, panic, slice, thread};
 use windows_sys::Win32::Foundation::{
@@ -274,7 +277,13 @@ fn confirm(
         && journal.is_done(relative, &source.metadata, &there)
     {
         let bytes = there.len();
+        let add = || {
+            if let Some(sums) = request.sums {
+                sums.add(relative, destination, journal.sum_of(relative));
+            }
+        };
         if source.streams.is_empty() {
+            add();
             return Some(Outcome::Confirmed { bytes, stripped: false });
         }
         // The journal only answers for the main content. The rest is small, and it is read again.
@@ -285,7 +294,10 @@ fn confirm(
                 has_streams(request, source_path, destination, &copy.file, streams)
             });
         return Some(match vouched {
-            Ok(Some(stripped)) => Outcome::Confirmed { bytes, stripped },
+            Ok(Some(stripped)) => {
+                add();
+                Outcome::Confirmed { bytes, stripped }
+            }
             Ok(None) => Outcome::Conflict { path: destination.to_owned() },
             Err(outcome) => outcome,
         });
@@ -327,6 +339,9 @@ fn confirm(
             return Ok(conflict());
         };
         journal.file(relative, &source.metadata, &found, true);
+        if let Some(sums) = request.sums {
+            sums.add(relative, destination, None);
+        }
         Ok(Outcome::Confirmed { bytes: found.len(), stripped })
     });
     Some(result.unwrap_or_else(|outcome| outcome))
@@ -492,6 +507,7 @@ fn plan<'a>(
         relative,
         over,
         turn,
+        sum: None,
     })
 }
 
@@ -504,6 +520,8 @@ struct Plan<'a> {
     over: Option<&'a Seen>,
     /// If it is one of the big ones of a folder.
     turn: Option<&'a Turn<'a>>,
+    /// The SHA-256 of what was read, if it is for a list and once there is one.
+    sum: Option<Sum>,
 }
 
 /// A file as it was when somebody looked at it.
@@ -682,14 +700,18 @@ fn transfer(
         let attributes = Some(win32::plain_attributes(source));
         publish(request, plan, temporary, Some(source.last_write_time()), attributes, stripped)
     };
-    if let Some(place) = take_up(request, plan, temporary, follow)? {
-        go_from(request, plan, temporary, follow, place)?;
+    let mut sum = request.sums.map(|_| Sha256::new());
+    let ended = |sum: Option<Sha256>| sum.map(|sum| sum.finalize().into());
+    if let Some(place) = take_up(request, plan, temporary, follow, &mut sum)? {
+        go_from(request, plan, temporary, follow, place, &mut sum)?;
+        plan.sum = ended(sum);
         let stripped = is_stripped(request, plan, temporary)?;
         return dressed(plan, temporary, stripped);
     }
     if let Some(content) = plan.source.content.take() {
         let content = content.map_err(failed(Stage::Copying, plan.source_path))?;
-        transfer_small(request, plan, temporary, follow, content)?;
+        transfer_small(request, plan, temporary, follow, content, &mut sum)?;
+        plan.sum = ended(sum);
         return dressed(plan, temporary, false);
     }
     if verify && is_for_fiu(plan) {
@@ -700,12 +722,15 @@ fn transfer(
             temporary.is_known = true;
         }
         step(request, Step::TemporaryCreated, Stage::Copying, plan)?;
-        go_from(request, plan, temporary, follow, 0)?;
+        go_from(request, plan, temporary, follow, 0, &mut sum)?;
+        plan.sum = ended(sum);
         let stripped = is_stripped(request, plan, temporary)?;
         return dressed(plan, temporary, stripped);
     }
     let original = if verify {
-        Some(fill_and_hash(request, plan, temporary, follow)?)
+        let original = fill_and_hash(request, plan, temporary, follow, &mut sum)?;
+        plan.sum = ended(sum);
+        Some(original)
     } else {
         fill(request, plan, temporary, &|done| lock(follow).copied(done))?;
         None
@@ -796,14 +821,15 @@ fn compare(
     go_on(request)?;
     lock(follow).now(Doing::Checking);
     let ready = |_| go_on(request).is_ok();
-    let copied = hash(start, size, &ready, &mut |mut pages, place| {
+    let mut read = |mut pages: Pages, place| {
         let (pages, bytes) = lend(request, temporary, 0, move |temporary| {
             let bytes = read_block(temporary.opened()?, pages.bytes(), place, size)?;
             Ok((pages, bytes))
         })?;
         lock(follow).compared(bytes as u64);
         Ok((pages, bytes))
-    });
+    };
+    let copied = hash(start, size, &ready, &mut read, &mut None);
     if copied.map_err(&comparing)?.ok_or(Outcome::Cancelled)? != original {
         return Err(comparing(differs("the copy is not the same as the source".into())));
     }
@@ -819,6 +845,7 @@ fn take_up(
     plan: &Plan,
     temporary: &mut Temporary,
     follow: &Mutex<Follow>,
+    sum: &mut Option<Sha256>,
 ) -> Result<Option<u64>, Outcome> {
     if !temporary.is_known {
         return Ok(None);
@@ -879,6 +906,9 @@ fn take_up(
         };
         if is_same {
             same = place + bytes as u64;
+            if let Some(sum) = sum {
+                sum.update(&block.bytes()[..bytes]);
+            }
             lock(follow).kept(bytes as u64);
         }
         Ok(is_same)
@@ -887,13 +917,14 @@ fn take_up(
 }
 
 /// Copies from one point to the end, and checks that part. What is before is already known to be
-/// fine.
+/// fine, and `sum` has it already.
 fn go_from(
     request: &Request,
     plan: &Plan,
     temporary: &mut Temporary,
     follow: &Mutex<Follow>,
     start: u64,
+    sum: &mut Option<Sha256>,
 ) -> Result<(), Outcome> {
     let (total, copying) = (plan.source.file_size(), failed(Stage::Copying, plan.destination));
     let verify = request.verify == Verify::Blake3;
@@ -909,23 +940,34 @@ fn go_from(
     })?;
     let mut original = Hasher::new();
     let at_source = failed(Stage::Copying, plan.source_path);
-    read_ahead(request, &plan.source.file, start, total, at_source, |place, block, bytes| {
-        go_on(request)?;
-        if verify {
-            original.update(&block.bytes()[..bytes]);
-        }
-        // Straight to the drive it can only be written in whole pages.
-        let whole = bytes.next_multiple_of(PAGE);
-        block.bytes()[bytes..whole].fill(0);
-        let mut own = mem::replace(block, Pages::new(0));
-        *block = lend(request, temporary, 0, move |temporary| {
-            write_whole(temporary.opened()?, &own.bytes()[..whole], place)?;
-            temporary.written = Some(place + whole as u64);
-            Ok(own)
+    thread::scope(|scope| {
+        let adder = sum.as_mut().map(|sum| Adder::new(scope, sum));
+        read_ahead(request, &plan.source.file, start, total, at_source, |place, block, bytes| {
+            go_on(request)?;
+            if verify {
+                original.update(&block.bytes()[..bytes]);
+            }
+            // Straight to the drive it can only be written in whole pages.
+            let whole = bytes.next_multiple_of(PAGE);
+            block.bytes()[bytes..whole].fill(0);
+            let own = Arc::new(mem::replace(block, Pages::new(0)));
+            if let Some(adder) = &adder {
+                adder.add(&own, bytes);
+            }
+            let written = lend(request, temporary, 0, move |temporary| {
+                write_whole(temporary.opened()?, &own.all()[..whole], place)?;
+                temporary.written = Some(place + whole as u64);
+                Ok(own)
+            })
+            .map_err(&copying)?;
+            if let Some(adder) = &adder {
+                adder.wait();
+            }
+            // Nobody else has it by now.
+            *block = Arc::into_inner(written).unwrap_or_else(|| Pages::new(BLOCK));
+            lock(follow).copied(place + bytes as u64 - start);
+            Ok(true)
         })
-        .map_err(&copying)?;
-        lock(follow).copied(place + bytes as u64 - start);
-        Ok(true)
     })?;
     lend(request, temporary, total, cut).map_err(&copying)?;
     temporary.written = None;
@@ -938,6 +980,36 @@ fn go_from(
         compare_streams(request, plan, temporary)?;
     }
     step(request, Step::Verified, Stage::Comparing, plan)
+}
+
+/// Adds each block to a sum while it is being written. This sum can take longer than writing.
+struct Adder {
+    blocks: SyncSender<(Arc<Pages>, usize)>,
+    added: Receiver<()>,
+}
+
+impl Adder {
+    fn new<'scope>(scope: &'scope Scope<'scope, '_>, sum: &'scope mut Sha256) -> Self {
+        let (blocks, arriving) = sync_channel::<(Arc<Pages>, usize)>(1);
+        let (say, added) = channel();
+        scope.spawn(move || {
+            for (pages, bytes) in arriving {
+                sum.update(&pages.all()[..bytes]);
+                drop(pages);
+                let _ = say.send(());
+            }
+        });
+        Self { blocks, added }
+    }
+
+    /// If the other thread died, its panic is on its way.
+    fn add(&self, pages: &Arc<Pages>, bytes: usize) {
+        let _ = self.blocks.send((Arc::clone(pages), bytes));
+    }
+
+    fn wait(&self) {
+        let _ = self.added.recv();
+    }
 }
 
 /// Read back the named streams too, where supported.
@@ -994,8 +1066,12 @@ fn transfer_small(
     temporary: &mut Temporary,
     follow: &Mutex<Follow>,
     mut content: Pages,
+    sum: &mut Option<Sha256>,
 ) -> Result<(), Outcome> {
     let total = plan.source.metadata.len() as usize;
+    if let Some(sum) = sum {
+        sum.update(&content.all()[..total]);
+    }
     let verify = request.verify == Verify::Blake3;
     let copying = failed(Stage::Copying, plan.destination);
     create(request, plan, temporary, if verify { FILE_FLAG_NO_BUFFERING } else { 0 })?;
@@ -1079,6 +1155,12 @@ fn publish(
         && let Ok(there) = there
     {
         journal.file(plan.relative, &plan.source.metadata, &there, verify);
+        if let Some(sum) = &plan.sum {
+            journal.sum(plan.relative, sum);
+        }
+    }
+    if let Some(sums) = request.sums {
+        sums.add(plan.relative, plan.destination, plan.sum);
     }
     Ok(Outcome::Published { bytes: total, compared: verify, stripped })
 }
@@ -1092,6 +1174,7 @@ fn fill_and_hash(
     plan: &Plan,
     temporary: &mut Temporary,
     follow: &Mutex<Follow>,
+    sum: &mut Option<Sha256>,
 ) -> Result<Hash, Outcome> {
     let total = plan.source.metadata.len();
     let at_source = failed(Stage::Comparing, plan.source_path);
@@ -1099,7 +1182,7 @@ fn fill_and_hash(
     if total < WORTH_A_THREAD {
         fill(request, plan, temporary, &|done| lock(follow).copied(done))?;
         let mut read = blocks(request, Side::Source, &plan.source.file, total);
-        let hash = hash(0, total, &|_| go_on(request).is_ok(), &mut read);
+        let hash = hash(0, total, &|_| go_on(request).is_ok(), &mut read, sum);
         return hash.map_err(at_source)?.ok_or(Outcome::Cancelled);
     }
     // How far the copy got. `None` once it failed and there is no point in going on.
@@ -1115,7 +1198,8 @@ fn fill_and_hash(
                 let place = copied.1.wait_while(lock(&copied.0), behind);
                 place.is_ok_and(|place| place.is_some()) && go_on(request).is_ok()
             };
-            hash(0, total, &ready, &mut blocks(request, Side::Source, &plan.source.file, total))
+            let mut read = blocks(request, Side::Source, &plan.source.file, total);
+            hash(0, total, &ready, &mut read, sum)
         });
         // Even if the copy panics, the other thread must not wait forever.
         let abandon = OnDrop(|| reach(None));
@@ -1130,7 +1214,7 @@ fn fill_and_hash(
     })
 }
 
-struct OnDrop<F: Fn()>(F);
+pub(super) struct OnDrop<F: Fn()>(pub F);
 
 impl<F: Fn()> Drop for OnDrop<F> {
     fn drop(&mut self) {
@@ -1511,6 +1595,12 @@ impl Pages {
         // slice borrows the pages, so nobody can use them in any other way.
         unsafe { slice::from_raw_parts_mut(self.0.as_mut_ptr().cast(), self.0.len() * PAGE) }
     }
+
+    /// The same, only to look.
+    fn all(&self) -> &[u8] {
+        // SAFETY: as above, and while the slice borrows the pages nobody can write in them.
+        unsafe { slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len() * PAGE) }
+    }
 }
 
 /// Reads exactly `size` bytes from the start, into a buffer of whole pages.
@@ -1603,6 +1693,7 @@ fn hash(
     size: u64,
     ready: &dyn Fn(u64) -> bool,
     read: &mut dyn FnMut(Pages, u64) -> io::Result<(Pages, usize)>,
+    sum: &mut Option<Sha256>,
 ) -> io::Result<Option<Hash>> {
     let mut pages = Pages::new(size.min(BLOCK as u64) as usize);
     let mut hasher = Hasher::new();
@@ -1613,6 +1704,9 @@ fn hash(
         }
         let (mut full, bytes) = read(pages, place)?;
         hasher.update(&full.bytes()[..bytes]);
+        if let Some(sum) = sum {
+            sum.update(&full.bytes()[..bytes]);
+        }
         place += bytes as u64;
         pages = full;
     }
@@ -1627,11 +1721,12 @@ pub(super) fn digest(
     read: &dyn Fn(u64),
 ) -> io::Result<Option<Hash>> {
     let mut blocks = blocks(request, side, file, size);
-    hash(0, size, &|_| !request.cancelled(), &mut |pages, place| {
+    let mut counted = |pages, place| {
         let (pages, bytes) = blocks(pages, place)?;
         read(bytes as u64);
         Ok((pages, bytes))
-    })
+    };
+    hash(0, size, &|_| !request.cancelled(), &mut counted, &mut None)
 }
 
 /// Reads the block that starts at each place, without waiting forever for the disk. The room comes

@@ -47,6 +47,8 @@ pub struct Progress {
     leaving: AtomicBool,
     checked_again: AtomicU64,
     removed_files: AtomicU64,
+    listing: AtomicBool,
+    listed: AtomicU64,
     files: Mutex<Files>,
     problems: Mutex<Vec<Arc<Problem>>>,
 }
@@ -138,6 +140,10 @@ pub struct Snapshot {
     /// Of originals that were compared with their copy once more, whether they went away or not.
     pub checked_again_bytes: u64,
     pub removed_files: u64,
+    /// Everything arrived, and the list of sums is being made.
+    pub listing: bool,
+    /// What had to be read for it because its sum was not known.
+    pub listed_bytes: u64,
     /// The last file that was started, by its real path. Only its name is fit to be shown.
     pub current: PathBuf,
     /// The ones that are in course, from the first to begin to the last.
@@ -219,6 +225,8 @@ impl Progress {
             leaving: self.leaving.load(Relaxed),
             checked_again_bytes: self.checked_again.load(Relaxed),
             removed_files: self.removed_files.load(Relaxed),
+            listing: self.listing.load(Relaxed),
+            listed_bytes: self.listed.load(Relaxed),
             current: files.current.clone(),
             active: files.active.iter().map(|(_, file)| file.clone()).collect(),
             latest: files.latest.iter().cloned().collect(),
@@ -337,6 +345,14 @@ impl Progress {
 
     pub(super) fn leaving(&self) {
         self.leaving.store(true, Relaxed);
+    }
+
+    pub(super) fn listing(&self, is_it: bool) {
+        self.listing.store(is_it, Relaxed);
+    }
+
+    pub(super) fn listed(&self, bytes: u64) {
+        self.listed.fetch_add(bytes, Relaxed);
     }
 
     /// Follows an original while it is compared with its copy once more.

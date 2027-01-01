@@ -59,7 +59,9 @@ pub fn run(command: &Command) -> ExitCode {
                 verify,
                 jobs: command.jobs,
             };
-            store.begin(&wanted).map(|operation| (store, operation))
+            let mut operation = store.begin(&wanted)?;
+            operation.lists(command.sums);
+            Ok((store, operation))
         });
     let code = match operation {
         Ok((store, operation)) => {
@@ -75,6 +77,11 @@ pub fn run(command: &Command) -> ExitCode {
         // Nothing is deleted without writing down what was done.
         Err(error) if command.moves => {
             eprintln!("Nothing was moved: {error}");
+            1
+        }
+        // The list is part of what was asked for, and it needs to know what arrived in each run.
+        Err(error) if command.sums => {
+            eprintln!("Nothing was copied: {error}");
             1
         }
         // Without a journal it can be copied all the same. If the paths are wrong, the engine
@@ -184,12 +191,18 @@ fn finish(store: &Store, operation: Operation, strict: bool) -> u8 {
                 if order.moves && !summary.renamed && summary.removed == 0 && code != 0 {
                     eprintln!("Not everything arrived, so no original was deleted.");
                 }
+                if order.sums && summary.renamed {
+                    eprintln!("Nothing had to be read, so there is no list. To make it: fiu sums");
+                }
                 return code;
             }
             Ran::Halfway(summary, trouble) => {
                 code = tell(&summary, start.elapsed(), strict);
                 if let Some(error) = trouble {
                     eprintln!("Not everything could be written down for later: {error}");
+                }
+                if order.sums && summary.list.is_none() {
+                    eprintln!("The list of sums is written once nothing is missing.");
                 }
                 if summary.silent.is_some() {
                     eprintln!("The drive stopped answering, and the copy stopped with it.");
@@ -273,6 +286,13 @@ fn tell(summary: &Summary, time: Duration, strict: bool) -> u8 {
     if summary.removed > 0 {
         println!("{} originals were deleted.", summary.removed);
     }
+    if let Some(list) = &summary.list {
+        println!("The sums are in {}", list.display());
+    }
+    if summary.unlisted > 0 {
+        let unlisted = summary.unlisted;
+        eprintln!("{unlisted} are not in the list: their names cannot be written in one.");
+    }
     if summary.stripped > 0 {
         eprintln!(
             "{} arrived without additional data that they had: that drive cannot keep it.",
@@ -334,6 +354,9 @@ fn line(now: &Snapshot) -> String {
     }
     if now.settling {
         return format!("{done} {total}. Finishing writing to the drive");
+    }
+    if now.listing {
+        return format!("{done} {total}. Writing the list. Read: {}", size(now.listed_bytes));
     }
     if now.leaving {
         let again = size(now.checked_again_bytes);
