@@ -4,9 +4,13 @@
 use crate::list::{Keys, List};
 use crate::looks::{Looks, Shade};
 use crate::pace::{Pace, Reached};
-use crate::runner::{Again, End, Failure, Job, Phase, Question, Route, Running, Sight, Wish};
+use crate::runner::{
+    Again, Audit, Audited, End, Failure, Job, Phase, Question, Route, Running, Sight, Wish,
+};
 use crate::words;
-use fiu_core::copy::{Decision, Naming, Snapshot, Summary};
+use fiu_core::control::Control;
+use fiu_core::copy::audit::{self, Findings, Peek};
+use fiu_core::copy::{Decision, Naming, Progress, Request, Snapshot, Summary};
 use fiu_core::operation::{Store, Unfinished};
 use fiu_core::volume::{Disks, Place};
 use std::collections::VecDeque;
@@ -15,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use std::{mem, thread};
+use std::{io, mem, thread};
 
 /// How often the numbers change. Faster than this nobody can read them.
 const READABLE: Duration = Duration::from_millis(200);
@@ -74,6 +78,12 @@ pub enum Button {
     /// With a line around the window, or without it.
     Edge(bool),
     LooksReady,
+    /// For the list that was offered: to check its files, to take it somewhere else, or nothing.
+    CheckOffered,
+    CopyOffered,
+    LeaveOffered,
+    /// Reads the files again, and tells whether they are as their list says.
+    Check,
 }
 
 /// A button, and the number of the copy that it is about. For the ones that are about the whole
@@ -92,6 +102,8 @@ pub enum Effect {
         files: Vec<PathBuf>,
         moves: bool,
     },
+    /// Ask where the files of that list are.
+    AskFolderOf(PathBuf),
     Menu,
     Minimize,
     Open(PathBuf),
@@ -167,6 +179,38 @@ pub struct Done {
     pub taken_out: usize,
     /// Which one it is among the pending ones.
     pub id: Option<u64>,
+    /// The list of sums that it left, and how many files could not be in it.
+    pub list: Option<(PathBuf, u64)>,
+    /// If it was not a copy.
+    pub report: Option<Report>,
+}
+
+/// How a check ended, or the making of a list.
+pub struct Report {
+    pub audit: Audit,
+    /// Otherwise, why it could not even begin.
+    pub found: Result<Audited, String>,
+}
+
+impl Done {
+    /// What can be checked now.
+    pub fn check(&self) -> Option<Audit> {
+        match (&self.report, &self.list) {
+            (Some(report), _) => Some(report.audit.clone()).filter(Audit::checks),
+            (None, Some((list, _))) => Some(Audit::of_list(list)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// A list of sums that somebody brought, before knowing what for.
+pub struct Offer {
+    pub list: PathBuf,
+    /// It is to be checked, and nobody has to ask.
+    is_chosen: bool,
+    hears: Option<Receiver<io::Result<Peek>>>,
+    /// `None` until it is known.
+    pub peek: Option<Result<Peek, String>>,
 }
 
 /// A copy that is waiting for somebody to resume it.
@@ -230,6 +274,10 @@ impl Waiting {
     pub fn moves(&self) -> bool {
         self.job.moves()
     }
+
+    pub fn audit(&self) -> Option<&Audit> {
+        self.job.audit()
+    }
 }
 
 /// The disks where a copy goes. Asking may take a while, so another thread does it.
@@ -246,6 +294,8 @@ fn may_be_the_same(one: &Later, other: &Later) -> bool {
 pub struct App {
     store: Option<Store>,
     pub verify: bool,
+    /// Whether each copy leaves a list of sums. Only for what is verified.
+    pub sums: bool,
     pub looks: Looks,
     /// Whether the window closes by itself when everything went well.
     pub leaves: bool,
@@ -266,6 +316,7 @@ pub struct App {
     pub keys: Keys,
     pub now: Instant,
     pub is_dressing: bool,
+    pub offered: Option<Offer>,
     asking_to_close: bool,
     asking_to_forget: Option<u64>,
     /// How the new one is called when both stay.
@@ -313,7 +364,16 @@ impl Lane {
         self.running.as_ref().is_some_and(|(job, _)| job.moves())
     }
 
-    /// Whether there are files to talk about.
+    /// What it does, if it is not a copy.
+    pub fn audit(&self) -> Option<&Audit> {
+        match (&self.running, &self.done) {
+            (Some((job, _)), _) => job.audit(),
+            (None, Some(done)) => done.report.as_ref().map(|report| &report.audit),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether there is something to see.
     pub fn can_open(&self) -> bool {
         self.sight.is_some() || self.done.is_some()
     }
@@ -324,6 +384,8 @@ impl Lane {
             || self.asking_to_stop
             || !self.troubles.is_empty()
             || self.stripped > 0
+            // Whoever asks how the files are wants to read the answer.
+            || self.done.is_some() && self.audit().is_some()
     }
 
     fn went_well(&self) -> bool {
@@ -340,7 +402,8 @@ impl Lane {
         {
             return Panel::Question(question);
         }
-        if self.is_open && self.can_open() { Panel::Detail } else { Panel::Nothing }
+        let has_files = self.can_open() && self.audit().is_none();
+        if self.is_open && has_files { Panel::Detail } else { Panel::Nothing }
     }
 
     pub fn troubles(&self) -> Troubles<'_> {
@@ -383,7 +446,7 @@ impl Lane {
 
     fn begin(&mut self, waiting: Waiting, store: Option<Store>) {
         let Waiting { job, disks, mut list, is_open, .. } = waiting;
-        self.is_open |= is_open;
+        self.is_open = (self.is_open || is_open) && job.audit().is_none();
         if self.is_open {
             list.show();
         }
@@ -412,6 +475,9 @@ impl Lane {
         let sight = running.look();
         if sight.paused || sight.phase != Phase::Copying {
             self.pace.rest();
+        } else if job.audit().is_some() {
+            let read = sight.now.compared_bytes;
+            self.pace.look(at, Reached { copied: read, compared: 0, work: read, place: read });
         } else {
             let (work, _) = work(&sight.now, sight.verifies, job.moves());
             let now = Reached {
@@ -447,6 +513,10 @@ impl Lane {
     fn ended(&mut self, end: End) -> (Option<Job>, Option<Pending>) {
         let job = self.running.take().map(|(job, _)| job);
         let sight = self.sight.take();
+        if let Some(Job::Audit(audit)) = job {
+            self.audited(audit, sight.map(|sight| sight.route).unwrap_or_default(), end);
+            return (None, None);
+        }
         let (route, verifies) =
             sight.map_or_else(Default::default, |sight| (sight.route, sight.verifies));
         let taken_out = self.list.take().map_or(0, |list| list.unwanted.list().len());
@@ -477,8 +547,19 @@ impl Lane {
             self.stripped += end.summary.as_ref().map_or(0, |summary| summary.stripped);
         }
         let renamed = end.summary.as_ref().is_some_and(|summary| summary.renamed);
-        self.done =
-            Some(Done { ending, route, last: end.last, verifies, moves, renamed, taken_out, id });
+        let list = end.summary.as_ref().and_then(|it| Some((it.list.clone()?, it.unlisted)));
+        self.done = Some(Done {
+            ending,
+            route,
+            last: end.last,
+            verifies,
+            moves,
+            renamed,
+            taken_out,
+            id,
+            list,
+            report: None,
+        });
         match (stopped, end.later, self.again.take()) {
             (true, later, _) => return (None, later.map(Pending::new)),
             (false, Some(old), Some(among)) => {
@@ -491,6 +572,34 @@ impl Lane {
             _ => {}
         }
         (None, None)
+    }
+
+    fn audited(&mut self, audit: Audit, route: Route, end: End) {
+        let stopped = || {
+            let findings = Findings { cancelled: true, ..Findings::default() };
+            Audited { findings, ..Audited::default() }
+        };
+        let found = end.trouble.map_or_else(|| Ok(end.audited.unwrap_or_else(stopped)), Err);
+        let ending = match &found {
+            Ok(found) if found.findings.cancelled => Ending::Stopped,
+            Ok(found) if found.findings.is_fine() && found.strange == 0 => Ending::Whole,
+            _ => Ending::WithTrouble,
+        };
+        self.list = None;
+        self.asking_to_stop = false;
+        self.numbers = end.last.clone();
+        self.done = Some(Done {
+            ending,
+            route,
+            last: end.last,
+            verifies: false,
+            moves: false,
+            renamed: false,
+            taken_out: 0,
+            id: None,
+            list: None,
+            report: Some(Report { audit, found }),
+        });
     }
 
     /// What to do again now, if there is something.
@@ -533,6 +642,16 @@ impl Lane {
     fn problems(&self) -> String {
         let troubles = self.troubles();
         let mut text = String::new();
+        let report = self.done.as_ref().and_then(|done| done.report.as_ref());
+        if let Some(Ok(found)) = report.map(|report| &report.found) {
+            for (path, wrong) in &found.findings.problems {
+                text += &format!("{}\t{}\r\n", path.display(), words::trouble::wrong(wrong));
+            }
+            let told = found.findings.problems.len() as u64 + found.strange;
+            if found.wrong() > told {
+                text += &format!("{}\r\n", words::and_more(found.wrong() - told));
+            }
+        }
         for (Failure { path, why, .. }, _) in &troubles.list {
             text += &format!("{path}\t{why}\r\n");
         }
@@ -550,6 +669,7 @@ impl App {
         let mut app = Self {
             store,
             verify,
+            sums: false,
             looks,
             leaves: true,
             moves: false,
@@ -562,6 +682,7 @@ impl App {
             keys: Keys::default(),
             now: Instant::now(),
             is_dressing: false,
+            offered: None,
             asking_to_close: false,
             asking_to_forget: None,
             naming: Naming::default(),
@@ -576,7 +697,12 @@ impl App {
         self.lanes.iter().any(Lane::is_busy)
     }
 
-    /// How many are being copied right now.
+    /// Whether something would be left halfway. Reading some files again is not.
+    pub fn is_copying(&self) -> bool {
+        self.lanes.iter().any(|lane| lane.is_busy() && lane.audit().is_none())
+    }
+
+    /// How many are being copied or checked right now.
     pub fn count(&self) -> usize {
         self.lanes.iter().filter(|lane| lane.is_busy()).count()
     }
@@ -592,7 +718,7 @@ impl App {
 
     /// Whether it is waiting for the answer of the other thread.
     pub fn is_looking(&self) -> bool {
-        self.drives.is_some()
+        self.drives.is_some() || self.offered.as_ref().is_some_and(|it| it.hears.is_some())
     }
 
     /// Whether somebody is reading a folder to show it.
@@ -619,6 +745,7 @@ impl App {
     pub fn speaks(&self) -> bool {
         self.asking_to_close
             || self.asking_to_forget.is_some()
+            || self.offered.is_some()
             || self.lanes.iter().any(Lane::speaks)
     }
 
@@ -647,7 +774,10 @@ impl App {
 
     /// Whether everything that is going on can be left for later.
     pub fn can_all_wait(&self) -> bool {
-        self.lanes.iter().filter_map(|lane| lane.sight.as_ref()).all(|sight| sight.can_wait)
+        let copies = self.lanes.iter().filter(|lane| lane.audit().is_none());
+        let is_waiting = self.queue.iter().any(|waiting| waiting.job.audit().is_none());
+        (self.is_copying() || is_waiting)
+            && copies.filter_map(|lane| lane.sight.as_ref()).all(|sight| sight.can_wait)
     }
 
     /// Which one is in the way of that one.
@@ -722,9 +852,68 @@ impl App {
             self.lanes[0].stripped = 0;
         }
         self.moves = false;
+        self.offered = None;
+        let sums = self.sums && (self.verify || moves);
         for wish in wishes(sources, folder, self.verify) {
-            self.enqueue(Job::New(Wish { moves, ..wish }), None);
+            self.enqueue(Job::New(Wish { moves, sums, ..wish }), None);
         }
+    }
+
+    /// Checks a folder, or makes its list.
+    pub fn audit(&mut self, audit: Audit) {
+        if self.closing.is_some() {
+            return;
+        }
+        if !self.is_busy() {
+            self.put_away();
+            self.lanes[0].stripped = 0;
+        }
+        self.offered = None;
+        self.enqueue(Job::Audit(audit), None);
+    }
+
+    /// Somebody brought a list of sums. If it was `is_chosen` to be checked, it begins as soon as it is
+    /// known where its files are. Otherwise, it may also be something to copy.
+    pub fn offer(&mut self, list: PathBuf, is_chosen: bool) {
+        let (tell, hears) = channel();
+        let its = list.clone();
+        // Its drive may take a while.
+        thread::spawn(move || {
+            let (control, progress) = (Control::new(), Progress::default());
+            let folder = its.parent().unwrap_or(&its);
+            let _ = tell.send(audit::peek(&Request::new(folder, &its, &control, &progress)));
+        });
+        self.offered = Some(Offer { list, is_chosen, hears: Some(hears), peek: None });
+    }
+
+    /// What is known of the list that was offered, and what to do because of that.
+    fn hear_of_offer(&mut self) -> Option<Effect> {
+        let offer = self.offered.as_mut()?;
+        let peek = match offer.hears.as_ref()?.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(io::Error::other(words::broke())),
+            Ok(peek) => peek,
+        };
+        offer.hears = None;
+        if !offer.is_chosen && peek.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+        {
+            // It only has the name of one.
+            let files = vec![self.offered.take()?.list];
+            return Some(Effect::AskDestination { files, moves: false });
+        }
+        let begins = offer.is_chosen && peek.is_ok();
+        offer.peek = Some(peek.map_err(|error| words::trouble::audit(&error, true)));
+        if begins { self.check_offered() } else { None }
+    }
+
+    /// Begins, or asks where the files are.
+    fn check_offered(&mut self) -> Option<Effect> {
+        let offer = self.offered.take()?;
+        if matches!(&offer.peek, Some(Ok(peek)) if !peek.is_there) {
+            return Some(Effect::AskFolderOf(offer.list));
+        }
+        self.audit(Audit::of_list(&offer.list));
+        None
     }
 
     /// What ended with trouble goes to the pending ones, and only one place is left.
@@ -844,7 +1033,8 @@ impl App {
             return if is_over { vec![Effect::Exit] } else { Vec::new() };
         }
         self.next();
-        if was_busy && !self.is_busy() { vec![Effect::CallAttention] } else { Vec::new() }
+        let attention = (was_busy && !self.is_busy()).then_some(Effect::CallAttention);
+        attention.into_iter().chain(self.hear_of_offer()).collect()
     }
 
     pub fn press(&mut self, (id, button): Spot, at: Instant) -> Vec<Effect> {
@@ -913,6 +1103,13 @@ impl App {
                 return Some(vec![Effect::Wear(self.looks)]);
             }
             Button::LooksReady => self.is_dressing = false,
+            Button::CheckOffered => return Some(self.check_offered().into_iter().collect()),
+            Button::CopyOffered => {
+                let files: Vec<_> =
+                    self.offered.take().map(|offer| offer.list).into_iter().collect();
+                return Some(vec![Effect::AskDestination { files, moves: false }]);
+            }
+            Button::LeaveOffered => self.offered = None,
             _ => return None,
         }
         Some(Vec::new())
@@ -957,7 +1154,7 @@ impl App {
                 return folder.map(Effect::Open).into_iter().collect();
             }
             (Button::Detail, _) => {
-                lane.is_open ^= lane.can_open();
+                lane.is_open ^= lane.can_open() && lane.audit().is_none();
                 if let Some(list) = lane.list.as_mut().filter(|_| lane.is_open) {
                     list.show();
                 }
@@ -967,6 +1164,9 @@ impl App {
             }
             (Button::Retry(index), _) => jobs.extend(lane.retry(index)),
             (Button::RetryAll, _) => jobs = lane.retry_all(),
+            (Button::Check, None) => {
+                jobs.extend(lane.done.as_ref().and_then(Done::check).map(Job::Audit));
+            }
             (Button::CopyList, _) => return vec![Effect::CopyText(lane.problems())],
             _ => self.press_list(id, button),
         }
@@ -994,7 +1194,7 @@ impl App {
                 // It may have been in the way of another one.
                 self.next();
             }
-            Button::Detail => {
+            Button::Detail if self.queue[place].job.audit().is_none() => {
                 let waiting = &mut self.queue[place];
                 waiting.is_open ^= true;
                 if waiting.is_open {
@@ -1121,7 +1321,7 @@ pub fn is_watched(file: &fiu_core::copy::Active) -> bool {
 fn carried(job: &Job) -> &[Failure] {
     match job {
         Job::Resume(again) => &again.carried,
-        Job::New(_) => &[],
+        Job::New(_) | Job::Audit(_) => &[],
     }
 }
 
@@ -1235,7 +1435,8 @@ fn wishes(sources: Vec<PathBuf>, folder: &Path, verify: bool) -> Vec<Wish> {
             _ => {
                 let label = Place::of(&source).map(|place| place.label).unwrap_or_default();
                 let destination = folder.join(drive_name(&source, &label.to_string_lossy()));
-                wishes.push(Wish { source, destination, only: None, moves: false, verify });
+                let (only, moves, sums) = (None, false, false);
+                wishes.push(Wish { source, destination, only, moves, verify, sums });
             }
         }
     }
@@ -1246,6 +1447,7 @@ fn wishes(sources: Vec<PathBuf>, folder: &Path, verify: bool) -> Vec<Wish> {
         only: Some(names),
         moves: false,
         verify,
+        sums: false,
     }));
     wishes
 }
@@ -1342,6 +1544,151 @@ mod tests {
         let [Effect::Open(folder)] = &scene.press(Button::OpenFolder)[..] else { panic!() };
         assert!(folder.ends_with("backup") && folder.is_dir(), "{folder:?}");
         assert_eq!(scene.press(Button::Close), [Effect::Exit]);
+    }
+
+    fn report(app: &App) -> &Audited {
+        let report = app.lanes[0].done.as_ref().unwrap().report.as_ref().unwrap();
+        report.found.as_ref().unwrap()
+    }
+
+    #[test]
+    fn a_copy_leaves_a_list_and_its_files_can_be_checked() {
+        let mut scene = Scene::new();
+        scene.drop_on_backup(&["photos"]);
+        scene.until(|app| !app.is_busy());
+        assert!(scene.app.lanes[0].done.as_ref().unwrap().check().is_none(), "nobody asked for it");
+        scene.press(Button::Check);
+        assert!(!scene.app.is_busy());
+        fs::remove_dir_all(scene.folder.join("backup/photos")).unwrap();
+
+        scene.app.sums = true;
+        scene.drop_on_backup(&["photos"]);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+        let (list, 0) = scene.app.lanes[0].done.as_ref().unwrap().list.clone().unwrap() else {
+            panic!()
+        };
+        assert_eq!(list, scene.folder.join("backup/photos.sha256"), "it has the name of what came");
+        assert!(scene.app.is_settled());
+
+        fs::write(scene.folder.join("backup/mine.txt"), "it has nothing to do with it").unwrap();
+        scene.press(Button::Check);
+        assert!(scene.app.is_busy() && !scene.app.is_copying());
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+        assert_eq!((report(&scene.app).findings.good, report(&scene.app).extras), (3, 0));
+        assert!(!scene.app.is_settled(), "the answer stays until somebody reads it");
+        assert_eq!(scene.app.lanes[0].done.as_ref().unwrap().route.shown(), "photos");
+
+        fs::write(scene.folder.join("backup/photos/1.jpg"), "changed").unwrap();
+        fs::remove_file(scene.folder.join("backup/photos/2.jpg")).unwrap();
+        fs::write(scene.folder.join("backup/photos/new.jpg"), "new").unwrap();
+        scene.press(Button::Check);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::WithTrouble);
+        let found = report(&scene.app);
+        assert_eq!((found.findings.good, found.wrong(), found.files(), found.extras), (1, 2, 3, 1));
+        let [Effect::CopyText(text)] = &scene.press(Button::CopyList)[..] else { panic!() };
+        assert!(text.contains("photos\\1.jpg\t") && text.contains("photos\\2.jpg\t"), "{text}");
+
+        // Somebody took the list away.
+        fs::remove_file(list).unwrap();
+        scene.press(Button::Check);
+        scene.until(|app| !app.is_busy());
+        let done = scene.app.lanes[0].done.as_ref().unwrap();
+        assert!(done.ending == Ending::WithTrouble && done.report.as_ref().unwrap().found.is_err());
+    }
+
+    #[test]
+    fn without_verifying_there_is_no_list_unless_it_moves() {
+        for (moves, verify) in [(false, false), (false, true), (true, false)] {
+            let mut scene = Scene::new();
+            (scene.app.sums, scene.app.verify) = (true, verify);
+            let sources = vec![scene.folder.join("loose.txt")];
+            scene.app.bring(sources, &scene.folder.join("backup"), moves);
+            let Some((Job::New(wish), _)) = &scene.app.lanes[0].running else { panic!() };
+            assert_eq!(wish.sums, moves || verify);
+            scene.until(|app| !app.is_busy());
+            // Inside one drive nothing is read.
+            let has_list = scene.folder.join("backup/loose.txt.sha256").exists();
+            assert_eq!(has_list, verify && !moves);
+        }
+    }
+
+    #[test]
+    fn a_list_is_offered_to_be_checked_or_copied() {
+        let mut scene = Scene::new();
+        let audit = Audit { folder: scene.folder.join("photos"), list: None };
+        scene.app.audit(audit);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+        let list = report(&scene.app).list.clone().unwrap();
+        assert!(list.ends_with("photos/photos.sha256"), "{list:?}");
+        assert!(scene.app.lanes[0].done.as_ref().unwrap().check().is_none());
+
+        let heard = |app: &App| app.offered.as_ref().is_none_or(|offer| offer.peek.is_some());
+        scene.app.offer(list.clone(), false);
+        assert!(scene.app.is_looking() && !scene.app.is_settled());
+        assert!(scene.until(heard).is_empty());
+        let peek = scene.app.offered.as_ref().unwrap().peek.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!((peek.files, peek.is_there), (3, true));
+        let copy = Effect::AskDestination { files: vec![list.clone()], moves: false };
+        assert_eq!(scene.press(Button::CopyOffered), [copy]);
+        scene.app.offer(list.clone(), false);
+        scene.until(heard);
+        scene.press(Button::LeaveOffered);
+        assert!(scene.app.offered.is_none());
+        scene.app.offer(list.clone(), false);
+        // Nobody has to wait for the answer.
+        scene.press(Button::CheckOffered);
+        scene.until(|app| !app.is_busy());
+        assert_eq!(report(&scene.app).findings.good, 3);
+
+        // Whoever chose it to check does not have to say it again.
+        scene.app.offer(list.clone(), true);
+        scene.until(|app| app.is_busy());
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Whole);
+
+        // Away from its files, somebody has to say where they are.
+        let away = scene.folder.join("backup/away.sha256");
+        fs::rename(&list, &away).unwrap();
+        for is_chosen in [true, false] {
+            scene.app.offer(away.clone(), is_chosen);
+            let mut effects = scene.until(heard);
+            if !is_chosen {
+                effects.extend(scene.press(Button::CheckOffered));
+            }
+            assert_eq!(effects, [Effect::AskFolderOf(away.clone())]);
+        }
+
+        // One that only has the name of a list is a file like any other.
+        fs::write(&away, "nothing to see here").unwrap();
+        scene.app.offer(away.clone(), false);
+        let copy = Effect::AskDestination { files: vec![away.clone()], moves: false };
+        assert_eq!(scene.until(heard), [copy]);
+        scene.app.offer(away, true);
+        assert!(scene.until(heard).is_empty());
+        assert!(scene.app.offered.as_ref().unwrap().peek.as_ref().unwrap().is_err());
+    }
+
+    #[test]
+    fn closing_while_it_only_reads_loses_nothing() {
+        let mut scene = Scene::new();
+        fs::write(scene.folder.join("photos/long.mp4"), vec![7; 200 << 20]).unwrap();
+        scene.app.audit(Audit { folder: scene.folder.join("photos"), list: None });
+        scene.press(Button::Pause);
+        scene.until(|app| app.lanes[0].sight.as_ref().unwrap().paused);
+        assert!(!scene.app.can_all_wait());
+        // A copy to the same drive waits for it, and that one can be left for another day.
+        scene.drop_on_backup(&["loose.txt"]);
+        assert!(scene.app.can_all_wait() && scene.app.queue.len() == 1);
+        scene.press(Button::Close);
+        scene.press(Button::Postpone);
+        scene.until(|app| !app.is_busy());
+        assert_ended(&scene.app, Ending::Stopped);
+        assert!(!scene.folder.join("photos/photos.sha256").exists());
+        assert_eq!(Scene::store(&scene.folder).unfinished().unwrap().len(), 1);
     }
 
     #[test]

@@ -51,6 +51,23 @@ impl List {
         }
         list
     }
+
+    /// What everything in it is inside of: a folder, or the file itself if there is only one. Empty if
+    /// it is all over the place.
+    pub fn inside(&self) -> PathBuf {
+        common(self.entries.iter().map(|entry| &*entry.path))
+    }
+}
+
+/// The longest path that all of them begin with.
+pub fn common<'a>(mut paths: impl Iterator<Item = &'a Path>) -> PathBuf {
+    let mut common = paths.next().unwrap_or(Path::new("")).to_owned();
+    for path in paths {
+        while !path.starts_with(&common) {
+            common.pop();
+        }
+    }
+    common
 }
 
 /// `<64 digits> *<path>`. Without the asterisk there are two spaces.
@@ -116,6 +133,22 @@ mod tests {
         let line = line(&path, &sum).unwrap();
         assert_eq!(line, format!("{DIGITS} *two words/ ñandú 日本 100%.txt\n"));
         assert_eq!(read(&line), List { entries: vec![Entry { path, sum }], strange: vec![] });
+    }
+
+    #[test]
+    fn a_list_knows_what_it_is_about() {
+        let inside = |paths: &[&str]| {
+            let text: String = paths.iter().map(|path| format!("{DIGITS} *{path}\n")).collect();
+            read(&text)
+                .inside()
+                .iter()
+                .map(|it| it.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(inside(&["Videos/a", "Videos/b/c"]), ["Videos"]);
+        assert_eq!(inside(&["Videos/b/a", "Videos/b/c", "Videos/b/d/e"]), ["Videos", "b"]);
+        assert_eq!(inside(&["Videos/a"]), ["Videos", "a"]);
+        assert!(inside(&["Videos/a", "Videos 2/a"]).is_empty() && inside(&[]).is_empty());
     }
 
     #[test]

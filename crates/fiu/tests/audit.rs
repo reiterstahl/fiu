@@ -250,3 +250,28 @@ fn a_copy_leaves_its_list() {
     assert_eq!(fs::read_to_string(to.join("to.sha256")).unwrap(), format!("{ABC} *a\n"));
     check(&to.join("to.sha256"), 0);
 }
+
+#[test]
+fn a_list_of_one_thing_says_nothing_of_the_others() {
+    let folder = Folder::new();
+    let root = folder.join("drive");
+    for path in ["Videos/a.mp4", "Videos/b.mp4", "Other/c.mp4", "d.mp4"] {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), path).unwrap();
+    }
+    sums(&root.join("d.mp4"), 0);
+    let (out, _) = check(&root.join("d.mp4.sha256"), 0);
+    assert!(out.contains("1 files are as") && !out.contains("Not in the list"), "{out}");
+
+    let (out, _) = sums(&root, 0);
+    assert!(out.contains("5 files in the list"), "{out}");
+    let all = fs::read_to_string(root.join("drive.sha256")).unwrap();
+    let videos: String = all.split_inclusive('\n').filter(|it| it.contains("*Videos/")).collect();
+    let list = root.join("Videos.sha256");
+    // Windows does not tell capital letters apart.
+    fs::write(&list, videos.replace("Videos", "VIDEOS")).unwrap();
+    fs::write(root.join("Videos/new.mp4"), "new").unwrap();
+    let (out, _) = check(&list, 0);
+    let extra: Vec<_> = out.lines().filter_map(|l| l.strip_prefix("Not in the list: ")).collect();
+    assert_eq!(extra, [r"Videos\new.mp4"], "{out}");
+}

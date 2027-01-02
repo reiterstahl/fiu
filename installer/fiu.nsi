@@ -44,6 +44,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define CLASS "${FAMILY}F10C${A}${B}${C}}"
 !define LIBRARY "fiu_shell-${VERSION}.dll"
 !define CLASSES "Software\Classes"
+!define LIST "Fiu.Sums"
 
 !define MUI_ICON "..\arte\fiu.ico"
 !define MUI_UNICON "..\arte\fiu.ico"
@@ -92,6 +93,7 @@ ${PHRASE} READY "Fiu is ready" "Fiu está listo"
 ${PHRASE} FINISH "Copy and paste as always, or drag files onto its window and choose where the copy goes." \
   "Copiá y pegá como siempre, o arrastrá archivos a su ventana y elegí dónde dejar la copia."
 ${PHRASE} EXPLORER "Use Fiu to copy and move in Explorer" "Usar Fiu al copiar y mover en el Explorador"
+${PHRASE} LIST_OF_SUMS "List of checksums" "Lista de sumas"
 ${PHRASE} OPEN "Open Fiu" "Abrir Fiu"
 ${PHRASE} STILL_OPEN "Fiu is copying, or it is still open. Close it to continue." "Fiu está copiando o sigue abierto. Cerralo para continuar."
 ${PHRASE} NEEDS "Fiu needs 64-bit Windows 10 or later." "Fiu necesita Windows 10 o posterior, de 64 bits."
@@ -167,6 +169,11 @@ Section "Fiu"
   WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "ThreadingModel" "Apartment"
   WriteRegStr HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
   WriteRegStr HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
+  ; It is offered for the lists of sums. Whatever opens them now goes on doing it.
+  WriteRegStr HKCU "${CLASSES}\${LIST}" "" "$(LIST_OF_SUMS)"
+  WriteRegStr HKCU "${CLASSES}\${LIST}\DefaultIcon" "" "$INSTDIR\fiuw.exe,0"
+  WriteRegStr HKCU "${CLASSES}\${LIST}\shell\open\command" "" '"$INSTDIR\fiuw.exe" "%1"'
+  WriteRegStr HKCU "${CLASSES}\.sha256\OpenWithProgids" "${LIST}" ""
   !insertmacro TELL_EXPLORER
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
   CreateShortcut "$SMPROGRAMS\Fiu.lnk" "$INSTDIR\fiuw.exe"
@@ -223,6 +230,11 @@ Section "Uninstall"
   !insertmacro PUT_LIBRARIES_AWAY
   DeleteRegKey HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu"
   DeleteRegKey HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu"
+  DeleteRegKey HKCU "${CLASSES}\${LIST}"
+  DeleteRegValue HKCU "${CLASSES}\.sha256\OpenWithProgids" "${LIST}"
+  ; Only if there is nothing of anybody else in them.
+  DeleteRegKey /ifempty HKCU "${CLASSES}\.sha256\OpenWithProgids"
+  DeleteRegKey /ifempty HKCU "${CLASSES}\.sha256"
   !insertmacro TELL_EXPLORER
   DeleteRegKey HKCU "Software\Fiu"
   DeleteRegKey HKCU "${PATHS}"

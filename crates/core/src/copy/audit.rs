@@ -130,10 +130,28 @@ pub struct Checked {
     pub findings: Findings,
     /// The lines of the list that could not be understood, or that lead out of the folder.
     pub strange: Vec<usize>,
-    /// The first [`MAX_PROBLEMS`] files and folders that are there and that the list does not name. A
-    /// folder is here only if it has something in it.
-    pub extra: Vec<PathBuf>,
+    /// The first [`MAX_PROBLEMS`] files and folders that are there and that the list does not name, as
+    /// long as they are where everything that it names is. A list of one folder has nothing to say of
+    /// the others around it.
+    pub extra: Vec<Extra>,
     pub extras: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Extra {
+    pub path: PathBuf,
+    /// It is here only if it has something in it.
+    pub is_folder: bool,
+}
+
+/// What a list says before looking at any of its files.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Peek {
+    pub files: u64,
+    /// The folder, or the file, that it is about. Empty if it is the whole folder.
+    pub inside: PathBuf,
+    /// Whether the folder has something that the list names.
+    pub is_there: bool,
 }
 
 impl Checked {
@@ -155,14 +173,19 @@ pub fn usual_list(request: &Request) -> io::Result<PathBuf> {
 
 /// The folder and the name of the list of something, without looking at whether it is taken.
 fn list_place(request: &Request, path: &Path) -> io::Result<(PathBuf, OsString)> {
-    let mut name = path.file_name().map_or_else(|| "sums".into(), OsString::from);
-    name.push(".");
-    name.push(EXTENSION);
+    let name = list_name(path.file_name().unwrap_or("sums".as_ref()));
     let its = path.to_owned();
     let is_folder = ask(request, Side::Source, move || Ok(fs::metadata(its)?.is_dir()))
         .map_err(|error| about(request.source, error.kind(), error))?;
     let folder = path.parent().filter(|_| !is_folder).unwrap_or(path);
     Ok((folder.to_owned(), name))
+}
+
+fn list_name(of: &OsStr) -> OsString {
+    let mut name = of.to_owned();
+    name.push(".");
+    name.push(EXTENSION);
+    name
 }
 
 /// The first path with that name, or with a number, that is free. `Ok` instead if before that there is
@@ -263,6 +286,9 @@ pub(crate) enum Unlisted {
 ///
 /// It is all or nothing: if something cannot be read, there is no list. `None` if nothing arrived, or
 /// if somebody stopped it.
+///
+/// It has the name of the folder that receives the copy. If only some things were chosen, and they are
+/// all inside of one, or it is only one, it has the name of that one.
 pub(crate) fn list_copy(copied: &Request, sums: Sums) -> Result<(Option<PathBuf>, u64), Unlisted> {
     copied.progress.listing(true);
     let _over = OnDrop(|| copied.progress.listing(false));
@@ -273,7 +299,7 @@ pub(crate) fn list_copy(copied: &Request, sums: Sums) -> Result<(Option<PathBuf>
         journal: copied.journal,
         ..Request::new(copied.destination, copied.destination, copied.control, &progress)
     };
-    write_copied(request, copied.progress, sums).map_err(|error| {
+    write_copied(request, copied.progress, sums, copied.only.is_some()).map_err(|error| {
         if progress.is_dead(Side::Source) || progress.is_dead(Side::Destination) {
             return Unlisted::Silent;
         }
@@ -291,10 +317,11 @@ fn write_copied(
     request: &Request,
     all: &Progress,
     sums: Sums,
+    is_chosen: bool,
 ) -> io::Result<(Option<PathBuf>, u64)> {
     let progress = request.progress;
     let destination = real(request, Side::Source, request.source)?;
-    let (root, name) = list_place(request, &destination)?;
+    let (root, mut name) = list_place(request, &destination)?;
     progress.drives(&root, &root);
 
     let mut files = sums.0.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -305,6 +332,10 @@ fn write_copied(
     let before = files.len();
     files.retain(|(path, _)| list::line(path, &[0; 32]).is_some());
     let unlisted = (before - files.len()) as u64;
+    let inside = list::common(files.iter().map(|(path, _)| &**path));
+    if let Some(one) = inside.iter().next().filter(|_| is_chosen) {
+        name = list_name(one);
+    }
 
     let found: Vec<_> = files
         .iter()
@@ -351,12 +382,34 @@ fn write_copied(
     Ok((Some(volume::friendly(&path)), unlisted))
 }
 
-/// Reads every file that the list names, and says which are not as they were.
-pub fn check(request: &Request) -> io::Result<Checked> {
+/// Looks at what a list is about, without reading any file. It does not go further than the names that
+/// are directly in the folder.
+pub fn peek(request: &Request) -> io::Result<Peek> {
+    let list = read_list(request, &real(request, Side::Destination, request.destination)?)?;
     let root = real(request, Side::Source, request.source)?;
-    let path = real(request, Side::Destination, request.destination)?;
-    request.progress.drives(&root, &path);
-    let its = path.clone();
+    let first = |path: &Path| path.iter().next().map(|name| key(Path::new(name)));
+    let named: HashSet<_> = list.entries.iter().filter_map(|entry| first(&entry.path)).collect();
+    let mut there = Entries::all(request, &root)?.map_while(Result::ok);
+    let is_there = there.any(|(name, _)| named.contains(&key(Path::new(&name))));
+    Ok(Peek {
+        files: list.entries.len() as u64,
+        inside: subject(&list, request.destination),
+        is_there,
+    })
+}
+
+/// What a list is about, out of the folder where it is checked. One with a single file is about that
+/// file only if it has its name.
+fn subject(list: &List, path: &Path) -> PathBuf {
+    let mut inside = list.inside();
+    if list.entries.len() == 1 && inside.file_name().map(list_name).as_deref() != path.file_name() {
+        inside.pop();
+    }
+    inside
+}
+
+fn read_list(request: &Request, path: &Path) -> io::Result<List> {
+    let its = path.to_owned();
     let content = ask(request, Side::Destination, move || {
         if fs::metadata(&its)?.len() > BIGGEST_LIST {
             return Err(ErrorKind::FileTooLarge.into());
@@ -364,15 +417,25 @@ pub fn check(request: &Request) -> io::Result<Checked> {
         fs::read(its)
     })
     .map_err(|error| about(request.destination, error.kind(), error))?;
-    let List { entries, strange } = List::read(&content);
-    drop(content);
-    if entries.is_empty() {
+    let list = List::read(&content);
+    if list.entries.is_empty() {
         return Err(about(
             request.destination,
             ErrorKind::InvalidData,
             "it is not a list of SHA-256 sums",
         ));
     }
+    Ok(list)
+}
+
+/// Reads every file that the list names, and says which are not as they were.
+pub fn check(request: &Request) -> io::Result<Checked> {
+    let root = real(request, Side::Source, request.source)?;
+    let path = real(request, Side::Destination, request.destination)?;
+    request.progress.drives(&root, &path);
+    let list = read_list(request, &path)?;
+    let inside = key(&subject(&list, request.destination));
+    let List { entries, strange } = list;
 
     let mut named = HashSet::new();
     for entry in &entries {
@@ -415,13 +478,15 @@ pub fn check(request: &Request) -> io::Result<Checked> {
     }
     request.progress.all_found();
 
-    let mut extra = there.others;
+    let as_extra = |is_folder| move |path: PathBuf| Extra { path, is_folder };
+    let mut extra: Vec<_> = there.others.into_iter().map(as_extra(true)).collect();
     let unlooked = there.blocked.iter().map(|(path, _)| path);
-    extra.extend(unlooked.filter(|path| !named.contains(&key(path))).cloned());
+    let unlooked = unlooked.filter(|path| !named.contains(&key(path))).cloned();
+    extra.extend(unlooked.map(as_extra(false)));
     let itself = path.strip_prefix(&root).ok();
     let unnamed = there.files.iter().zip(&is_named).filter(|&(_, is_named)| !is_named);
-    extra.extend(unnamed.map(|(file, _)| file.relative.clone()));
-    extra.retain(|path| Some(&**path) != itself);
+    extra.extend(unnamed.map(|(file, _)| file.relative.clone()).map(as_extra(false)));
+    extra.retain(|it| Some(&*it.path) != itself && Path::new(&key(&it.path)).starts_with(&inside));
     extra.sort();
     let extras = extra.len() as u64;
     extra.truncate(MAX_PROBLEMS);

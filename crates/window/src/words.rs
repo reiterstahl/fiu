@@ -147,6 +147,36 @@ phrases! {
     choose_folder: "Elegir carpeta", "Choose a folder";
     verify_menu: "Comprobar las copias", "Check the copies";
     leave_menu: "Cerrar al terminar, si todo salió bien", "Close when done, if everything went well";
+    sums_menu: "Dejar una lista de sumas (SHA-256)", "Leave a list of checksums (SHA-256)";
+    check_menu: "Comprobar una carpeta con su lista…", "Check a folder against its list…";
+    make_menu: "Hacer la lista de una carpeta…", "Make the list of a folder…";
+    which_list: "¿Con qué lista compruebo?", "Which list should it check against?";
+    lists: "Listas de sumas", "Lists of checksums";
+    all_files: "Todos los archivos", "All files";
+    check_it: "Comprobar", "Check";
+    which_folder: "¿Dónde están los archivos de esa lista?", "Where are the files of that list?";
+    list_which: "¿De qué carpeta hago la lista?", "Which folder should the list be about?";
+    make_it: "Hacer la lista", "Make the list";
+    check_files: "Comprobar los archivos", "Check the files";
+    copy_offered: "Copiar la lista a otro lado", "Copy the list somewhere else";
+    cancel: "Cancelar", "Cancel";
+    looking_at_list: "Leyendo la lista", "Reading the list";
+    check_now: "Comprobar ahora", "Check now";
+    check_again: "Comprobar de nuevo", "Check again";
+    copy_names: "Copiar los nombres", "Copy the names";
+    making_list: "Haciendo la lista", "Making the list";
+    stopping_it: "Fiu no cambió nada", "Fiu changed nothing";
+    same_as_before: "Todo sigue igual", "Nothing has changed";
+    stopped_list: "No terminó la lista", "The list was not finished";
+    check_stopped: "Comprobación detenida", "Check stopped";
+    could_not_check: "No se pudo comprobar", "It could not be checked";
+    could_not_list: "No se pudo hacer la lista", "The list could not be made";
+    not_finished: "No se pudo terminar", "It could not be finished";
+    drive_left: "El disco se desconectó o dejó de responder", "The drive was unplugged or stopped answering";
+    no_list: "No quedó ninguna lista", "No list was left";
+    a_folder: "Carpeta", "Folder";
+    strange_line: "La lista tiene algo que no se entiende", "The list has something that makes no sense";
+    reading_question: "Todavía está leyendo", "It is still reading";
     explorer_menu: "Copiar y mover con Fiu en el Explorador", "Copy and move with Fiu in Explorer";
     lost_list: "Fiu no pudo leer qué había que copiar. No se copió nada: volvé a pegarlo.", "Fiu could not read what to copy. Nothing was copied: paste it again.";
     shutdown: "Fiu está copiando. Si apagás ahora, sigue la próxima vez donde quedó.", "Fiu is copying. If you shut down now, it will go on from there next time.";
@@ -317,6 +347,136 @@ pub fn items(count: usize, from: &str) -> String {
 
 pub fn queued(count: usize) -> String {
     say(format!("{count} en cola"), format!("{count} in line"))
+}
+
+/// What is done to that one.
+pub fn checking_that(name: &str) -> String {
+    say(format!("Comprobando {name}"), format!("Checking {name}"))
+}
+
+pub fn listing_that(name: &str) -> String {
+    say(format!("Haciendo la lista de {name}"), format!("Making the list of {name}"))
+}
+
+/// The same, while it waits.
+pub fn check_that(name: &str) -> String {
+    say(format!("Comprobar {name}"), format!("Check {name}"))
+}
+
+pub fn list_that(name: &str) -> String {
+    say(format!("Hacer la lista de {name}"), format!("Make the list of {name}"))
+}
+
+pub fn read(part: u64, whole: u64) -> String {
+    format!("{} {}", part_of(part, whole), say("leídos", "read"))
+}
+
+pub fn all_read(bytes: u64) -> String {
+    format!("{} {}", size(bytes), say("leídos", "read"))
+}
+
+pub fn is_a_list(name: &str) -> String {
+    say(format!("{name} es una lista de sumas"), format!("{name} is a list of checksums"))
+}
+
+pub fn about_list(files: u64, is_there: bool) -> String {
+    let count = self::count(files);
+    let noun = if files == 1 { say("archivo", "file") } else { say("archivos", "files") };
+    let (spanish, english) = match (is_there, files) {
+        (true, 1) => {
+            ("Está en la misma carpeta que la lista.", "It is in the same folder as the list.")
+        }
+        (true, _) => {
+            ("Están en la misma carpeta que la lista.", "They are in the same folder as the list.")
+        }
+        (false, 1) => ("No está al lado de la lista.", "It is not next to the list."),
+        (false, _) => ("No están al lado de la lista.", "They are not next to the list."),
+    };
+    say(format!("Tiene {count} {noun}. {spanish}"), format!("It has {count} {noun}. {english}"))
+}
+
+/// `left_out` are the ones with a name that cannot be written.
+pub fn left_list(name: &str, left_out: u64) -> String {
+    let words = say(
+        format!("Dejó la lista de sumas en {name}"),
+        format!("It left the checksums in {name}"),
+    );
+    match left_out {
+        0 => words,
+        1 => format!("{words}, {}", say("menos 1 archivo", "without 1 file")),
+        _ => {
+            let count = count(left_out);
+            format!(
+                "{words}, {}",
+                say(format!("menos {count} archivos"), format!("without {count} files"))
+            )
+        }
+    }
+}
+
+pub fn made_list(name: &str) -> String {
+    say(format!("La lista quedó en {name}"), format!("The list is in {name}"))
+}
+
+/// Every file that the list names is the same. `extras` are not named there.
+pub fn all_the_same(files: u64, extras: u64) -> String {
+    let count = self::count(files);
+    let same = match (is_spanish(), files) {
+        (true, 1) => "El archivo es el de la lista".into(),
+        (true, _) => format!("Los {count} archivos son los de la lista"),
+        (false, 1) => "The file is the one in the list".into(),
+        (false, _) => format!("The {count} files are the ones in the list"),
+    };
+    if extras == 0 { same } else { format!("{same}. {}", others(extras)) }
+}
+
+pub fn others(extras: u64) -> String {
+    let count = self::count(extras);
+    say(
+        format!("Además hay {count} que la lista no nombra"),
+        format!("There {} {count} more not in the list", if extras == 1 { "is" } else { "are" }),
+    )
+}
+
+pub fn still_the_same(good: u64, files: u64) -> String {
+    let all = self::files(good, files);
+    match (is_spanish(), files) {
+        (true, 1) => format!("{all} sigue igual"),
+        (true, _) => format!("{all} siguen iguales"),
+        (false, _) => format!("{all} still the same"),
+    }
+}
+
+pub fn not_as_listed(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 no está como en la lista".into(),
+        (true, _) => format!("{} no están como en la lista", self::count(count)),
+        (false, 1) => "1 is not as listed".into(),
+        (false, _) => format!("{} are not as listed", self::count(count)),
+    }
+}
+
+pub fn not_in_list(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 no está en la lista".into(),
+        (true, _) => format!("{} no están en la lista", self::count(count)),
+        (false, 1) => "1 is not in the list".into(),
+        (false, _) => format!("{} are not in the list", self::count(count)),
+    }
+}
+
+pub fn strange_lines(count: u64) -> String {
+    match (is_spanish(), count) {
+        (true, 1) => "1 línea no se entiende".into(),
+        (true, _) => format!("{} líneas no se entienden", self::count(count)),
+        (false, 1) => "1 line makes no sense".into(),
+        (false, _) => format!("{} lines make no sense", self::count(count)),
+    }
+}
+
+/// When not all of them are copies.
+pub fn things_at_once(count: usize) -> String {
+    say(format!("{count} tareas a la vez"), format!("{count} tasks at once"))
 }
 
 /// Of copies, when there is more than one.
@@ -501,7 +661,9 @@ pub mod trouble {
     //! Why something was not copied.
 
     use super::say;
+    use fiu_core::copy::audit::Wrong;
     use fiu_core::copy::{Rejection, Stage, Stay, Trouble};
+    use std::io::ErrorKind;
     use std::time::{Duration, SystemTime};
 
     pub fn rejection(reason: Rejection) -> &'static str {
@@ -597,6 +759,55 @@ pub mod trouble {
                 system(error)
             ),
         }
+    }
+
+    /// Why a file is not as its list says, or is not in it.
+    pub fn wrong(wrong: &Wrong) -> String {
+        let words = match wrong {
+            Wrong::Changed => say("El contenido cambió", "The content changed"),
+            Wrong::Missing => say("Falta", "It is missing"),
+            Wrong::Link => say(
+                "Es un enlace, y Fiu no los sigue",
+                "It is a link, and Fiu does not follow them",
+            ),
+            Wrong::Name => say("Su nombre no se puede escribir", "Its name cannot be written"),
+            Wrong::Unread(error) if fiu_core::copy::is_damaged(error) => {
+                say("El disco no lo pudo leer", "The drive could not read it")
+            }
+            Wrong::Unread(error) if fiu_core::copy::is_silent(error) => {
+                say("El disco no respondió", "The drive did not answer")
+            }
+            Wrong::Unread(error) => {
+                let why = known(error).map_or_else(|| system(error), Into::into);
+                let mut letters = why.chars();
+                let first = letters.next().map(|it| it.to_uppercase().to_string());
+                return first.unwrap_or_default() + letters.as_str();
+            }
+        };
+        words.into()
+    }
+
+    /// Why a folder could not be checked, or listed.
+    pub fn audit(error: &std::io::Error, checks: bool) -> String {
+        let words = match error.kind() {
+            ErrorKind::InvalidData if checks => say(
+                "Ese archivo no es una lista de sumas SHA-256",
+                "That file is not a list of SHA-256 sums",
+            ),
+            ErrorKind::FileTooLarge => {
+                say("Es demasiado grande para ser una lista", "It is too big to be a list")
+            }
+            ErrorKind::NotFound if checks => say(
+                "La lista o la carpeta ya no están ahí",
+                "The list or the folder is not there anymore",
+            ),
+            ErrorKind::NotFound => say("Ahí no hay archivos", "There are no files there"),
+            ErrorKind::PermissionDenied => {
+                say("No tenés permiso en esa carpeta", "You do not have permission in that folder")
+            }
+            _ => return system(error),
+        };
+        words.into()
     }
 
     /// The usual reasons, in a few words.

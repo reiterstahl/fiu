@@ -2,17 +2,18 @@
 //! of each screen when they are drawn.
 
 use crate::app::{
-    App, Asking, Button, Ending, Lane, Panel, Pending, Retry, Spot, is_last_check, is_watched,
-    part_done, parts, settled, work,
+    App, Asking, Button, Ending, Lane, Offer, Panel, Pending, Report, Retry, Spot, is_last_check,
+    is_watched, part_done, parts, settled, work,
 };
 use crate::canvas::Rect;
 use crate::list::{List, Note, ROWS, Row};
 use crate::looks::{ACCENTS, Shade, accent_name};
 use crate::pace::Speed;
 use crate::picture::Later;
-use crate::runner::Phase;
+use crate::runner::{Audited, Phase};
 use crate::words;
-use fiu_core::copy::{Active, Doing, Naming};
+use fiu_core::copy::{Active, Doing, Naming, Snapshot};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const WIDTH: f32 = 560.0;
@@ -32,6 +33,9 @@ const LATEST: usize = 5;
 /// How much is left of what would be gone.
 pub const FADED: f32 = 0.4;
 const PENDING: usize = 5;
+/// Files that are not as in their list, shown at most, and files that the list does not name.
+const WRONG: usize = 6;
+const EXTRAS: usize = 3;
 /// Copies that wait, shown at most.
 const QUEUE: usize = 5;
 /// How wide the place to search is.
@@ -169,6 +173,8 @@ pub struct Bar {
     pub alive: bool,
     /// What is finished goes in green: everything is there, and it is being checked or already was.
     pub checked: bool,
+    /// Something is not as its list says.
+    pub wrong: bool,
     pub state: State,
 }
 
@@ -179,6 +185,7 @@ impl Bar {
         downloaded: None,
         alive: true,
         checked: false,
+        wrong: false,
         state: State::Nothing,
     };
 
@@ -341,7 +348,9 @@ impl Builder<'_> {
         let wide = self.width(right, Font::Title).max(self.width(right_below, Font::Normal));
         let side = wide + 1.0;
         let room = RIGHT - MARGIN - if side > 1.0 { side + 24.0 } else { 0.0 };
-        if let Some((from, to)) = route {
+        if let Some((name, "")) = route {
+            self.line_of(name, 34.0, 20.0, room);
+        } else if let Some((from, to)) = route {
             // The arrow and the space around it.
             let for_names = room - 30.0;
             let [a, b] = [from, to].map(|name| self.width(name, Font::Title) + 1.0);
@@ -358,6 +367,12 @@ impl Builder<'_> {
         let right_at = |y, h| Rect::new(RIGHT - side, y, side, h);
         self.text(right, right_at(34.0, 20.0), Font::Title, tone, Align::Right);
         self.text(right_below, right_at(55.0, 18.0), Font::Normal, Tone::Soft, Align::Right);
+    }
+
+    /// The title, when nothing goes from one place to another.
+    fn line_of(&mut self, name: &str, y: f32, height: f32, room: f32) {
+        let at = Rect::new(MARGIN, y, room, height);
+        self.text(name, at, Font::Title, Tone::Ink, Align::Left);
     }
 
     /// The third row: how many files, how many failed, how many bytes and how much of everything.
@@ -430,6 +445,10 @@ fn name(path: &str) -> &str {
     path.rsplit('\\').find(|part| !part.is_empty()).unwrap_or(path)
 }
 
+fn last_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
 pub fn view(app: &App, measure: Measure) -> View {
     let mut b = Builder {
         view: View {
@@ -448,7 +467,10 @@ pub fn view(app: &App, measure: Measure) -> View {
         top: 0.0,
         measure,
     };
-    if !app.is_bare() {
+    if let Some(offer) = app.offered.as_ref().filter(|_| app.is_bare() || !app.is_busy()) {
+        // Whoever brings something else has already seen how the last one ended.
+        offered(offer, &mut b);
+    } else if !app.is_bare() {
         let mut title = None;
         for lane in app.lanes.iter().filter(|lane| lane.can_open()) {
             b.begin(lane.id);
@@ -467,6 +489,12 @@ pub fn view(app: &App, measure: Measure) -> View {
         pending(app, &mut b);
     } else {
         empty(app, &mut b);
+    }
+    if let Some(offer) = app.offered.as_ref().filter(|_| !app.is_bare() && app.is_busy()) {
+        (b.copy, b.top) = (0, b.view.height - BAR + 8.0);
+        b.fill(Rect::new(0.0, BAR - 8.0, WIDTH, 1.0), Paint::Rail);
+        offered(offer, &mut b);
+        b.top = 0.0;
     }
     if app.is_dressing {
         looks(app, &mut b);
@@ -517,12 +545,25 @@ impl Builder<'_> {
         let state = state.unwrap_or(State::Paused);
         self.view.bar = Bar { copied, finished, state, ..Bar::NOTHING };
         let far = if state == State::Counting { String::new() } else { percent(copied) + " · " };
-        self.view.title = format!("{far}{}", words::at_once(app.count()));
+        self.view.title = format!("{far}{}", at_once(app));
     }
+}
+
+/// How many at once, by what they are.
+fn at_once(app: &App) -> String {
+    let only_copies = app.lanes.iter().all(|lane| !lane.is_busy() || lane.audit().is_none());
+    let count = app.count();
+    if only_copies { words::at_once(count) } else { words::things_at_once(count) }
 }
 
 /// One copy, with whatever there is to see of it.
 fn copy(app: &App, lane: &Lane, b: &mut Builder) {
+    if let Some(audit) = lane.audit() {
+        return match lane.done.as_ref().and_then(|done| done.report.as_ref()) {
+            Some(report) if lane.sight.is_none() => audited(app, lane, report, b),
+            _ => auditing(app, lane, audit.checks(), b),
+        };
+    }
     if lane.sight.is_some() {
         going(app, lane, b);
     } else {
@@ -557,6 +598,27 @@ fn empty(app: &App, b: &mut Builder) {
     }
 }
 
+/// A list of sums arrived: it may be to check its files, or only one more file to copy.
+fn offered(offer: &Offer, b: &mut Builder) {
+    let name = last_name(&offer.list);
+    let (title, below) = match &offer.peek {
+        None => (name, words::looking_at_list().to_owned()),
+        Some(Ok(peek)) => (words::is_a_list(&name), words::about_list(peek.files, peek.is_there)),
+        Some(Err(why)) => (name, why.clone()),
+    };
+    b.line_of(&title, 34.0, 20.0, RIGHT - MARGIN);
+    b.line(below, 55.0, RIGHT, Font::Normal, Tone::Soft);
+    b.fill(Rect::new(0.0, LINE, WIDTH, BAR), Paint::Panel);
+    let mut items = Vec::new();
+    if !matches!(offer.peek, Some(Err(_))) {
+        items.push((Button::CheckOffered, Some(Icon::Check), words::check_files(), true));
+    }
+    items.push((Button::CopyOffered, Some(Icon::Files), words::copy_offered(), false));
+    b.buttons(LINE, Side::Left, &items);
+    b.buttons(LINE, Side::Right, &[(Button::LeaveOffered, None, words::cancel(), false)]);
+    b.end(BASE);
+}
+
 /// The copies that wait for their turn.
 fn queue(app: &App, b: &mut Builder) {
     const HIGH: f32 = 34.0;
@@ -572,10 +634,12 @@ fn queue(app: &App, b: &mut Builder) {
         let button = Some(Button::LeaveQueue);
         b.lit(Icon::Close, right + 10.0, y + 12.0, 14.0, Tone::Soft, button);
         right -= 30.0;
-        let at = Rect::new(right, y, 30.0, HIGH);
-        b.control(Button::Detail, at, Kind::Flat, words::files_button());
-        let icon = if waiting.is_open { Icon::Up } else { Icon::Down };
-        b.lit(icon, right + 9.0, y + 11.0, 12.0, Tone::Soft, Some(Button::Detail));
+        if waiting.audit().is_none() {
+            let at = Rect::new(right, y, 30.0, HIGH);
+            b.control(Button::Detail, at, Kind::Flat, words::files_button());
+            let icon = if waiting.is_open { Icon::Up } else { Icon::Down };
+            b.lit(icon, right + 9.0, y + 11.0, 12.0, Tone::Soft, Some(Button::Detail));
+        }
         let name = words::start_now();
         let width = b.width(name, Font::Small) + 1.0 + 2.0 * PAD;
         right -= width;
@@ -584,10 +648,13 @@ fn queue(app: &App, b: &mut Builder) {
         b.text(name, at, Font::Small, Tone::Ink, Align::Left);
         right -= 8.0;
 
-        let mut route = format!("{} → {}", waiting.route.from, waiting.route.to);
-        if waiting.moves() {
-            route = format!("{}: {route}", words::to_move());
-        }
+        let route = waiting.route.shown();
+        let route = match waiting.audit() {
+            Some(audit) if audit.checks() => words::check_that(&route),
+            Some(_) => words::list_that(&route),
+            None if waiting.moves() => format!("{}: {route}", words::to_move()),
+            None => route,
+        };
         let after = app.waits_for(waiting).map(words::waits_for).unwrap_or_default();
         // The long one yields, but both are always there.
         let told = if after.is_empty() { 0.0 } else { b.width(&after, Font::Small) + 13.0 };
@@ -623,7 +690,7 @@ fn top(app: &App, b: &mut Builder) {
     };
     let at_once = app.count();
     if at_once > 1 {
-        say(b, words::at_once(at_once), Font::Small, Tone::Soft);
+        say(b, self::at_once(app), Font::Small, Tone::Soft);
     } else if app.lanes.iter().any(Lane::is_moving_away) {
         say(b, words::moving().into(), Font::SmallStrong, Tone::Accent);
     }
@@ -655,7 +722,8 @@ fn actions(app: &App, lane: &Lane, b: &mut Builder, y: f32, items: &[Item]) {
     let (question, answers): (&str, Vec<Item>) = match app.asking(lane) {
         Asking::Nothing => {
             b.buttons(y, Side::Left, items);
-            if lane.can_open() && !app.is_dressing && !matches!(lane.panel(), Panel::Question(_)) {
+            let has_files = lane.can_open() && lane.audit().is_none();
+            if has_files && !app.is_dressing && !matches!(lane.panel(), Panel::Question(_)) {
                 let icon = if lane.is_open { Icon::Up } else { Icon::Down };
                 b.buttons(
                     y,
@@ -666,7 +734,9 @@ fn actions(app: &App, lane: &Lane, b: &mut Builder, y: f32, items: &[Item]) {
             return;
         }
         Asking::Stop => {
-            let mut answers = vec![(Button::KeepCopying, None, words::keep_copying(), false)];
+            let is_copy = lane.audit().is_none();
+            let keep = if is_copy { words::keep_copying() } else { words::keep_going() };
+            let mut answers = vec![(Button::KeepCopying, None, keep, false)];
             if can_wait {
                 answers.push((Button::Postpone, Some(Icon::Clock), words::postpone(), false));
             }
@@ -675,15 +745,20 @@ fn actions(app: &App, lane: &Lane, b: &mut Builder, y: f32, items: &[Item]) {
         }
         Asking::Close => {
             let can_wait = app.can_all_wait();
+            let (question, keep) = if app.is_copying() {
+                (words::close_question(), words::keep_copying())
+            } else {
+                (words::reading_question(), words::keep_going())
+            };
             let mut answers = vec![
-                (Button::KeepCopying, None, words::keep_copying(), false),
+                (Button::KeepCopying, None, keep, false),
                 (Button::StopForGood, None, words::stop(), !can_wait),
             ];
             if can_wait {
                 let words = words::postpone_and_close();
                 answers.push((Button::Postpone, Some(Icon::Clock), words, true));
             }
-            (words::close_question(), answers)
+            (question, answers)
         }
         Asking::Forget => (
             words::forget_question(),
@@ -727,7 +802,9 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
         busy.peek().is_some() && busy.all(|it| it.doing == doing)
     };
     let (below, right, right_below) =
-        if numbers.leaving && !sight.stopping && !waiting && !sight.paused {
+        if numbers.listing && !sight.stopping && !waiting && !sight.paused {
+            (name.into_owned(), words::making_list().into(), String::new())
+        } else if numbers.leaving && !sight.stopping && !waiting && !sight.paused {
             (words::goes_if_same().into(), words::checking_again().into(), left)
         } else if sight.stopping {
             let how = if sight.postponing { words::postponing() } else { words::finishing() };
@@ -806,7 +883,7 @@ fn going(app: &App, lane: &Lane, b: &mut Builder) {
     let alive = lane.is_moving() && !sight.stopping;
     let here = numbers.found_bytes.saturating_sub(numbers.away_bytes);
     let downloaded = is_downloading.then(|| part(here, numbers.found_bytes.max(1)).max(copied));
-    let bar = Bar { copied, finished, downloaded, alive, checked, state };
+    let bar = Bar { copied, finished, downloaded, alive, checked, wrong: false, state };
     b.band(bar, sight.now.found_bytes);
     let status = match state {
         State::Paused => words::paused().to_owned(),
@@ -855,6 +932,9 @@ fn done(app: &App, lane: &Lane, b: &mut Builder) {
         Ending::Whole | Ending::Unchecked | Ending::Skipped(_) if done.taken_out > 0 => {
             words::stayed_out(done.taken_out)
         }
+        Ending::Whole if let Some((list, left_out)) = &done.list => {
+            words::left_list(&last_name(list), *left_out)
+        }
         _ => below,
     };
     let files = last.published_files + last.confirmed_files;
@@ -886,6 +966,9 @@ fn done(app: &App, lane: &Lane, b: &mut Builder) {
     b.numbers(files, troubles.all, bytes, readable, checked.then_some(check));
     let open = (Button::OpenFolder, Some(Icon::Folder), words::open_folder(), false);
     let mut items = vec![open];
+    if done.list.is_some() {
+        items.push((Button::Check, Some(Icon::Check), words::check_now(), false));
+    }
     if let (Some(index), Ending::Postponed) = (index, done.ending) {
         items = vec![
             (Button::PickUp(index), Some(Icon::GoOn), words::take_up(), true),
@@ -897,6 +980,220 @@ fn done(app: &App, lane: &Lane, b: &mut Builder) {
     let bar = Bar { copied, finished, alive: whole, checked, ..Bar::NOTHING };
     b.band(bar, last.found_bytes);
     b.view.title = format!("{right} · {} → {}", done.route.from, done.route.to);
+}
+
+/// Reading the files of a folder, to check them or to make their list.
+fn auditing(app: &App, lane: &Lane, checks: bool, b: &mut Builder) {
+    let Some(sight) = &lane.sight else { return };
+    let numbers = &lane.numbers;
+    let far = |now: &Snapshot| part(now.compared_bytes, now.found_bytes);
+    let whole = numbers.all_found && numbers.found_bytes > 0;
+    let name = last_name(&numbers.current);
+    let (Speed::Copying(speed) | Speed::Checking(speed)) = lane.pace.speed();
+    let speed = if speed > 0.0 { words::speed(speed) } else { String::new() };
+    let to_read = numbers.found_bytes.saturating_sub(numbers.compared_bytes);
+    let left = if !numbers.all_found {
+        words::counting().into()
+    } else if to_read == 0 {
+        words::finishing().into()
+    } else {
+        lane.pace.seconds_for(to_read).map(words::left).unwrap_or_default()
+    };
+    let is_away = numbers.active.iter().any(|file| file.doing == Doing::Downloading);
+    let (below, right, right_below) = if sight.stopping {
+        (words::stopping_it().into(), words::finishing().into(), String::new())
+    } else if sight.paused {
+        (name, words::paused().into(), String::new())
+    } else if numbers.silent {
+        (name, words::not_answering().into(), words::until_it_is_back().into())
+    } else if is_away && speed.is_empty() {
+        (name, words::active_downloading().into(), left)
+    } else {
+        (name, speed, left)
+    };
+    let from = &sight.route.from;
+    let title = if checks { words::checking_that(from) } else { words::listing_that(from) };
+    b.header(&below, (&right, Tone::Ink), &right_below, Some((&title, "")));
+    b.numbers(
+        words::files(numbers.published_files, numbers.found_files),
+        0,
+        words::read(numbers.compared_bytes, numbers.found_bytes),
+        whole.then(|| far(numbers)),
+        None,
+    );
+    let mut items: Vec<Item> = Vec::new();
+    if !sight.stopping {
+        items.push(if sight.paused {
+            (Button::GoOn, Some(Icon::GoOn), words::keep_going(), true)
+        } else {
+            (Button::Pause, Some(Icon::Pause), words::pause(), false)
+        });
+        items.push((Button::Stop, Some(Icon::Stop), words::stop(), false));
+    }
+    actions(app, lane, b, LINE, &items);
+    let state = match (sight.paused, numbers.all_found) {
+        (true, _) => State::Paused,
+        (_, true) => State::Going,
+        _ => State::Counting,
+    };
+    let far_now = far(&sight.now);
+    let alive = lane.is_moving() && !sight.stopping;
+    let bar =
+        Bar { copied: far_now, finished: far_now, alive, checked: checks, state, ..Bar::NOTHING };
+    b.band(bar, sight.now.found_bytes);
+    let status = match state {
+        State::Paused => words::paused().to_owned(),
+        _ if whole => percent(far(numbers)),
+        _ => words::counting().to_owned(),
+    };
+    b.view.title = format!("{status} · {title}");
+}
+
+/// What the files were like, one by one if something is not as it was.
+fn audited(app: &App, lane: &Lane, report: &Report, b: &mut Builder) {
+    let Some(done) = &lane.done else { return };
+    let checks = report.audit.checks();
+    let nothing = Audited::default();
+    let found = report.found.as_ref().unwrap_or(&nothing);
+    let (good, wrong, files) = (found.findings.good, found.wrong(), found.files());
+    let made = || match &found.list {
+        Some(list) => words::made_list(&last_name(list)),
+        None => words::no_list().to_owned(),
+    };
+    let untouched = || if checks { words::stopping_it().to_owned() } else { made() };
+    let (right, tone, below) = match (&report.found, done.ending) {
+        (Err(why), _) => {
+            let title = if checks { words::could_not_check() } else { words::could_not_list() };
+            (title.to_owned(), Tone::Alert, why.clone())
+        }
+        (_, Ending::Stopped) if checks => (words::check_stopped().into(), Tone::Ink, untouched()),
+        (_, Ending::Stopped) => (words::stopped_list().into(), Tone::Ink, untouched()),
+        _ if found.findings.lost => {
+            (words::not_finished().into(), Tone::Alert, words::drive_left().into())
+        }
+        (_, Ending::Whole) if checks => {
+            let words = words::all_the_same(good, found.extras);
+            (words::same_as_before().into(), Tone::Good, words)
+        }
+        (_, Ending::Whole) => (words::done_unchecked().into(), Tone::Ink, made()),
+        _ if !checks => (words::not_in_list(wrong), Tone::Alert, made()),
+        _ if wrong == found.strange => {
+            (words::strange_lines(wrong), Tone::Alert, words::strange_line().into())
+        }
+        _ => (words::not_as_listed(wrong), Tone::Alert, untouched()),
+    };
+    b.header(&below, (&right, tone), "", Some((&done.route.from, "")));
+    let is_over = report.found.is_ok() && done.ending != Ending::Stopped && !found.findings.lost;
+    let is_whole = done.ending == Ending::Whole;
+    if report.found.is_ok() {
+        let (count, bytes) = if is_over {
+            (files, found.findings.bytes)
+        } else {
+            (done.last.found_files, done.last.compared_bytes)
+        };
+        let count = if checks && is_over && !is_whole {
+            words::still_the_same(good, count)
+        } else {
+            words::files(good, count)
+        };
+        b.numbers(count, 0, words::all_read(bytes), None, None);
+    }
+
+    let mut y = LINE;
+    if !is_whole {
+        y = differences(found, b, y);
+    }
+    let mut items: Vec<Item> = Vec::new();
+    if !is_whole && !found.findings.problems.is_empty() {
+        items.push((Button::CopyList, Some(Icon::Files), words::copy_names(), false));
+    }
+    if checks {
+        items.push((Button::Check, Some(Icon::Check), words::check_again(), false));
+    }
+    let open = (Button::OpenFolder, Some(Icon::Folder), words::open_folder(), false);
+    if is_whole {
+        items.insert(0, open);
+    }
+    actions(app, lane, b, y, &items);
+    if !is_whole && app.asking(lane) == Asking::Nothing {
+        b.buttons(y, Side::Right, &[open]);
+    }
+    b.end(y + BAR);
+
+    let far = if is_over { 1.0 } else { part(done.last.compared_bytes, done.last.found_bytes) };
+    let checked = checks && is_whole;
+    let bar = Bar {
+        copied: far,
+        finished: far,
+        alive: is_over,
+        checked,
+        wrong: is_over && !is_whole,
+        ..Bar::NOTHING
+    };
+    b.band(bar, done.last.found_bytes);
+    b.view.title = format!("{right} · {}", done.route.from);
+}
+
+/// The files that are not as they were, and why, and the ones that nobody knew about. Returns where
+/// the next thing goes.
+fn differences(found: &Audited, b: &mut Builder, mut y: f32) -> f32 {
+    const HIGH: f32 = 24.0;
+    let row = |b: &mut Builder, y: f32, path: &Path, why: &str| {
+        let width = (b.width(why, Font::Small) + 1.0).min((RIGHT - MARGIN) * 0.6);
+        let at = Rect::new(RIGHT - width, y + 3.0, width, 18.0);
+        b.text(why, at, Font::Small, Tone::Soft, Align::Right);
+        let right = RIGHT - if why.is_empty() { 0.0 } else { width + 14.0 };
+        // The title already says what they are inside of.
+        let rest: std::path::PathBuf = path.iter().skip(found.inside.iter().count()).collect();
+        let path = if rest.as_os_str().is_empty() { path } else { &rest };
+        // Without room for all of it, its name is what matters.
+        let mut name = path.display().to_string();
+        if b.width(&name, Font::Normal) > right - MARGIN {
+            name = last_name(path);
+        }
+        b.line(name, y + 3.0, right, Font::Normal, Tone::Ink);
+        y + HIGH
+    };
+    let and_more = |b: &mut Builder, y: f32, all: u64, shown: usize| {
+        if all <= shown as u64 {
+            return y;
+        }
+        let words = words::and_more(all - shown as u64);
+        b.line(words, y + 3.0, RIGHT, Font::Small, Tone::Soft);
+        y + HIGH
+    };
+    /// One more than what fits is shown, rather than saying that there is one more.
+    fn fit(all: u64, most: usize) -> usize {
+        if all <= most as u64 { most } else { most - 1 }
+    }
+    let wrong = found.wrong() - found.strange;
+    if wrong > 0 {
+        y += 6.0;
+        let problems = found.findings.problems.iter().take(fit(wrong, WRONG));
+        let shown = problems.len();
+        for (path, why) in problems {
+            y = row(b, y, path, &words::trouble::wrong(why));
+        }
+        y = and_more(b, y, wrong, shown);
+        if found.strange > 0 {
+            b.line(words::strange_lines(found.strange), y + 3.0, RIGHT, Font::Small, Tone::Soft);
+            y += HIGH;
+        }
+        y += 6.0;
+    }
+    if found.extras > 0 {
+        b.fill(Rect::new(MARGIN, y, RIGHT - MARGIN, 1.0), Paint::Rail);
+        y += 6.0;
+        b.line(words::others(found.extras), y + 3.0, RIGHT, Font::Small, Tone::Soft);
+        y += HIGH;
+        let extra = found.extra.iter().take(fit(found.extras, EXTRAS));
+        let shown = extra.len();
+        for it in extra {
+            y = row(b, y, &it.path, if it.is_folder { words::a_folder() } else { "" });
+        }
+        y = and_more(b, y, found.extras, shown) + 6.0;
+    }
+    y
 }
 
 /// The copies that are waiting for somebody, when there is nothing else to show.
@@ -1607,6 +1904,105 @@ mod tests {
         assert_eq!(told(&now), [true, false]);
         now.silent = true;
         assert_eq!(told(&now), [false, true]);
+    }
+
+    #[test]
+    fn what_a_check_says_fits_whatever_it_finds() {
+        use crate::runner::Audit;
+        use fiu_core::copy::audit::{Extra, Findings, Wrong};
+        let folder = Folder::new();
+        let from = folder.join("a folder with quite a long name, and then some more of it");
+        std::fs::create_dir(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "a").unwrap();
+        let mut app = App::new(None, true, Looks::default());
+        let has = |view: &View, words: &str| view.texts.iter().any(|text| text.words == words);
+        let count =
+            |view: &View, button| view.controls.iter().filter(|c| c.spot.1 == button).count();
+
+        app.audit(Audit { folder: from.clone(), list: None });
+        let name = from.file_name().unwrap().to_str().unwrap();
+        assert!(has(&look(&app), &words::listing_that(name)));
+        until(&mut app, |app| !app.is_busy());
+        let made = look(&app);
+        assert!(has(&made, &words::made_list(&format!("{name}.sha256"))));
+        assert_eq!((count(&made, Button::Check), count(&made, Button::Detail)), (0, 0));
+        assert!(!made.texts.iter().any(|text| text.tone == Tone::Good), "nothing was compared");
+
+        let list = from.join(format!("{name}.sha256"));
+        app.offer(list.clone(), false);
+        assert!(has(&look(&app), words::looking_at_list()));
+        until(&mut app, |app| app.offered.as_ref().unwrap().peek.is_some());
+        let offer = look(&app);
+        assert!(has(&offer, &words::about_list(1, true)) && offer.height == BASE);
+        app.press((0, Button::CheckOffered), Instant::now());
+        until(&mut app, |app| !app.is_busy());
+        let good = look(&app);
+        assert!(has(&good, words::same_as_before()) && good.height == BASE);
+        assert!(good.bar.checked && !good.bar.wrong && !good.bar.is_going());
+
+        // As many things as there can be.
+        let path =
+            |number| format!(r"some folder\and another one inside\a file {number}.jpg").into();
+        let wrongs = [Wrong::Changed, Wrong::Missing, Wrong::Link, Wrong::Name];
+        for (all, strange, extras) in [(1, 0, 0), (6, 2, 3), (7, 0, 4), (40, 1, 1_234_567)] {
+            let problems = (0..all).map(|n| (path(n), wrongs[n % 4].clone())).collect();
+            let extra = (0..extras.min(50)).map(|n| Extra { path: path(n), is_folder: n % 2 == 0 });
+            let found = Audited {
+                findings: Findings {
+                    good: 9,
+                    missing: all as u64,
+                    problems,
+                    ..Findings::default()
+                },
+                strange,
+                extra: extra.collect(),
+                extras: extras as u64,
+                inside: "some folder".into(),
+                list: None,
+            };
+            let done = app.lanes[0].done.as_mut().unwrap();
+            done.ending = Ending::WithTrouble;
+            done.report.as_mut().unwrap().found = Ok(found);
+            let bad = look(&app);
+            assert!(bad.bar.wrong && !bad.bar.checked);
+            assert!(has(&bad, &words::not_as_listed(all as u64 + strange)));
+            assert_eq!(has(&bad, &words::and_more(2)), all == 7);
+            assert!(has(&bad, r"and another one inside\a file 0.jpg"), "without what is known");
+            assert_eq!(has(&bad, &words::others(extras as u64)), extras > 0);
+            for button in [Button::CopyList, Button::Check, Button::OpenFolder] {
+                assert_eq!(count(&bad, button), 1);
+            }
+            // Nothing is written over anything else.
+            let texts: Vec<_> = bad.texts.iter().filter(|text| !text.words.is_empty()).collect();
+            for (i, a) in texts.iter().enumerate() {
+                for b in &texts[i + 1..] {
+                    let apart = a.at.x + a.at.w <= b.at.x
+                        || b.at.x + b.at.w <= a.at.x
+                        || a.at.y + a.at.h <= b.at.y
+                        || b.at.y + b.at.h <= a.at.y;
+                    assert!(apart, "{a:?} {b:?}");
+                }
+            }
+        }
+        let done = app.lanes[0].done.as_mut().unwrap();
+        done.report.as_mut().unwrap().found = Err("no".into());
+        assert!(has(&look(&app), words::could_not_check()));
+
+        // While a copy is going on, the offer goes below it.
+        let to = folder.join("to");
+        std::fs::create_dir(&to).unwrap();
+        std::fs::write(to.join("a.txt"), "another").unwrap();
+        app.bring(vec![from.join("a.txt")], &to, false);
+        until(&mut app, |app| matches!(app.lanes[0].panel(), Panel::Question(_)));
+        let before = look(&app).height;
+        app.offer(list, false);
+        assert!(look(&app).height > before);
+        until(&mut app, |app| app.offered.as_ref().unwrap().peek.is_some());
+        app.press((0, Button::CheckOffered), Instant::now());
+        let waiting = look(&app);
+        assert!(waiting.texts.iter().any(|text| text.words.starts_with(&words::check_that(""))));
+        press_first(&mut app, Button::Skip);
+        until(&mut app, |app| !app.is_busy());
     }
 
     #[test]

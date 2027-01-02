@@ -6,10 +6,12 @@ use crate::list::{self, Keys, ROWS};
 use crate::looks::{ACCENTS, Shade, readable};
 use crate::pace::Speed;
 use crate::paint::{DARK, LIGHT, Motion, OLED, Scene, Theme, Touch, paint};
+use crate::runner::Audit;
 use crate::view::{Align, Font, View, WIDTH, view};
 use crate::visit::{Goodbye, Step, Visit};
 use crate::{system, words};
 use fiu_core::copy::Naming;
+use fiu_core::copy::audit::EXTENSION;
 use fiu_core::operation::Store;
 use std::cell::RefCell;
 use std::ffi::{OsString, c_void};
@@ -76,7 +78,10 @@ const MENU_VERIFY: usize = 3;
 const MENU_EXPLORER: usize = 4;
 const MENU_LOOKS: usize = 5;
 const MENU_LEAVE: usize = 6;
-/// The first of the ways to name. It is the last number of the menu.
+const MENU_SUMS: usize = 20;
+const MENU_CHECK: usize = 21;
+const MENU_MAKE: usize = 22;
+/// The first of the ways to name. There are only a few.
 const MENU_NAMING: usize = 7;
 /// How long after moving the mouse over the window somebody is still using it.
 const ATTENTION: Duration = Duration::from_secs(3);
@@ -470,7 +475,12 @@ impl Window {
             }
             VK_ESCAPE => {
                 self.touch.focus = None;
-                let answers = [Button::KeepCopying, Button::KeepPending, Button::LooksReady];
+                let answers = [
+                    Button::KeepCopying,
+                    Button::KeepPending,
+                    Button::LeaveOffered,
+                    Button::LooksReady,
+                ];
                 answers.into_iter().find_map(find)
             }
             _ => None,
@@ -572,7 +582,7 @@ fn update(handle: HWND, effects: Vec<Effect>) {
         let pace = window.wanted_pace();
         let timer = (pace != window.pace).then_some(pace);
         window.pace = pace;
-        let busy = window.app.is_busy();
+        let busy = window.app.is_copying();
         let block = (busy != window.blocking_shutdown).then_some(busy);
         window.blocking_shutdown = busy;
         let height = (window.view.height * window.scale).round() as i32;
@@ -640,7 +650,15 @@ fn perform(handle: HWND, effect: Effect) {
         Effect::Choose { folder } => {
             let files = system::choose(handle, folder);
             let moves = with(|window| window.app.moves) == Some(true);
-            receive(handle, Request { files, to: None, moves, visit: false });
+            if !files.is_empty() {
+                // Whoever chooses a list here wants to copy it.
+                perform(handle, Effect::AskDestination { files, moves });
+            }
+        }
+        Effect::AskFolderOf(list) => {
+            if let Some(folder) = system::choose_folder(handle, true) {
+                audit(handle, Audit { folder, list: Some(list) });
+            }
         }
         Effect::AskDestination { files, moves } => {
             if let Some(folder) = system::choose_destination(handle, moves) {
@@ -683,6 +701,15 @@ fn perform(handle: HWND, effect: Effect) {
     }
 }
 
+fn audit(handle: HWND, audit: Audit) {
+    with(|window| window.app.audit(audit));
+    update(handle, Vec::new());
+}
+
+fn is_list(file: &Path) -> bool {
+    file.extension().is_some_and(|it| it.eq_ignore_ascii_case(EXTENSION))
+}
+
 fn receive(handle: HWND, request: Request) {
     let Request { files, to, moves, visit } = request;
     if !visit {
@@ -694,7 +721,14 @@ fn receive(handle: HWND, request: Request) {
             with(|window| window.app.bring(files, &folder, moves));
             update(handle, Vec::new());
         }
-        None => perform(handle, Effect::AskDestination { files, moves }),
+        None => match &files[..] {
+            // It may be to check its files, and not to copy it.
+            [list] if !moves && is_list(list) => {
+                with(|window| window.app.offer(list.clone(), false));
+                update(handle, Vec::new());
+            }
+            _ => perform(handle, Effect::AskDestination { files, moves }),
+        },
     }
 }
 
@@ -719,9 +753,10 @@ fn stay(handle: HWND) {
 fn menu(handle: HWND) {
     stay(handle);
     let state = |window: &mut Window| {
-        (window.app.verify, window.app.leaves, window.app.naming, window.scale)
+        let app = &window.app;
+        (app.verify, app.sums, app.leaves, app.naming, window.scale)
     };
-    let Some((verify, leaves, naming, scale)) = with(state) else { return };
+    let Some((verify, sums, leaves, naming, scale)) = with(state) else { return };
     let explorer = system::copies_for_explorer();
     let mut corner = POINT { x: (440.0 * scale) as i32, y: (32.0 * scale) as i32 };
     // SAFETY: the menu is ours, lives through the calls and is destroyed here.
@@ -735,6 +770,13 @@ fn menu(handle: HWND) {
         add(MF_SEPARATOR, 0, "");
         let mark = if verify { MF_CHECKED } else { MF_UNCHECKED };
         add(MF_STRING | mark, MENU_VERIFY, words::verify_menu());
+        // What is not verified has no list.
+        let mark = match (verify, sums) {
+            (true, true) => MF_CHECKED,
+            (true, false) => MF_UNCHECKED,
+            (false, _) => MF_GRAYED,
+        };
+        add(MF_STRING | mark, MENU_SUMS, words::sums_menu());
         let mark = if leaves { MF_CHECKED } else { MF_UNCHECKED };
         add(MF_STRING | mark, MENU_LEAVE, words::leave_menu());
         if let Some(yes) = explorer {
@@ -751,6 +793,10 @@ fn menu(handle: HWND) {
             }
             add(MF_POPUP, names.0 as usize, words::keep_both_menu());
         }
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, MENU_CHECK, words::check_menu());
+        add(MF_STRING, MENU_MAKE, words::make_menu());
+        add(MF_SEPARATOR, 0, "");
         add(MF_STRING, MENU_LOOKS, words::looks());
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | MF_GRAYED, 0, &words::about());
@@ -766,6 +812,21 @@ fn menu(handle: HWND) {
         MENU_VERIFY => {
             system::save_verifies(!verify);
             with(|window| window.app.verify = !verify);
+        }
+        MENU_SUMS => {
+            system::save_sums(!sums);
+            with(|window| window.app.sums = !sums);
+        }
+        MENU_CHECK => {
+            if let Some(list) = system::choose_list(handle) {
+                with(|window| window.app.offer(list, true));
+                update(handle, Vec::new());
+            }
+        }
+        MENU_MAKE => {
+            if let Some(folder) = system::choose_folder(handle, false) {
+                audit(handle, Audit { folder, list: None });
+            }
         }
         MENU_LEAVE => {
             system::save_leaves(!leaves);
@@ -1029,7 +1090,7 @@ fn hear(handle: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         }
         WM_QUERYENDSESSION => {
             // Windows tells the person that a copy is going on, and lets them choose.
-            let busy = with(|window| window.app.is_busy()).unwrap_or(false);
+            let busy = with(|window| window.app.is_copying()).unwrap_or(false);
             Some(LRESULT(isize::from(!busy)))
         }
         WM_ENDSESSION if wparam.0 != 0 => {
@@ -1266,6 +1327,7 @@ pub fn run() -> windows::core::Result<()> {
         )?;
         let scale = GetDpiForWindow(handle) as f32 / 96.0;
         let mut app = App::new(Store::of_this_person(), system::verifies(), system::looks());
+        app.sums = system::sums();
         app.leaves = system::leaves();
         app.naming = system::naming();
         let fonts = Fonts::new(scale);

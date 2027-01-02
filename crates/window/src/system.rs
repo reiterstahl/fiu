@@ -5,6 +5,7 @@ use crate::looks::Looks;
 use crate::view::{Bar, State};
 use crate::words;
 use fiu_core::copy::Naming;
+use fiu_core::copy::audit::EXTENSION;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegGetValueW, RegSetKeyValueW,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     CFSTR_PREFERREDDROPEFFECT, DragQueryFileW, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM,
     FOS_NODEREFERENCELINKS, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, HDROP,
@@ -36,6 +38,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 const KEY: PCWSTR = w!("Software\\Fiu");
 const VERIFY: PCWSTR = w!("Verify");
 const EXPLORER: PCWSTR = w!("Explorer");
+const SUMS: PCWSTR = w!("Sums");
 const LEAVE: PCWSTR = w!("Leave");
 /// Where the installer tells the Explorer about Fiu.
 const HANDLER: PCWSTR = w!("Software\\Classes\\Directory\\shellex\\DragDropHandlers\\Fiu");
@@ -83,6 +86,15 @@ fn save_yes(name: PCWSTR, yes: bool) {
 
 pub fn save_verifies(yes: bool) {
     save_yes(VERIFY, yes);
+}
+
+/// Whether each copy leaves a list of sums. Off until somebody asks for it.
+pub fn sums() -> bool {
+    number(KEY, SUMS) == Some(1)
+}
+
+pub fn save_sums(yes: bool) {
+    save_yes(SUMS, yes);
 }
 
 /// Whether the window closes by itself. On unless somebody turned it off.
@@ -253,41 +265,63 @@ fn path_of(item: &IShellItem) -> windows::core::Result<PathBuf> {
     }
 }
 
-fn dialog(
-    window: HWND,
-    folder: bool,
-    many: bool,
-    // To ask for a destination, and whether it is to move there.
-    ask: Option<bool>,
-) -> windows::core::Result<Vec<PathBuf>> {
+/// What to ask for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Files,
+    Folders,
+    /// Where to copy, or where to move.
+    Destination {
+        moves: bool,
+    },
+    /// A list of sums, the folder that it is about, and one to make a list of.
+    List,
+    FolderOfList,
+    FolderToList,
+}
+
+fn dialog(window: HWND, ask: Ask) -> windows::core::Result<Vec<PathBuf>> {
+    let (title, button) = match ask {
+        Ask::Files | Ask::Folders => ("", ""),
+        Ask::Destination { moves: true } => (words::where_to_move(), words::move_here()),
+        Ask::Destination { moves: false } => (words::where_to(), words::copy_here()),
+        Ask::List => (words::which_list(), words::check_it()),
+        Ask::FolderOfList => (words::which_folder(), words::check_it()),
+        Ask::FolderToList => (words::list_which(), words::make_it()),
+    };
     // SAFETY: COM is ready in this thread, and every object lives through its calls.
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
-        if folder {
+        if !matches!(ask, Ask::Files | Ask::List) {
             options |= FOS_PICKFOLDERS;
         } else {
             // A shortcut is copied as it is.
             options |= FOS_NODEREFERENCELINKS;
         }
-        if many {
+        if matches!(ask, Ask::Files | Ask::Folders) {
             options |= FOS_ALLOWMULTISELECT;
         }
         dialog.SetOptions(options)?;
-        if let Some(moves) = ask {
-            let (title, button) = if moves {
-                (words::where_to_move(), words::move_here())
-            } else {
-                (words::where_to(), words::copy_here())
-            };
+        if !title.is_empty() {
             dialog.SetTitle(&HSTRING::from(title))?;
             dialog.SetOkButtonLabel(&HSTRING::from(button))?;
-            if let Some(last) = text(KEY, FOLDER)
-                && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&last, None)
-            {
-                dialog.SetFolder(&item)?;
-            }
+        }
+        if ask == Ask::List {
+            let names = [words::lists(), words::all_files()].map(HSTRING::from);
+            let specs = [HSTRING::from(format!("*.{EXTENSION}")), HSTRING::from("*.*")];
+            let kind = |at: usize| COMDLG_FILTERSPEC {
+                pszName: PCWSTR(names[at].as_ptr()),
+                pszSpec: PCWSTR(specs[at].as_ptr()),
+            };
+            dialog.SetFileTypes(&[kind(0), kind(1)])?;
+        }
+        if matches!(ask, Ask::Destination { .. })
+            && let Some(last) = text(KEY, FOLDER)
+            && let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&last, None)
+        {
+            dialog.SetFolder(&item)?;
         }
         dialog.Show(Some(window))?;
         let results = dialog.GetResults()?;
@@ -297,13 +331,22 @@ fn dialog(
 
 /// Empty if the person changed their mind.
 pub fn choose(window: HWND, folder: bool) -> Vec<PathBuf> {
-    dialog(window, folder, true, None).unwrap_or_default()
+    dialog(window, if folder { Ask::Folders } else { Ask::Files }).unwrap_or_default()
 }
 
 pub fn choose_destination(window: HWND, moves: bool) -> Option<PathBuf> {
-    let folder = dialog(window, true, false, Some(moves)).ok()?.pop()?;
+    let folder = dialog(window, Ask::Destination { moves }).ok()?.pop()?;
     save_folder(&folder);
     Some(folder)
+}
+
+pub fn choose_list(window: HWND) -> Option<PathBuf> {
+    dialog(window, Ask::List).ok()?.pop()
+}
+
+/// The folder that a list is about, or else one to make a list of.
+pub fn choose_folder(window: HWND, has_list: bool) -> Option<PathBuf> {
+    dialog(window, if has_list { Ask::FolderOfList } else { Ask::FolderToList }).ok()?.pop()
 }
 
 /// Shows a folder in the Explorer.
