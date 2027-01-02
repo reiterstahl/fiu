@@ -68,8 +68,8 @@ fn check_all(request: &Request) -> io::Result<u8> {
     let checked = watched_as(request.progress, line, || check(request))?;
     let code = tell(&checked.findings);
     let Findings { good, bytes, changed, missing, unknown, .. } = checked.findings;
-    for path in checked.extra.iter().take(TOLD) {
-        println!("Not in the list: {}", path.display());
+    for extra in checked.extra.iter().take(TOLD) {
+        println!("Not in the list: {}", extra.path.display());
     }
     let untold = checked.extras.saturating_sub(TOLD as u64);
     if untold > 0 {

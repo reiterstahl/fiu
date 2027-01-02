@@ -327,3 +327,27 @@ fn a_drive_that_goes_away_during_the_list_is_lost() {
     let (summary, _) = finish(scene.begin(true));
     scene.assert_listed(&summary, &expected);
 }
+
+#[test]
+fn the_list_has_the_name_of_what_was_chosen() {
+    let scene = Scene::new();
+    let list_of = |only: &[&str], to: &str| {
+        let to = scene.folder.join(to);
+        let wanted = Wanted {
+            source: &scene.from,
+            destination: &to,
+            only: Some(only.iter().map(Into::into).collect()),
+            moves: false,
+            verify: Verify::Blake3,
+            jobs: 1,
+        };
+        let mut operation = Store::at(scene.folder.join("state")).begin(&wanted).unwrap();
+        operation.lists(true);
+        let list = finish(operation).0.list.unwrap();
+        assert_eq!(list.parent().unwrap().file_name(), to.file_name());
+        list.file_name().unwrap().to_str().unwrap().to_owned()
+    };
+    assert_eq!(list_of(&["inner"], "one"), "inner.sha256");
+    assert_eq!(list_of(&["noted 5000.bin"], "two"), "noted 5000.bin.sha256");
+    assert_eq!(list_of(&["inner", "noted 5000.bin"], "three"), "three.sha256");
+}

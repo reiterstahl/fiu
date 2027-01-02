@@ -44,6 +44,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define CLASS "${FAMILY}F10C${A}${B}${C}}"
 !define LIBRARY "fiu_shell-${VERSION}.dll"
 !define CLASSES "Software\Classes"
+!define PROGRAM "${CLASSES}\Applications\fiuw.exe"
 
 !define MUI_ICON "..\arte\fiu.ico"
 !define MUI_UNICON "..\arte\fiu.ico"
@@ -167,6 +168,11 @@ Section "Fiu"
   WriteRegStr HKCU "${CLASSES}\CLSID\${CLASS}\InprocServer32" "ThreadingModel" "Apartment"
   WriteRegStr HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
   WriteRegStr HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu" "" "${CLASS}"
+  ; "Open with" offers it for the lists of sums. Only here: if it was written in the extension too, a
+  ; double click would stop going to the program that it goes to now, and would ask.
+  WriteRegStr HKCU "${PROGRAM}" "FriendlyAppName" "Fiu"
+  WriteRegStr HKCU "${PROGRAM}\shell\open\command" "" '"$INSTDIR\fiuw.exe" "%1"'
+  WriteRegStr HKCU "${PROGRAM}\SupportedTypes" ".sha256" ""
   !insertmacro TELL_EXPLORER
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
   CreateShortcut "$SMPROGRAMS\Fiu.lnk" "$INSTDIR\fiuw.exe"
@@ -223,6 +229,7 @@ Section "Uninstall"
   !insertmacro PUT_LIBRARIES_AWAY
   DeleteRegKey HKCU "${CLASSES}\Directory\shellex\DragDropHandlers\Fiu"
   DeleteRegKey HKCU "${CLASSES}\Drive\shellex\DragDropHandlers\Fiu"
+  DeleteRegKey HKCU "${PROGRAM}"
   !insertmacro TELL_EXPLORER
   DeleteRegKey HKCU "Software\Fiu"
   DeleteRegKey HKCU "${PATHS}"

@@ -110,6 +110,8 @@ pub struct Motion {
     life: f32,
     /// From that color to the green of what was checked.
     checked: f32,
+    /// And from there to the one of what is not as it was.
+    wrong: f32,
     /// Where the light that goes over the curve is, how fast it goes and how much it is seen.
     shine: f32,
     speed: f32,
@@ -127,6 +129,7 @@ impl Motion {
             downloading: 0.0,
             life: 1.0,
             checked: 0.0,
+            wrong: 0.0,
             shine: 0.0,
             speed: 0.0,
             glow: 0.0,
@@ -154,6 +157,7 @@ impl Motion {
         }
         self.life = ease(self.life, f32::from(bar.alive), 7.0);
         self.checked = ease(self.checked, f32::from(bar.checked), 7.0);
+        self.wrong = ease(self.wrong, f32::from(bar.wrong), 7.0);
         self.glow = ease(self.glow, f32::from(bar.is_going()), 7.0);
         // A drive that stops for a moment, as they do at the end, does not make it stumble.
         let fast = ((speed.max(1.0).log10() as f32 - 7.0) / 2.4).clamp(0.0, 1.0);
@@ -171,6 +175,7 @@ impl Motion {
             || bar.downloaded.is_some_and(|goal| self.downloaded != goal)
             || self.life != f32::from(bar.alive)
             || self.checked != f32::from(bar.checked)
+            || self.wrong != f32::from(bar.wrong)
             || self.glow != f32::from(bar.is_going())
     }
 }
@@ -336,6 +341,7 @@ fn frame(canvas: &mut Canvas, r: Rect, color: Color, width: f32) {
 /// Of what is copied, and of what is finished.
 fn colors(scene: &Scene, motion: &Motion) -> [Color; 2] {
     let finished = scene.accent.towards(scene.theme.good, motion.checked);
+    let finished = finished.towards(scene.theme.alert, motion.wrong);
     [scene.accent, finished].map(|color| GRAY.towards(color, motion.life))
 }
 

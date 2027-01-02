@@ -7,9 +7,10 @@ use crate::{picture, words};
 use fiu_core::awake::Awake;
 use fiu_core::checkpoint::Unattended;
 use fiu_core::control::Control;
+use fiu_core::copy::audit::{self, Extra, Findings};
 use fiu_core::copy::{
-    Clash, Decision, Judge, Naming, Problem, Progress, Request, Side, Snapshot, Summary, Unwanted,
-    Verify, copy,
+    Clash, Decision, Judge, Naming, Problem, Progress, Request, Side, Snapshot, Stage, Summary,
+    Unwanted, Verify, copy,
 };
 use fiu_core::journal::Order;
 use fiu_core::operation::{Operation, Ran, Store, Unfinished, Wanted, is_running};
@@ -35,12 +36,63 @@ pub struct Wish {
     /// The originals go away at the end.
     pub moves: bool,
     pub verify: bool,
+    /// Leave a list with the sum of every file.
+    pub sums: bool,
 }
 
 #[derive(Clone, Debug)]
 pub enum Job {
     New(Wish),
     Resume(Box<Again>),
+    Audit(Audit),
+}
+
+/// A folder to check against a list of sums, or to make the list of. It only reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Audit {
+    pub folder: PathBuf,
+    /// `None` to make it.
+    pub list: Option<PathBuf>,
+}
+
+impl Audit {
+    /// The files of a list are where it is, unless somebody says otherwise.
+    pub fn of_list(list: &Path) -> Self {
+        let folder = list.parent().unwrap_or(list).to_owned();
+        Self { folder, list: Some(list.to_owned()) }
+    }
+
+    pub fn checks(&self) -> bool {
+        self.list.is_some()
+    }
+}
+
+/// What it found.
+#[derive(Debug, Default)]
+pub struct Audited {
+    pub findings: Findings,
+    /// How many lines of the list could not be understood.
+    pub strange: u64,
+    /// What the list does not name.
+    pub extra: Vec<Extra>,
+    pub extras: u64,
+    /// The list that was made.
+    pub list: Option<PathBuf>,
+    /// What the list is about, out of its folder.
+    pub inside: PathBuf,
+}
+
+impl Audited {
+    /// Files that are not as the list says, or that are not in it, and lines that say nothing.
+    pub fn wrong(&self) -> u64 {
+        let Findings { changed, missing, unknown, .. } = self.findings;
+        changed + missing + unknown + self.strange
+    }
+
+    /// Of the ones that had to be read.
+    pub fn files(&self) -> u64 {
+        self.findings.good + self.wrong() - self.strange
+    }
 }
 
 /// A copy that already began.
@@ -87,13 +139,19 @@ impl Job {
                 Route::of(&wish.source, "", &wish.destination, "", wish.only.as_deref())
             }
             Self::Resume(again) => Route::of_order(&again.old.order),
+            Self::Audit(audit) => Route::of_audit(audit, "", Path::new("")),
         }
+    }
+
+    pub fn audit(&self) -> Option<&Audit> {
+        if let Self::Audit(audit) = self { Some(audit) } else { None }
     }
 
     pub fn moves(&self) -> bool {
         match self {
             Self::New(wish) => wish.moves,
             Self::Resume(again) => again.old.order.moves,
+            Self::Audit(_) => false,
         }
     }
 
@@ -101,6 +159,7 @@ impl Job {
         match self {
             Self::New(wish) => wish.verify || wish.moves,
             Self::Resume(again) => again.old.order.verify == Verify::Blake3,
+            Self::Audit(_) => false,
         }
     }
 
@@ -109,6 +168,8 @@ impl Job {
         match self {
             Self::New(wish) => begin(store, wish).map(|operation| operation.note(unwanted)),
             Self::Resume(again) => store.note(again.old.id, unwanted),
+            // Nothing is lost: it can be asked for again.
+            Self::Audit(_) => Ok(()),
         }
     }
 
@@ -117,6 +178,7 @@ impl Job {
         match self {
             Self::New(wish) => Root::Path(wish.destination.clone()),
             Self::Resume(again) => Root::Place(Box::new(again.old.order.destination.clone())),
+            Self::Audit(audit) => Root::Path(audit.folder.clone()),
         }
     }
 
@@ -128,6 +190,7 @@ impl Job {
                 let Order { source, only, .. } = &again.old.order;
                 (Root::Place(Box::new(source.clone())), only.clone())
             }
+            Self::Audit(audit) => (Root::Path(audit.folder.clone()), None),
         }
     }
 }
@@ -136,6 +199,7 @@ impl Job {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Route {
     pub from: String,
+    /// Empty if nothing goes anywhere.
     pub to: String,
     /// The folder that receives it.
     pub folder: PathBuf,
@@ -146,6 +210,21 @@ impl Route {
         let (from, to) = (&order.source, &order.destination);
         let [from_label, to_label] = [from, to].map(|place| place.label.to_string_lossy());
         Self::of(&from.shown, &from_label, &to.shown, &to_label, order.only.as_deref())
+    }
+
+    /// `inside` is what the list is about, out of that folder.
+    fn of_audit(audit: &Audit, label: &str, inside: &Path) -> Self {
+        let from = name(&audit.folder.join(inside), label);
+        Self { from, to: String::new(), folder: audit.folder.clone() }
+    }
+
+    /// On one line.
+    pub fn shown(&self) -> String {
+        if self.to.is_empty() {
+            self.from.clone()
+        } else {
+            format!("{} → {}", self.from, self.to)
+        }
     }
 
     fn of(
@@ -222,7 +301,7 @@ pub enum Phase {
     Waiting,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct End {
     /// `None` if it could not even begin.
     pub summary: Option<Summary>,
@@ -232,6 +311,8 @@ pub struct End {
     pub later: Option<Unfinished>,
     /// How far it got.
     pub last: Snapshot,
+    /// If it was not a copy.
+    pub audited: Option<Audited>,
 }
 
 struct Inside {
@@ -365,28 +446,30 @@ impl Running {
         if !self.thread.as_ref()?.is_finished() {
             return None;
         }
-        self.thread.take()?.join().err().map(|_| End {
-            summary: None,
-            trouble: Some(words::broke().into()),
-            later: None,
-            last: Snapshot::default(),
-        })
+        self.thread
+            .take()?
+            .join()
+            .err()
+            .map(|_| End { trouble: Some(words::broke().into()), ..End::default() })
     }
 }
 
+fn is_nimble(path: &Path) -> bool {
+    Place::of(path).ok().and_then(|place| place.find()).is_some_and(|it| volume::is_nimble(&it))
+}
+
 fn begin(store: &Store, wish: &Wish) -> io::Result<Operation> {
-    let nimble = |path: &Path| {
-        Place::of(path).ok().and_then(|place| place.find()).is_some_and(|it| volume::is_nimble(&it))
-    };
-    let many = nimble(&wish.source) && nimble(&wish.destination);
-    store.begin(&Wanted {
+    let many = is_nimble(&wish.source) && is_nimble(&wish.destination);
+    let mut operation = store.begin(&Wanted {
         source: &wish.source,
         destination: &wish.destination,
         only: wish.only.clone(),
         moves: wish.moves,
         verify: if wish.verify { Verify::Blake3 } else { Verify::None },
         jobs: if many { MANY } else { 1 },
-    })
+    })?;
+    operation.lists(wish.sums);
+    Ok(operation)
 }
 
 impl Shared {
@@ -397,6 +480,7 @@ impl Shared {
     fn work(&self, job: Job, store: Option<&Store>) -> End {
         let missing = || io::Error::other("there is no folder for this person's data");
         let begun = match (&job, store) {
+            (Job::Audit(audit), _) => return self.audit(audit),
             (_, None) => Err(missing()),
             (Job::New(wish), Some(store)) => begin(store, wish),
             (Job::Resume(again), Some(store)) => store.resume(again.old.id),
@@ -405,7 +489,7 @@ impl Shared {
             (Ok(operation), Some(store), job) => {
                 let among = match job {
                     Job::Resume(again) => again.among,
-                    Job::New(_) => None,
+                    Job::New(_) | Job::Audit(_) => None,
                 };
                 self.finish(operation, store, among.as_deref())
             }
@@ -423,7 +507,46 @@ impl Shared {
     }
 
     fn failed(&self, why: &str) -> End {
-        End { summary: None, trouble: Some(why.into()), later: None, last: self.last() }
+        End { trouble: Some(why.into()), last: self.last(), ..End::default() }
+    }
+
+    /// Checks a folder, or makes its list.
+    fn audit(&self, audit: &Audit) -> End {
+        let _awake = Awake::new();
+        let progress = self.inside().progress.clone();
+        self.inside().phase = Phase::Copying;
+        let result = self.look_into(audit, &progress);
+        let last = progress.look();
+        match result {
+            Ok(audited) => End { audited: Some(audited), last, ..End::default() },
+            Err(_) if self.control.is_cancelled() => End { last, ..End::default() },
+            Err(error) => {
+                let trouble = Some(words::trouble::audit(&error, audit.checks()));
+                End { trouble, last, ..End::default() }
+            }
+        }
+    }
+
+    fn look_into(&self, audit: &Audit, progress: &Progress) -> io::Result<Audited> {
+        let folder = &audit.folder;
+        let label = Place::of(folder).map(|place| place.label).unwrap_or_default();
+        let called = |inside: &Path| {
+            self.inside().route = Route::of_audit(audit, &label.to_string_lossy(), inside);
+        };
+        called(Path::new(""));
+        let jobs = if is_nimble(folder) { MANY } else { 1 };
+        let request = Request { jobs, ..Request::new(folder, folder, &self.control, progress) };
+        let Some(list) = &audit.list else {
+            let list = audit::usual_list(&request)?;
+            let made = audit::make(&Request { destination: &list, ..request })?;
+            return Ok(Audited { findings: made.findings, list: made.list, ..Audited::default() });
+        };
+        let request = Request { destination: list, ..request };
+        let inside = audit::peek(&request)?.inside;
+        called(&inside);
+        let audit::Checked { findings, strange, extra, extras } = audit::check(&request)?;
+        let strange = strange.len() as u64;
+        Ok(Audited { findings, strange, extra, extras, list: None, inside })
     }
 
     fn last(&self) -> Snapshot {
@@ -441,7 +564,9 @@ impl Shared {
             unwanted: Some(&self.unwanted),
             ..Request::new(&wish.source, &wish.destination, &self.control, &progress)
         });
-        End { summary: Some(summary), trouble: None, later: None, last: progress.look() }
+        // The sums are kept in the journal, and it is asked for too seldom to do it in two ways.
+        let trouble = wish.sums.then(|| words::trouble::stage(Stage::WritingList).into());
+        End { summary: Some(summary), trouble, last: progress.look(), ..End::default() }
     }
 
     /// Runs it to the end. If a drive goes away, it waits for that same drive.
@@ -455,8 +580,7 @@ impl Shared {
             inside.id = Some(old.id);
         }
         let mut operation = Some(operation);
-        let mut end =
-            End { summary: None, trouble: None, later: Some(old.clone()), last: self.last() };
+        let mut end = End { later: Some(old.clone()), last: self.last(), ..End::default() };
         while let Some(now) = operation.take() {
             let progress = Arc::<Progress>::default();
             {
@@ -476,12 +600,7 @@ impl Shared {
                 &Unattended,
             ) {
                 Ran::Finished(summary) => {
-                    return End {
-                        summary: Some(summary),
-                        trouble: None,
-                        later: None,
-                        last: progress.look(),
-                    };
+                    return End { summary: Some(summary), last: progress.look(), ..End::default() };
                 }
                 Ran::Halfway(summary, trouble) => {
                     let (lost, silent) = (summary.lost, summary.silent);
