@@ -322,7 +322,15 @@ Pedido por Rolo el 01/01/2027, después de comparar Fiu con TeraCopy. El orden v
    - **La ventana, hecha** ([maqueta aprobada](https://claude.ai/artifact/A1bGuSFyPbbiSVWB43kxte) el 01/01/2027). En el menú: dejar una lista con cada copia (apagado hasta que la persona lo pida), comprobar una carpeta con su lista, y hacer la lista de una carpeta. Si se suelta una lista sobre Fiu, pregunta si comprobar sus archivos o copiarla. Al comprobar, la ventana no se cierra sola: quien pregunta quiere leer la respuesta. La lista lleva el nombre de lo que se copió (`Videos.sha256`), y lo que haya alrededor de esa carpeta no se nombra. Fiu aparece en «Abrir con» para los `.sha256`, sin cambiar con qué se abren al hacer doble clic.
 2. **Varios destinos a la vez.** El origen se lee una vez y cada destino se comprueba por su cuenta. Si uno falla o se desconecta, los demás siguen, y ese se puede retomar solo. Al mover, los originales se van únicamente cuando **todos** los destinos están enteros. El registro hoy tiene un solo destino por copia: hay que ampliarlo sin dejar de leer los anteriores.
 3. **Archivos en uso.** Con una instantánea de Windows (VSS), que necesita permisos de administrador. La ventana no va a correr con ellos: los pide un ayudante aparte, y solo cuando la persona lo elige. Sin pedirlo, todo sigue como ahora: el archivo no se copia y se dice cuál es. Hay que avisar que la copia es de ese instante. No sirve para mover, porque el original sigue en uso.
-4. **macOS.** El motor habla directo con Windows, y también la ventana. Antes de empezar hay que ver qué se puede compartir, y cómo se comprueba ahí que lo escrito llegó al disco. Necesita su propio banco de pruebas.
+4. **Linux** ([#49](https://github.com/reiterstahl/fiu/issues/49)). La meta, dicha en público, es una primera versión experimental en febrero de 2027, solo con la línea de comandos. Va en este orden:
+   1. **Separar** en el motor lo común de lo propio de Windows, sin cambiar cómo funciona hoy. Sirven tal cual las listas SHA-256, la pausa, el avance y los informes. Lo que toca el disco, no: escribir, asegurar lo escrito, renombrar sin pisar nada, reconocer un disco, y conservar permisos, fechas y enlaces.
+   2. **Copiar y comprobar**, leyendo del disco y no de la memoria, sin pisar lo que ya existe.
+   3. **Retomar** después de un corte, con un banco de pruebas propio: discos que fallan, que se desconectan y que se arrastran.
+   4. **Publicar la experimental**, con el visto bueno de Rolo.
+   5. **Mover**, recién después: es lo único que borra originales.
+
+   Lo difícil: en Linux, un disco que deja de responder puede trabar una lectura sin que el programa la pueda cancelar. Posponer y dejar un archivo de lado necesitan otro diseño, y quizá no queden igual de bien. La ventana es solo de Windows y sería otro proyecto.
+5. **macOS.** El motor habla directo con Windows, y también la ventana. Antes de empezar hay que ver qué se puede compartir, y cómo se comprueba ahí que lo escrito llegó al disco. Necesita su propio banco de pruebas.
 
 ## Límites hasta acá
 

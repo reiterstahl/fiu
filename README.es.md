@@ -388,6 +388,7 @@ En este orden, y cada cosa recién cuando pase sus pruebas:
 - [ ] **Varios destinos a la vez.** Una sola copia a dos discos o más, y cada uno se comprueba por su cuenta
 - [ ] **Archivos en uso por otro programa.** Copiarlos desde una instantánea de Windows, solo si lo pedís, porque necesita permisos de administrador
 - [ ] **Cambiar el tamaño de la ventana.** Hoy lo decide Fiu
+- [ ] **Linux.** Primero la línea de comandos, con copias comprobadas. La meta es una primera versión experimental en febrero de 2027 ([#49](https://github.com/reiterstahl/fiu/issues/49))
 - [ ] **macOS.** El motor habla directo con Windows, así que necesita uno propio y es lo que más va a tardar
 
 **Lo que falta demostrar**
