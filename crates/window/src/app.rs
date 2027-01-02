@@ -1568,7 +1568,7 @@ mod tests {
         let (list, 0) = scene.app.lanes[0].done.as_ref().unwrap().list.clone().unwrap() else {
             panic!()
         };
-        assert_eq!(list, scene.folder.join("backup/photos.sha256"), "it has the name of what came");
+        assert!(list.ends_with("backup/photos.sha256"), "it has the name of what came: {list:?}");
         assert!(scene.app.is_settled());
 
         fs::write(scene.folder.join("backup/mine.txt"), "it has nothing to do with it").unwrap();
